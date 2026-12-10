@@ -232,12 +232,6 @@
     .cover { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity .25s; }
     .cover.lista { opacity: 1; }
     .sin-portada { height: 100%; display: grid; place-items: center; color: var(--muted); font-size: 11px; }
-    /* Portada de las cards de grupo: la imagen la crea crearPortada() sin la clase .cover,
-       así que necesita sus propias reglas para rellenar toda la caja. */
-    .portada-grupo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity .25s; }
-    .portada-grupo img.cargada { opacity: 1; }
-    .portada-grupo.cargando { background: linear-gradient(100deg, var(--field) 30%, color-mix(in srgb, var(--text) 10%, var(--field)) 50%, var(--field) 70%) 0 0 / 200% 100%; animation: pos-shimmer 1.2s linear infinite; }
-    .portada-grupo.sin::before { content: "Grupo"; position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 11px; }
     .nota {
       position: absolute; top: 5px; left: 5px; width: 34px; height: 19px; padding: 0;
       text-align: center; font-size: 10.5px; font-weight: 700;

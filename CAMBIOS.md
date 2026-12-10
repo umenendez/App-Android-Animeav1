@@ -5,6 +5,19 @@ carpetas (`chrome-extension_AnimeAV1-tracker/` y `android-app_AnimeAV1-tracker/`
 cualquier cambio de comportamiento se anota aquí una sola vez y se copia a las dos.
 Cuando una mejora es solo de una plataforma, se indica con **[ext]** o **[PWA]**.
 
+
+## Reajustar notas
+
+- Nuevo modo **Reajustar notas** (botón en la cabecera de «Posicionar serie»): compara obras
+  ya valoradas en cadena, sin mostrar su nota, para corregir notas infladas en toda la lista.
+- Cada respuesta que contradice las notas actuales las acerca lo justo; al terminar las notas
+  se reparten según el nuevo orden conservando la forma de la distribución actual (con opción
+  de estirar la escala a 0–10).
+- Vista previa con «nota actual → nota nueva» antes de guardar; nada se escribe en el Sheet
+  hasta confirmar. Las respuestas se guardan en el dispositivo para continuar otro día.
+- «Restaurar notas anteriores» deshace el último reajuste guardado.
+- Sube `sw.js` a `animeav1-pwa-v58`.
+
 ## 1.30.3
 
 ### Portadas de AnimeFLV que no cargaban en la PWA **[PWA + Worker]**

@@ -1982,7 +1982,7 @@ function renderPosicionInicio() {
   const cerrar = el("button", { className: "btn-mini", type: "button", textContent: "Cerrar" });
   cerrar.addEventListener("click", () => dlgPosicionarEl.close());
   dlgPosicionarEl.append(
-    el("div", { className: "pos-head" }, el("div", { className: "pos-mark", textContent: "⚖" }), el("div", {}, el("h2", { textContent: "Posicionar serie" }), el("p", { textContent: "Elige una serie y compárala con otras para calcular su nota." })), el("button", { className: "btn-mini", type: "button", textContent: "Separar notas iguales", title: "Ordenar series que tienen la misma nota", onclick: abrirSeparadorEmpates })),
+    el("div", { className: "pos-head" }, el("div", { className: "pos-mark", textContent: "⚖" }), el("div", {}, el("h2", { textContent: "Posicionar serie" }), el("p", { textContent: "Elige una serie y compárala con otras para calcular su nota." })), el("div", { style: "margin-left:auto;display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;" }, el("button", { className: "btn-mini", type: "button", textContent: "Reajustar notas", title: "Corregir notas infladas comparando obras en cadena", onclick: abrirReajuste }), el("button", { className: "btn-mini", type: "button", textContent: "Separar notas iguales", title: "Ordenar series que tienen la misma nota", onclick: abrirSeparadorEmpates }))),
     el("div", { className: "pos-selector-toolbar" }, buscador, estado, genero, orden),
     tratarGrupos,
     lista, mensaje,
@@ -2164,6 +2164,7 @@ function pantallaComparacion(o) {
     sk.addEventListener("click", o.onSaltar);
     acciones.append(sk);
   }
+  if (o.onTerminar) acciones.append(el("button", { className: "btn-mini", type: "button", textContent: "Ver cambios ✓", title: "Terminar y ver la vista previa", onclick: o.onTerminar }));
   acciones.append(el("button", { className: "btn-mini", type: "button", textContent: "Cancelar", onclick: () => dlgPosicionarEl.close() }));
 
   dlgPosicionarEl.append(
@@ -2653,6 +2654,275 @@ function finalizarSeparacionEmpate() {
     el("div", { className: "pos-cambios-panel" }, el("h3", { textContent: `Nuevo orden de ${s.score.toFixed(1)}` }), aviso, el("div", { className: "pos-cambios-lista" }, ...filas)),
     acciones
   );
+}
+
+// --- Reajustar notas -----------------------------------------------------------
+// Para corregir notas infladas en toda la lista: se comparan pares de obras ya
+// valoradas y cada respuesta pasa a ser una restricción. Con ellas se recalcula el
+// orden (cambiando lo mínimo las notas actuales) y, al terminar, las notas se
+// reparten según ese nuevo orden manteniendo la forma de la distribución actual.
+// Nada se guarda en el Sheet hasta pulsar «Guardar» en la vista previa.
+let reajusteState = null;
+const REAJ_GAP = 0.05;
+
+const reajClaveResp = () => `reajusteRespuestas:${catalogoListaId || ""}`;
+const reajClaveRespaldo = () => `reajusteRespaldo:${catalogoListaId || ""}`;
+function reajLeer(clave) { try { return JSON.parse(localStorage.getItem(clave) || "null"); } catch (e) { return null; } }
+function reajEscribir(clave, v) { try { if (v == null) localStorage.removeItem(clave); else localStorage.setItem(clave, JSON.stringify(v)); } catch (e) {} }
+
+function reajParticipantes() {
+  return elementosPosicionables().filter(a => a && a.status !== "✖" && notaNumero(a) != null);
+}
+
+// Respuestas guardadas: solo valen si la fila sigue siendo la misma obra.
+function reajRespuestasValidas(porFila) {
+  const guardadas = reajLeer(reajClaveResp());
+  if (!Array.isArray(guardadas)) return [];
+  return guardadas.filter(r => porFila.has(r.a) && porFila.has(r.b)
+    && porFila.get(r.a).title === r.ta && porFila.get(r.b).title === r.tb);
+}
+
+// Relajación: cada respuesta incumplida acerca las dos notas lo justo para
+// cumplirse. "mas": a debe quedar por encima de b; "igual": a y b iguales.
+function reajCalcularScores(porFila, respuestas) {
+  const s = new Map();
+  porFila.forEach((a, row) => s.set(row, notaNumero(a)));
+  for (let pasada = 0; pasada < 300; pasada++) {
+    let cambio = 0;
+    for (const r of respuestas) {
+      const sa = s.get(r.a), sb = s.get(r.b);
+      if (r.t === "igual") {
+        const d = (sa - sb) / 2;
+        if (Math.abs(d) > 1e-9) { s.set(r.a, sa - d); s.set(r.b, sb + d); cambio = Math.max(cambio, Math.abs(d)); }
+      } else if (sa - sb < REAJ_GAP) {
+        const d = (REAJ_GAP - (sa - sb)) / 2;
+        s.set(r.a, sa + d); s.set(r.b, sb - d); cambio = Math.max(cambio, d);
+      }
+    }
+    if (cambio < 1e-4) break;
+  }
+  return s;
+}
+
+// Nuevo reparto: la obra en la posición k del nuevo orden recibe la k-ésima mejor
+// de las notas actuales. Las obras empatadas comparten el promedio de sus puestos,
+// así los grandes bloques de notas repetidas no se mueven sin motivo.
+function reajCalcularCambios(porFila, respuestas, estirar) {
+  const s = reajCalcularScores(porFila, respuestas);
+  const filas = Array.from(porFila.keys());
+  const notas = filas.map(r => notaNumero(porFila.get(r))).sort((x, y) => y - x);
+  filas.sort((x, y) => s.get(y) - s.get(x) || notaNumero(porFila.get(y)) - notaNumero(porFila.get(x)));
+  const asignada = new Map();
+  for (let i = 0; i < filas.length;) {
+    let j = i + 1;
+    while (j < filas.length && s.get(filas[j - 1]) - s.get(filas[j]) < 1e-3) j++;
+    let suma = 0;
+    for (let k = i; k < j; k++) suma += notas[k];
+    for (let k = i; k < j; k++) asignada.set(filas[k], suma / (j - i));
+    i = j;
+  }
+  let lo = Infinity, hi = -Infinity;
+  asignada.forEach(v => { lo = Math.min(lo, v); hi = Math.max(hi, v); });
+  const cambios = [];
+  filas.forEach(row => {
+    let v = asignada.get(row);
+    if (estirar && hi > lo) v = 0.1 + (v - lo) / (hi - lo) * 9.9;
+    const nueva = notaRedondeada(v);
+    const anime = porFila.get(row);
+    const original = notaRedondeada(notaNumero(anime));
+    if (Math.abs(nueva - original) >= 0.05) cambios.push({ anime, original, nueva });
+  });
+  cambios.sort((x, y) => Math.abs(y.nueva - y.original) - Math.abs(x.nueva - x.original));
+  return cambios;
+}
+
+function abrirReajuste() {
+  const validas = reajParticipantes();
+  if (validas.length < 3) { toast("Necesitas al menos 3 obras con nota para reajustar"); return; }
+  const porFila = new Map(validas.map(a => [Number(a.row), a]));
+  const previas = reajRespuestasValidas(porFila);
+  reajusteState = { porFila, respuestas: previas, min: 0.1, max: 10, estirar: true, historial: [], saltados: new Set(), contradicciones: 0, actual: null };
+  renderReajusteInicio();
+  if (!dlgPosicionarEl.open) { dlgPosicionarEl.showModal(); dlgPosicionarEl.focus({ preventScroll: true }); }
+}
+
+function renderReajusteInicio() {
+  const s = reajusteState;
+  pantallaNueva();
+  const opciones = (desde, hasta, sel) => {
+    const n = el("select", { className: "pos-filtro" });
+    for (let v = desde; v <= hasta; v++) n.append(el("option", { value: String(v), textContent: v === 0 ? "0,1" : String(v) }));
+    n.value = String(sel); return n;
+  };
+  const selMin = opciones(0, 9, Math.floor(s.min));
+  const selMax = opciones(1, 10, s.max);
+  const cuenta = el("p", { className: "pos-help" });
+  const pintarCuenta = () => {
+    const mn = Number(selMin.value) || 0.1, mx = Number(selMax.value);
+    s.min = mn; s.max = mx;
+    const n = Array.from(s.porFila.values()).filter(a => { const x = notaNumero(a); return x >= mn && x <= mx + 0.999; }).length;
+    cuenta.textContent = `${n} obras con nota entre ${mn === 0.1 ? "0,1" : mn} y ${mx},9 se usarán como punto de partida de las comparaciones. Las demás también entran como rivales.`;
+  };
+  selMin.addEventListener("change", pintarCuenta); selMax.addEventListener("change", pintarCuenta);
+  pintarCuenta();
+
+  const filaBanda = el("div", { style: "display:flex;gap:8px;align-items:center;margin:0 18px 10px;font-size:12px;" }, "Revisar obras de nota", selMin, "a", selMax);
+  const estirar = el("label", { className: "marcar-mover", style: "margin:0 18px 10px;" }, el("input", { type: "checkbox", checked: s.estirar }), "Estirar la escala a 0–10 al terminar");
+  estirar.firstChild.addEventListener("change", () => { s.estirar = estirar.firstChild.checked; });
+
+  const acciones = el("div", { className: "pos-actions" });
+  const respaldo = reajLeer(reajClaveRespaldo());
+  if (respaldo?.cambios?.length) acciones.append(el("button", { className: "btn-mini", type: "button", textContent: "Restaurar notas anteriores", title: `Deshace el último reajuste guardado (${respaldo.cambios.length} obras)`, onclick: () => restaurarReajuste(respaldo) }));
+  acciones.append(el("button", { className: "btn-mini", type: "button", textContent: "← Posicionar serie", onclick: abrirPosicionador }));
+  if (s.respuestas.length) acciones.append(el("button", { className: "btn-mini", type: "button", textContent: "Ver cambios", onclick: () => mostrarVistaPreviaReajuste() }));
+  acciones.append(el("button", { className: "btn pos-primary", type: "button", textContent: s.respuestas.length ? "Seguir comparando" : "Empezar a comparar", onclick: siguienteComparacionReajuste }));
+
+  dlgPosicionarEl.append(
+    el("div", { className: "pos-head" }, el("div", { className: "pos-mark", textContent: "⇅" }), el("div", {}, el("h2", { textContent: "Reajustar notas" }), el("p", { textContent: "Compara obras entre sí para corregir notas infladas en toda la lista." }))),
+    el("p", { className: "pos-help", style: "margin-top:14px;", textContent: "Verás dos obras y elegirás cuál te gusta más (sin ver su nota, para no condicionarte). Cada respuesta que contradiga las notas actuales las acerca; al terminar verás todos los cambios antes de guardar nada. Puedes parar cuando quieras: las respuestas quedan guardadas en este dispositivo." }),
+    s.respuestas.length ? el("p", { className: "pos-help", textContent: `Tienes ${s.respuestas.length} respuestas guardadas de una sesión anterior.` }) : null,
+    filaBanda, cuenta, estirar,
+    acciones
+  );
+  if (s.respuestas.length) {
+    dlgPosicionarEl.append(el("div", { className: "pos-actions", style: "border-top:0;padding-top:0;" }, el("button", { className: "btn-mini", type: "button", textContent: "Borrar respuestas y empezar de cero", onclick: () => { s.respuestas = []; s.historial = []; reajEscribir(reajClaveResp(), null); renderReajusteInicio(); } })));
+  }
+}
+
+function reajClavePar(a, b) { return a < b ? `${a}-${b}` : `${b}-${a}`; }
+
+// Elige una obra con pocas comparaciones dentro de la banda y un rival con nota
+// parecida (sobre todo algo más baja: ahí es donde se esconden las notas infladas).
+function reajElegirPar() {
+  const s = reajusteState;
+  const nota = reajCalcularScores(s.porFila, s.respuestas);
+  const veces = new Map();
+  s.respuestas.forEach(r => { veces.set(r.a, (veces.get(r.a) || 0) + 1); veces.set(r.b, (veces.get(r.b) || 0) + 1); });
+  const hechos = new Set(s.respuestas.map(r => reajClavePar(r.a, r.b)));
+  s.saltados.forEach(k => hechos.add(k));
+  const filas = Array.from(s.porFila.keys());
+  const enBanda = filas.filter(r => { const x = notaNumero(s.porFila.get(r)); return x >= s.min && x < s.max + 1; });
+  if (!enBanda.length) return null;
+  const minVeces = Math.min(...enBanda.map(r => veces.get(r) || 0));
+  const candidatos = enBanda.filter(r => (veces.get(r) || 0) === minVeces);
+  const azar = (arr) => arr[Math.floor(Math.random() * arr.length)];
+  for (let intento = 0; intento < 6; intento++) {
+    const x = azar(candidatos.length ? candidatos : enBanda);
+    const sx = nota.get(x);
+    const libres = filas.filter(r => r !== x && !hechos.has(reajClavePar(x, r)));
+    if (!libres.length) continue;
+    const ventana = (lo, hi) => libres.filter(r => nota.get(r) >= sx - lo && nota.get(r) <= sx + hi);
+    let pool = Math.random() < 0.7 ? ventana(2.5, 0.05) : ventana(0.05, 1.5);
+    if (!pool.length) pool = ventana(2.5, 1.5);
+    if (!pool.length) pool = libres;
+    const y = azar(pool);
+    return Math.random() < 0.5 ? [x, y] : [y, x];
+  }
+  return null;
+}
+
+function siguienteComparacionReajuste() {
+  const s = reajusteState; if (!s) return;
+  const par = reajElegirPar();
+  if (!par) { toast("No quedan más comparaciones nuevas en este rango"); return mostrarVistaPreviaReajuste(); }
+  s.actual = par;
+  const [ra, rb] = par;
+  const A = s.porFila.get(ra), B = s.porFila.get(rb);
+  precalentarPortadas([A, B]);
+  const nResp = s.respuestas.length;
+  pantallaComparacion({
+    etiqueta: "REAJUSTAR NOTAS",
+    progreso: `${nResp} ${nResp === 1 ? "respuesta" : "respuestas"} · ${s.contradicciones} corrigen una nota`,
+    cabecera: el("div", { className: "pos-estimacion" }, el("span", { textContent: "Sin mirar la nota: ¿cuál te gusta más?" })),
+    izq: { anime: A, sub: "" },
+    der: { anime: B, sub: "" },
+    onIzq: () => responderReajuste("mas", ra, rb),
+    onIgual: () => responderReajuste("igual", ra, rb),
+    onDer: () => responderReajuste("mas", rb, ra),
+    onSaltar: () => { s.saltados.add(reajClavePar(ra, rb)); siguienteComparacionReajuste(); },
+    onDeshacer: s.historial.length ? deshacerReajuste : null,
+    onTerminar: () => mostrarVistaPreviaReajuste()
+  });
+}
+
+function responderReajuste(tipo, a, b) {
+  const s = reajusteState; if (!s) return;
+  const antes = reajCalcularScores(s.porFila, s.respuestas);
+  const contradice = tipo === "igual" ? Math.abs(antes.get(a) - antes.get(b)) >= REAJ_GAP : antes.get(a) - antes.get(b) < REAJ_GAP;
+  if (contradice) s.contradicciones++;
+  s.historial.push({ contradice });
+  s.respuestas.push({ a, b, t: tipo, ta: s.porFila.get(a).title, tb: s.porFila.get(b).title });
+  reajEscribir(reajClaveResp(), s.respuestas);
+  siguienteComparacionReajuste();
+}
+
+function deshacerReajuste() {
+  const s = reajusteState; if (!s?.historial.length) return;
+  const h = s.historial.pop();
+  if (h.contradice) s.contradicciones = Math.max(0, s.contradicciones - 1);
+  s.respuestas.pop();
+  reajEscribir(reajClaveResp(), s.respuestas);
+  siguienteComparacionReajuste();
+}
+
+function mostrarVistaPreviaReajuste() {
+  const s = reajusteState; if (!s) return;
+  pantallaNueva();
+  const cambios = reajCalcularCambios(s.porFila, s.respuestas, s.estirar);
+  const grandes = cambios.filter(c => Math.abs(c.nueva - c.original) >= 1).length;
+  const acciones = el("div", { className: "pos-actions" });
+  const volver = el("button", { className: "btn-mini", type: "button", textContent: "← Seguir comparando", onclick: siguienteComparacionReajuste });
+  const cerrar = el("button", { className: "btn-mini", type: "button", textContent: "Cerrar (se conservan las respuestas)", onclick: () => dlgPosicionarEl.close() });
+  const estirar = el("label", { className: "marcar-mover", style: "margin:0 18px 10px;" }, el("input", { type: "checkbox", checked: s.estirar }), "Estirar la escala a 0–10");
+  estirar.firstChild.addEventListener("change", () => { s.estirar = estirar.firstChild.checked; mostrarVistaPreviaReajuste(); });
+
+  if (!cambios.length) {
+    acciones.append(volver, cerrar);
+    dlgPosicionarEl.append(
+      el("div", { className: "pos-resultado" }, el("div", { className: "pos-check", textContent: "=" }), el("h2", { textContent: "Sin cambios de nota" }), el("p", { textContent: s.respuestas.length ? "Tus respuestas coinciden con las notas actuales." : "Aún no has respondido ninguna comparación." })),
+      estirar, acciones);
+    return;
+  }
+  const filas = cambios.map(c => el("div", { className: "pos-cambio" }, el("span", { className: "pos-cambio-nombre", textContent: posicionTitulo(c.anime) }), el("span", { className: "pos-cambio-notas", textContent: `${c.original.toFixed(1)} → ${c.nueva.toFixed(1)}` })));
+  const guardarBtn = el("button", { className: "btn pos-primary", type: "button", textContent: `Guardar ${cambios.length} notas` });
+  guardarBtn.addEventListener("click", () => guardarReajuste(cambios));
+  acciones.append(guardarBtn, volver, cerrar);
+  dlgPosicionarEl.append(
+    el("div", { className: "pos-resultado" }, el("div", { className: "pos-check", textContent: "✓" }), el("h2", { textContent: "Vista previa del reajuste" }), el("p", { textContent: `${s.respuestas.length} respuestas · ${cambios.length} obras cambian de nota (${grandes} en 1 punto o más). Aún no se ha guardado nada.` })),
+    el("div", { className: "pos-cambios-panel" }, el("h3", { textContent: "Cambios, de mayor a menor" }), el("div", { className: "pos-cambios-lista", style: "max-height:260px;" }, ...filas)),
+    estirar, acciones);
+}
+
+function sincronizarNotasReajuste(lista, campo) {
+  Promise.all(lista.map(c => guardar({ type: "UPDATE_ANIME", row: c.anime.row, campo: "score", valor: c.anime.score })))
+    .then(res => { if (res.some(ok => !ok)) toast("Algunas notas no pudieron sincronizarse con Google Sheets"); })
+    .catch(() => toast("No se pudo sincronizar alguna nota"));
+}
+
+function guardarReajuste(cambios) {
+  reajEscribir(reajClaveRespaldo(), { fecha: Date.now(), cambios: cambios.map(c => ({ row: c.anime.row, title: c.anime.title, antes: c.original, despues: c.nueva })) });
+  cambios.forEach(c => { c.anime.score = c.nueva.toFixed(1); });
+  reajEscribir(reajClaveResp(), null);
+  reajusteState = null;
+  dlgPosicionarEl.close();
+  render();
+  toast(`${cambios.length} notas reajustadas`);
+  sincronizarNotasReajuste(cambios);
+}
+
+function restaurarReajuste(respaldo) {
+  const porFila = new Map(todosLosAnimes.filter(a => a && a.row != null).map(a => [Number(a.row), a]));
+  const lista = [];
+  respaldo.cambios.forEach(c => {
+    const a = porFila.get(Number(c.row));
+    if (a && a.title === c.title) { a.score = Number(c.antes).toFixed(1); lista.push({ anime: a }); }
+  });
+  reajEscribir(reajClaveRespaldo(), null);
+  reajusteState = null;
+  dlgPosicionarEl.close();
+  render();
+  toast(`${lista.length} notas restauradas`);
+  sincronizarNotasReajuste(lista);
 }
 
 // --- Cabecera: modo edición y herramientas -------------------------------------
