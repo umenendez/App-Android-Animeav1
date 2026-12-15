@@ -22,7 +22,27 @@
 
   let accessToken = null;
   let tokenExpiresAt = 0;
-  const WORKER_URL = "https://red-violet-9fed.unaxmenendez.workers.dev";
+  // Dirección del Worker: sale de config.js (workerUrl). El valor de respaldo es
+  // el que se usaba antes de unificar la configuración, para que una instalación
+  // con un config.js antiguo (sin workerUrl) siga funcionando igual.
+  const WORKER_URL = String(CFG.workerUrl || "").trim().replace(/\/+$/, "") || "https://red-violet-9fed.unaxmenendez.workers.dev";
+  // Fórmula =IMAGE("…",1) de Sheets con las comillas escapadas (duplicadas), siempre igual.
+  const formulaImagen = (url) => `=IMAGE("${String(url).replace(/"/g, '""')}",1)`;
+  // Aviso visible cuando un guardado local falla (cuota llena, etc.): consola + evento
+  // que popup.js muestra como toast. Nunca se traga el error en silencio.
+  const avisosGuardado = new Set();
+  function avisarErrorGuardado(clave, e) {
+    console.error("[AnimeAV1 Tracker] No se pudo guardar en este dispositivo (" + clave + "):", e);
+    if (avisosGuardado.has(clave)) return; // una vez por clave y sesión: sin spam de avisos
+    avisosGuardado.add(clave);
+    try { window.dispatchEvent(new CustomEvent("animeav1:error-guardado", { detail: { clave } })); } catch (_) {}
+  }
+  // Guarda en localStorage avisando si falla; por defecto propaga SIN_ESPACIO_LOCAL
+  // para que el llamador (que ya maneja errores) no dé el cambio por guardado.
+  function guardarLocal(clave, valor, propagar = true) {
+    try { localStorage.setItem(clave, valor); return true; }
+    catch (e) { avisarErrorGuardado(clave, e); if (propagar) throw new Error("SIN_ESPACIO_LOCAL"); return false; }
+  }
   // localStorage (no sessionStorage): tiene que sobrevivir a cerrar del
   // todo la app y volver a abrirla, no solo a recargar la pestaña. Sigue
   // sin evitar el aviso pasada la hora de vida del token (eso ya es un
@@ -148,11 +168,25 @@
     return tokenClient;
   }
 
+  // GIS a veces no llama ni a callback ni a error_callback (prompt silencioso
+  // bloqueado por cookies de terceros, PWA instalada, ventana que no abre):
+  // sin tiempo máximo la promesa quedaba pendiente para siempre y la app se
+  // quedaba en «Cargando tu lista…». Silencioso: 12 s. Selector de cuentas
+  // (hay una persona delante): 90 s.
+  let pendienteSeq = 0;
   function pedirToken(clientId, prompt) {
     return new Promise((resolve, reject) => {
       const cliente = crearTokenClient(clientId);
+      const id = ++pendienteSeq;
+      const timer = setTimeout(() => {
+        if (pendiente?.id !== id) return;
+        pendiente = null; // un callback tardío de GIS ya no resuelve nada
+        reject(new Error(prompt ? "NECESITA_INICIO_SESION" : "popup_failed_to_open"));
+      }, prompt ? 90000 : 12000);
+      const terminar = (fn) => (v) => { clearTimeout(timer); if (pendiente?.id === id) pendiente = null; fn(v); };
       pendiente = {
-        ok: (r) => {
+        id,
+        ok: terminar((r) => {
           if (r?.error) return reject(new Error(r.error));
           if (!r?.access_token) return reject(new Error("NO_SE_OBTUVO_TOKEN"));
           accessToken = r.access_token;
@@ -160,13 +194,13 @@
           guardarTokenSesion();
           recordarCuenta(accessToken);
           resolve(accessToken);
-        },
-        err: reject
+        }),
+        err: terminar(reject)
       };
       const opciones = { prompt };
       const hint = emailGuardado();
       if (hint && prompt !== "select_account") opciones.hint = hint;
-      try { cliente.requestAccessToken(opciones); } catch (e) { reject(e); }
+      try { cliente.requestAccessToken(opciones); } catch (e) { clearTimeout(timer); if (pendiente?.id === id) pendiente = null; reject(e); }
     });
   }
 
@@ -228,14 +262,23 @@
   async function sheetsFetch(path, options = {}) {
     const token = await ensureToken(true);
     await cargarConfig();
-    const res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}${path}`, {
-      ...options,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-        ...(options.headers || {})
-      }
-    });
+    // Tiempo máximo: una petición colgada no debe dejar la app en «Cargando…»
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    let res;
+    try {
+      res = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}${path}`, {
+        ...options,
+        signal: ctrl.signal,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          ...(options.headers || {})
+        }
+      });
+    } catch (e) {
+      throw new Error(e?.name === "AbortError" ? "SIN_CONEXION_SHEETS" : String(e?.message || e));
+    } finally { clearTimeout(timer); }
     if (res.status === 401) {
       accessToken = null; tokenExpiresAt = 0; guardarTokenSesion();
       throw new Error("TOKEN_INVALIDO");
@@ -299,7 +342,7 @@
     const hojas = (data.sheets || []).map(s => s.properties);
     const hoja = (p.gid !== null && hojas.find(h => h.sheetId === p.gid)) || hojas[0];
     if (!hoja) throw new Error("El documento no tiene ninguna pestaña");
-    localStorage.setItem("config", JSON.stringify({
+    guardarLocal("config", JSON.stringify({
       spreadsheetId: p.spreadsheetId, gid: p.gid, url: String(enlace).trim(),
       titulo: data.properties?.title || "", hoja: hoja.title
     }));
@@ -311,10 +354,19 @@
   // --- Varias listas guardadas (por ejemplo, la de un amigo) -------------------
 
   function obtenerListasArr() {
-    try { return JSON.parse(localStorage.getItem("listas") || "[]"); } catch (e) { return []; }
+    const crudo = localStorage.getItem("listas");
+    if (!crudo) return [];
+    try { const l = JSON.parse(crudo); if (Array.isArray(l)) return l; throw new Error("no es una lista"); }
+    catch (e) {
+      // JSON corrupto: se conserva una copia de respaldo (una sola vez) antes de
+      // que cualquier guardado posterior pueda sobrescribir el original.
+      try { if (!localStorage.getItem("listasCorruptas")) localStorage.setItem("listasCorruptas", crudo); } catch (_) {}
+      avisarErrorGuardado("listas (datos corruptos, copia en «listasCorruptas»)", e);
+      return [];
+    }
   }
   function guardarListasArr(arr) {
-    try { localStorage.setItem("listas", JSON.stringify(arr)); } catch (e) {}
+    guardarLocal("listas", JSON.stringify(arr));
   }
   function idListaActiva() {
     try { return localStorage.getItem("listaActivaId") || null; } catch (e) { return null; }
@@ -334,7 +386,8 @@
   // aparezca en el selector.
   function obtenerListasParaUI() {
     let listas = obtenerListasArr();
-    const config = JSON.parse(localStorage.getItem("config") || "null");
+    let config = null;
+    try { config = JSON.parse(localStorage.getItem("config") || "null"); } catch (e) { avisarErrorGuardado("config (datos corruptos)", e); }
     if (listas.length === 0 && config?.spreadsheetId) {
       const migrada = {
         id: nuevoIdLista(), name: "Mi lista", url: config.url,
@@ -342,7 +395,7 @@
         titulo: config.titulo, hoja: config.hoja
       };
       listas = [migrada];
-      guardarListasArr(listas);
+      try { guardarListasArr(listas); } catch (e) { /* ya avisado; la lista se enseña igual */ }
       marcarListaActiva(migrada.id);
     }
     const activaId = idListaActiva();
@@ -414,7 +467,7 @@
       const siguiente = restantes[0] || null;
       marcarListaActiva(siguiente?.id || null);
       // La configuración activa debe seguir a la lista activa (si no, seguiría apuntando a la borrada)
-      if (siguiente) localStorage.setItem("config", JSON.stringify(configDeLista(siguiente)));
+      if (siguiente) guardarLocal("config", JSON.stringify(configDeLista(siguiente)));
       else localStorage.removeItem("config");
       resetConfig();
     }
@@ -431,7 +484,7 @@
     const listas = obtenerListasArr();
     const lista = listas.find((l) => l.id === id);
     if (!lista) throw new Error("LISTA_NO_ENCONTRADA");
-    localStorage.setItem("config", JSON.stringify(configDeLista(lista)));
+    guardarLocal("config", JSON.stringify(configDeLista(lista)));
     marcarListaActiva(id);
     resetConfig();
     return { titulo: lista.titulo, hoja: lista.hoja, name: lista.name };
@@ -484,6 +537,17 @@
       }
       return leerDatosLocal().items;
     }
+    // Al abrir la app no se abre el selector de cuentas de Google sin un toque:
+    // primero se intenta en silencio (con tiempo máximo en pedirToken) y, si no
+    // hay sesión, se devuelve NECESITA_INICIO_SESION para que la pantalla enseñe
+    // el botón «Iniciar sesión» o la última lista guardada, en vez de quedarse
+    // en «Cargando tu lista…» esperando una ventana que quizá nunca aparece.
+    try { await ensureToken(false); }
+    catch (e) {
+      const m = String(e?.message || e);
+      if (/GOOGLE_GIS_NO_CARGA|CONFIGURA_CLIENT_ID_WEB/.test(m)) throw e;
+      throw new Error("NECESITA_INICIO_SESION");
+    }
     const sheetName = await getSheetName();
     const data = await sheetsFetch(`?ranges=${encodeURIComponent(rango(sheetName, "A:L"))}&fields=sheets.data.rowData.values(formattedValue,hyperlink,userEnteredValue)`);
     const rows = data.sheets?.[0]?.data?.[0]?.rowData || [];
@@ -501,9 +565,28 @@
   }
 
   const COLUMNAS_EDITABLES = { score:2, status:5, genre:0, cover:9, lastEpisodeUrl:10, group:11 };
+  // Antes de escribir por número de fila se comprueba que la fila sigue teniendo
+  // título (existe y no está vacía): si la hoja se reordenó o se borraron filas
+  // desde otro sitio, se avisa en vez de escribir en otra serie o en el vacío.
+  // PENDIENTE (documentado en README/CAMBIOS): identidad fuerte con un ID estable
+  // por serie en una columna oculta; hoy el protocolo de mensajes solo trae la
+  // fila, sin título/URL esperados, así que no se puede comparar contra ellos.
+  async function verificarFilaHoja(sheetName, row) {
+    let titulo = null;
+    try {
+      const data = await sheetsFetch(`?ranges=${encodeURIComponent(rango(sheetName, `D${row}:D${row}`))}&fields=sheets.data.rowData.values(formattedValue,hyperlink)`);
+      titulo = data.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.formattedValue || "";
+    } catch (e) {
+      // Si la comprobación no se puede hacer (red), no se bloquea la escritura de siempre.
+      console.warn("[AnimeAV1 Tracker] No se pudo verificar la fila " + row + " antes de escribir:", e);
+      return;
+    }
+    if (!String(titulo).trim()) throw new Error("FILA_CAMBIADA");
+  }
   async function actualizarCampo(row, campo, valor) {
     if (await esListaLocal()) return actualizarCampoLocal(row, campo, valor);
-    await getSheetName();
+    const sheetName = await getSheetName();
+    await verificarFilaHoja(sheetName, row);
     const colIndex = COLUMNAS_EDITABLES[campo];
     if (colIndex === undefined) throw new Error("Campo desconocido: " + campo);
     const celda = { userEnteredValue: null };
@@ -516,7 +599,7 @@
       celda.userEnteredFormat = { numberFormat:{ type:"NUMBER", pattern:"0.0" } };
       fields.push("userEnteredFormat.numberFormat");
     } else if (campo === "cover") {
-      celda.userEnteredValue = valor ? { formulaValue:`=IMAGE("${String(valor).replace(/"/g, '""')}",1)` } : { stringValue:"" };
+      celda.userEnteredValue = valor ? { formulaValue:formulaImagen(valor) } : { stringValue:"" };
     } else celda.userEnteredValue = { stringValue:String(valor ?? "") };
     await sheetsFetch(":batchUpdate", { method:"POST", body:JSON.stringify({ requests:[{ updateCells:{
       range:{sheetId:gid,startRowIndex:row-1,endRowIndex:row,startColumnIndex:colIndex,endColumnIndex:colIndex+1},
@@ -537,7 +620,8 @@
 
   async function actualizarTituloUrl(row, title, url) {
     if (await esListaLocal()) return actualizarTituloUrlLocal(row, title, url);
-    await getSheetName();
+    const sheetName = await getSheetName();
+    await verificarFilaHoja(sheetName, row);
     await sheetsFetch(":batchUpdate", { method:"POST", body:JSON.stringify({ requests:[{ updateCells:{
       range:{sheetId:gid,startRowIndex:row-1,endRowIndex:row,startColumnIndex:3,endColumnIndex:4},
       rows:[{values:[{userEnteredValue:{stringValue:title},textFormatRuns:[{startIndex:0,format:{link:{uri:url}}}]}]}],
@@ -655,7 +739,7 @@
     const valores = new Array(12).fill(null).map(() => ({}));
     valores[3] = { userEnteredValue: { stringValue: title }, textFormatRuns: [{ startIndex: 0, format: { link: { uri: url } } }] };
     valores[5] = { userEnteredValue: { stringValue: ESTADO_VIENDO } };
-    if (cover) valores[9] = { userEnteredValue: { formulaValue: `=IMAGE("${cover}",1)` } };
+    if (cover) valores[9] = { userEnteredValue: { formulaValue: formulaImagen(cover) } };
     if (episodeUrl) valores[10] = { userEnteredValue: { stringValue: episodeUrl } };
 
     await sheetsFetch(":batchUpdate", { method: "POST", body: JSON.stringify({ requests: [{ updateCells: {
@@ -682,14 +766,26 @@
   }
 
   function leerDatosLocal(id = listaLocalId) {
+    const crudo = localStorage.getItem(claveDatosLocal(id));
+    if (!crudo) return { items: [], siguiente: 2 };
     try {
-      const d = JSON.parse(localStorage.getItem(claveDatosLocal(id)) || "null");
+      const d = JSON.parse(crudo);
       if (d && Array.isArray(d.items)) return d;
-    } catch (e) {}
-    return { items: [], siguiente: 2 };
+      throw new Error("formato inesperado");
+    } catch (e) {
+      // JSON corrupto: NO se devuelve un vacío «normal» que el siguiente guardado
+      // sobrescribiría sin dejar rastro. Se conserva el original en una clave de
+      // respaldo (una sola vez, para no pisar la primera copia) y se avisa; el
+      // objeto devuelto lleva corrupto:true para que quien guarde lo sepa.
+      const respaldo = `datosListaCorrupta:${id}`;
+      try { if (!localStorage.getItem(respaldo)) localStorage.setItem(respaldo, crudo); } catch (_) {}
+      avisarErrorGuardado(claveDatosLocal(id) + " (datos corruptos, copia en «" + respaldo + "»)", e);
+      return { items: [], siguiente: 2, corrupto: true };
+    }
   }
-  // Sin gancho de la nube: lo usa la propia sincronización (y el alta de listas) para guardar tal cual
-  function guardarDatosCrudo(d, id = listaLocalId) { localStorage.setItem(claveDatosLocal(id), JSON.stringify(d)); }
+  // Sin gancho de la nube: lo usa la propia sincronización (y el alta de listas) para guardar tal cual.
+  // Si el guardado falla (cuota) avisa y propaga SIN_ESPACIO_LOCAL: nadie debe creer que guardó.
+  function guardarDatosCrudo(d, id = listaLocalId) { guardarLocal(claveDatosLocal(id), JSON.stringify(d)); }
   function guardarDatosLocal(d, id = listaLocalId) {
     const nube = listaNube(id);
     if (!nube) { guardarDatosCrudo(d, id); return; }
@@ -743,11 +839,11 @@
     const lista = obtenerListasArr().find((l) => l.id === listaId);
     if (!lista) throw new Error("LISTA_NO_ENCONTRADA");
     const previa = localStorage.getItem("config");
-    localStorage.setItem("config", JSON.stringify(configDeLista(lista)));
+    guardarLocal("config", JSON.stringify(configDeLista(lista)));
     resetConfig();
     try { return await fn(); }
     finally {
-      if (previa === null) localStorage.removeItem("config"); else localStorage.setItem("config", previa);
+      if (previa === null) localStorage.removeItem("config"); else guardarLocal("config", previa, false);
       resetConfig();
     }
   }
@@ -768,7 +864,7 @@
     valores[2] = Number.isFinite(num) && num > 0 ? { userEnteredValue: { numberValue: num }, userEnteredFormat: { numberFormat: { type: "NUMBER", pattern: "0.0" } } } : {};
     valores[3] = s.url ? { userEnteredValue: { stringValue: title }, textFormatRuns: [{ startIndex: 0, format: { link: { uri: String(s.url) } } }] } : { userEnteredValue: { stringValue: title } };
     valores[5] = { userEnteredValue: { stringValue: String(s.status ?? "") } };
-    if (s.cover) valores[9] = { userEnteredValue: { formulaValue: `=IMAGE("${String(s.cover).replace(/"/g, '""')}",1)` } };
+    if (s.cover) valores[9] = { userEnteredValue: { formulaValue: formulaImagen(s.cover) } };
     if (s.lastEpisodeUrl) valores[10] = { userEnteredValue: { stringValue: String(s.lastEpisodeUrl) } };
     if (s.group) valores[11] = { userEnteredValue: { stringValue: String(s.group) } };
     await sheetsFetch(":batchUpdate", { method: "POST", body: JSON.stringify({ requests: [{ updateCells: {
@@ -833,7 +929,7 @@
     valores[2] = Number.isFinite(num) && num > 0 ? { userEnteredValue: { numberValue: num }, userEnteredFormat: { numberFormat: { type: "NUMBER", pattern: "0.0" } } } : {};
     valores[3] = { userEnteredValue: { stringValue: n } };
     valores[5] = { userEnteredValue: { stringValue: "" } };
-    if (cover) valores[9] = { userEnteredValue: { formulaValue: `=IMAGE("${cover.replace(/"/g, '""')}",1)` } };
+    if (cover) valores[9] = { userEnteredValue: { formulaValue: formulaImagen(cover) } };
     valores[11] = { userEnteredValue: { stringValue: n } };
     if (gridColumnas !== null && gridColumnas < 12) {
       await sheetsFetch(":batchUpdate", { method: "POST", body: JSON.stringify({ requests: [{ appendDimension: {
@@ -914,7 +1010,7 @@
     if (cambios.cover !== undefined) {
       const cover = String(cambios.cover || "");
       const coverCell = cover
-        ? { userEnteredValue: { formulaValue: `=IMAGE("${cover.replace(/"/g, '""')}",1)` } }
+        ? { userEnteredValue: { formulaValue: formulaImagen(cover) } }
         : { userEnteredValue: { stringValue: "" } };
       requests.push({
         updateCells: {
@@ -1441,7 +1537,7 @@
       const v=filas[i].values||[]; const url=v[0]?.hyperlink; const ya= (v[6]?.formattedValue||"").trim()!=="";
       if(!url||ya) continue;
       try { const r=await fetch(url); const html=await r.text(); const img=extraerPortadaDesdeHtml(html); if(!img){sinImagen++;continue;}
-        requests.push({updateCells:{range:{sheetId:gid,startRowIndex:i,endRowIndex:i+1,startColumnIndex:9,endColumnIndex:10},rows:[{values:[{userEnteredValue:{formulaValue:`=IMAGE("${img}",1)`}}]}],fields:"userEnteredValue"}}); encontradas++; precachearImagen(img);
+        requests.push({updateCells:{range:{sheetId:gid,startRowIndex:i,endRowIndex:i+1,startColumnIndex:9,endColumnIndex:10},rows:[{values:[{userEnteredValue:{formulaValue:formulaImagen(img)}}]}],fields:"userEnteredValue"}}); encontradas++; precachearImagen(img);
       } catch(e){sinImagen++;}
     }
     if(requests.length) await sheetsFetch(":batchUpdate",{method:"POST",body:JSON.stringify({requests})});
@@ -1456,8 +1552,8 @@
     if (await esListaLocal()) return migrarAnimeFlvLocal();
     const sheetName=await getSheetName(); const filas=await getFilasDaK(sheetName); const requests=[]; let migradas=0,portadasFlv=0,sinCambios=0;
     for(let i=0;i<filas.length;i++){const v=filas[i].values||[];const enlace=v[0]?.hyperlink||"";if(!enlace.includes("animeflv"))continue;const titulo=v[0]?.formattedValue||"";const ya=(v[6]?.formattedValue||"").trim()!=="";const encontrado=await buscarEnAnimeAV1(titulo);
-      if(encontrado){requests.push({updateCells:{range:{sheetId:gid,startRowIndex:i,endRowIndex:i+1,startColumnIndex:3,endColumnIndex:4},rows:[{values:[{userEnteredValue:{stringValue:titulo},textFormatRuns:[{startIndex:0,format:{link:{uri:encontrado.url}}}]}]}],fields:"userEnteredValue,textFormatRuns"}});migradas++;if(!ya){const img=extraerPortadaDesdeHtml(encontrado.html);if(img){requests.push({updateCells:{range:{sheetId:gid,startRowIndex:i,endRowIndex:i+1,startColumnIndex:9,endColumnIndex:10},rows:[{values:[{userEnteredValue:{formulaValue:`=IMAGE("${img}",1)`}}]}],fields:"userEnteredValue"}});precachearImagen(img);}}}
-      else if(!ya){try{const r=await fetch(enlace);const html=await r.text();const img=extraerPortadaAnimeFlv(html);if(img){requests.push({updateCells:{range:{sheetId:gid,startRowIndex:i,endRowIndex:i+1,startColumnIndex:9,endColumnIndex:10},rows:[{values:[{userEnteredValue:{formulaValue:`=IMAGE("${img}",1)`}}]}],fields:"userEnteredValue"}});precachearImagen(img);portadasFlv++;}else sinCambios++;}catch(e){sinCambios++;}}
+      if(encontrado){requests.push({updateCells:{range:{sheetId:gid,startRowIndex:i,endRowIndex:i+1,startColumnIndex:3,endColumnIndex:4},rows:[{values:[{userEnteredValue:{stringValue:titulo},textFormatRuns:[{startIndex:0,format:{link:{uri:encontrado.url}}}]}]}],fields:"userEnteredValue,textFormatRuns"}});migradas++;if(!ya){const img=extraerPortadaDesdeHtml(encontrado.html);if(img){requests.push({updateCells:{range:{sheetId:gid,startRowIndex:i,endRowIndex:i+1,startColumnIndex:9,endColumnIndex:10},rows:[{values:[{userEnteredValue:{formulaValue:formulaImagen(img)}}]}],fields:"userEnteredValue"}});precachearImagen(img);}}}
+      else if(!ya){try{const r=await fetch(enlace);const html=await r.text();const img=extraerPortadaAnimeFlv(html);if(img){requests.push({updateCells:{range:{sheetId:gid,startRowIndex:i,endRowIndex:i+1,startColumnIndex:9,endColumnIndex:10},rows:[{values:[{userEnteredValue:{formulaValue:formulaImagen(img)}}]}],fields:"userEnteredValue"}});precachearImagen(img);portadasFlv++;}else sinCambios++;}catch(e){sinCambios++;}}
       else sinCambios++;
     }
     if(requests.length)await sheetsFetch(":batchUpdate",{method:"POST",body:JSON.stringify({requests})});return{migradas,portadasFlv,sinCambios};
@@ -1562,6 +1658,10 @@
     if (!n.rec) n.rec = {};
     if (!n.borradas) n.borradas = {};
     if (!n.desde) n.desde = 0;
+    // Aditivos (compatibles con metadatos antiguos): versiones perdedoras de un
+    // conflicto al enviar y cambios remotos saltados al traer, para no perderlos.
+    if (!n.conflictos || typeof n.conflictos !== "object") n.conflictos = {};
+    if (!n.remotosSaltados || typeof n.remotosSaltados !== "object") n.remotosSaltados = {};
     return n;
   }
 
@@ -1606,9 +1706,16 @@
 
   async function _enviarNube(id) {
     const lista = listaNube(id);
-    if (!lista || lista.rol === "lectura") return { enviados: 0 };
+    if (!lista || lista.rol === "lectura") return { enviados: 0, conflictos: [] };
     let enviados = 0;
-    for (;;) {
+    const conflictos = [];
+    // Guardia anti-bucle: si una ronda no hace progreso (mismo lote pendiente
+    // tras el ack) o se superan 50 rondas, se para y se avisa; los cambios
+    // quedan pendientes en el dispositivo, no se pierde nada ni se bloquea
+    // la cola de sincronización para siempre.
+    let firmaPrevia = "";
+    for (let ronda = 0; ; ronda++) {
+      if (ronda >= 50) throw new Error("NUBE_SIN_PROGRESO");
       const d = leerDatosLocal(id);
       const n = metaNube(d);
       const lote = [];
@@ -1623,18 +1730,40 @@
         lote.push({ sid, hash: null, cambio: { id: sid, borrada: true, actualizado: ts } });
       }
       if (!lote.length) break;
-      await nubeFetch(`/api/listas/${id}/series`, { method: "POST", body: { cambios: lote.map((x) => x.cambio) } });
+      const firma = lote.map((x) => x.sid + ":" + (x.hash || x.cambio.actualizado)).join("|");
+      if (firma === firmaPrevia) throw new Error("NUBE_SIN_PROGRESO");
+      firmaPrevia = firma;
+      const resp = await nubeFetch(`/api/listas/${id}/series`, { method: "POST", body: { cambios: lote.map((x) => x.cambio) } });
+      // Ack por cambio (Worker nuevo): resultados:[{id, aplicado}] y conflictos.
+      // Con un Worker viejo no viene resultados: se asume aplicado, como hasta ahora.
+      const resultados = Array.isArray(resp?.resultados) ? new Map(resp.resultados.map((r) => [r.id, r.aplicado !== false])) : null;
+      const enConflicto = new Set((Array.isArray(resp?.conflictos) ? resp.conflictos : []).map((c) => (c && typeof c === "object" ? c.id : c)));
       // Se vuelve a leer: mientras se enviaba pudo haber cambios locales nuevos (esos siguen pendientes)
       const d2 = leerDatosLocal(id);
       const n2 = metaNube(d2);
+      let sinAck = false;
       for (const x of lote) {
+        if (resultados && !resultados.has(x.sid)) { sinAck = true; continue; } // sin ack no se marca enviado
+        const aplicado = (!resultados || resultados.get(x.sid) !== false) && !enConflicto.has(x.sid);
+        if (!aplicado) {
+          // Perdió contra una versión más reciente de otro dispositivo: se guarda
+          // la versión perdedora, se marca como resuelta (no reintentar en bucle)
+          // y se fuerza traer la ganadora en la próxima sincronización.
+          n2.conflictos[x.sid] = { cambio: x.cambio, detectado: Date.now() };
+          conflictos.push(x.sid);
+          n2.desde = 0;
+          if (x.hash === null) { if (n2.borradas[x.sid] === x.cambio.actualizado) delete n2.borradas[x.sid]; }
+          else if (n2.rec[x.sid] && n2.rec[x.sid].l === x.hash) n2.rec[x.sid].h = x.hash;
+          continue;
+        }
+        enviados++;
         if (x.hash === null) { if (n2.borradas[x.sid] === x.cambio.actualizado) delete n2.borradas[x.sid]; }
         else if (n2.rec[x.sid]) n2.rec[x.sid].h = x.hash;
       }
       guardarDatosCrudo(d2, id);
-      enviados += lote.length;
+      if (sinAck) return { enviados, conflictos, sinAck: true };
     }
-    return { enviados };
+    return { enviados, conflictos };
   }
 
   async function _traerNube(id) {
@@ -1644,30 +1773,40 @@
     const d = leerDatosLocal(id);
     const n = metaNube(d);
     const filaDe = new Map(Object.entries(n.ids).map(([row, sid]) => [sid, Number(row)]));
-    let cambios = 0;
-    for (const s of r.series) {
+    // Si la lista es (o pasa a ser) de solo lectura, los cambios remotos que se
+    // saltaron por un cambio local más reciente se aplican ahora: en lectura ese
+    // cambio local ya no se puede enviar y seguir saltándolos los perdería.
+    const esLectura = listaNube(id)?.rol === "lectura" || r.rol === "lectura";
+    const entrantes = [];
+    if (esLectura) for (const s of Object.values(n.remotosSaltados)) if (s && s.id) entrantes.push(s);
+    entrantes.push(...(r.series || []));
+    let cambios = 0, saltados = 0;
+    for (const s of entrantes) {
       const rec = n.rec[s.id];
       const tumba = n.borradas[s.id];
-      if (tumba !== undefined && tumba > s.actualizado) continue;       // la quité yo después
-      if (rec && rec.l !== rec.h && rec.loc > s.actualizado) continue;  // mi cambio es más reciente (pendiente de enviar)
+      if (!esLectura && tumba !== undefined && tumba > s.actualizado) { n.remotosSaltados[s.id] = { ...s }; saltados++; continue; }       // la quité yo después
+      if (!esLectura && rec && rec.l !== rec.h && rec.loc > s.actualizado) { n.remotosSaltados[s.id] = { ...s }; saltados++; continue; }  // mi cambio es más reciente (pendiente de enviar)
       const row = filaDe.get(s.id);
       const idx = row === undefined ? -1 : d.items.findIndex((i) => i.row === row);
       if (s.borrada) {
+        delete n.remotosSaltados[s.id]; // ya se aplica: deja de estar saltado
         if (idx >= 0) { d.items.splice(idx, 1); cambios++; }
-        if (row !== undefined) delete n.ids[row];
+        if (row !== undefined) { delete n.ids[row]; filaDe.delete(s.id); }
         delete n.rec[s.id]; delete n.borradas[s.id];
         continue;
       }
-      if (!s.titulo) continue;
+      if (!s.titulo) continue; // sin título no se aplica ni se pierde: sigue en remotosSaltados si estaba
+      delete n.remotosSaltados[s.id];
       const campos = {
         genre: s.genero || "", score: notaLocal(s.nota ?? ""), title: s.titulo, url: s.url || "",
         status: s.estado || "", cover: s.portada || "", lastEpisodeUrl: s.ultimo_cap_url || "", group: String(s.extra?.group || "").trim(), isGroup: !!s.extra?.isGroup,
       };
       let it;
       if (idx >= 0) { it = d.items[idx]; if (hashItem({ ...it, ...campos }) !== hashItem(it)) cambios++; Object.assign(it, campos); }
-      else { it = { row: d.siguiente++, ...campos }; d.items.push(it); n.ids[it.row] = s.id; cambios++; }
+      else { it = { row: d.siguiente++, ...campos }; d.items.push(it); n.ids[it.row] = s.id; filaDe.set(s.id, it.row); cambios++; }
       const h = hashItem(it);
-      n.rec[s.id] = { h, l: h, loc: s.actualizado };
+      // «servidor» (Worker nuevo) es la marca del servidor para esa serie, si viene.
+      n.rec[s.id] = { h, l: h, loc: s.actualizado, ...(s.servidor !== undefined ? { srv: s.servidor } : {}) };
       delete n.borradas[s.id];
     }
     n.desde = Math.max(n.desde || 0, r.hasta || 0);
@@ -1676,9 +1815,9 @@
     if (r.rol) {
       const listas = obtenerListasArr();
       const l = listas.find((x) => x.id === id);
-      if (l && l.rol !== r.rol) { l.rol = r.rol; guardarListasArr(listas); }
+      if (l && l.rol !== r.rol) { l.rol = r.rol; try { guardarListasArr(listas); } catch (e) { /* ya avisado; las series sí se guardaron */ } }
     }
-    return { recibidas: r.series.length, cambios };
+    return { recibidas: (r.series || []).length, cambios, saltados };
   }
 
   const enviarCambiosNube = (id) => enColaNube(id, () => _enviarNube(id));
@@ -1687,7 +1826,7 @@
     const t = await _traerNube(id);
     const e = await _enviarNube(id);
     ultimaSincNube[id] = Date.now();
-    return { ...t, ...e }; // { recibidas, cambios, enviados }
+    return { ...t, ...e }; // { recibidas, cambios, saltados, enviados, conflictos }
   });
 
   const temporizadoresNube = {};
@@ -1730,7 +1869,7 @@
           sincronizarNube(id),
           new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("NUBE_SIN_CONEXION")), 10000); }),
         ]);
-        return { id, ok: true, cambios: r?.cambios || 0 };
+        return { id, ok: true, cambios: r?.cambios || 0, conflictos: r?.conflictos?.length || 0 };
       } catch (e) {
         return { id, ok: false, error: String(e?.message || e).replace(/^Error:\s*/, "") };
       } finally { clearTimeout(timer); }
@@ -1830,6 +1969,22 @@
     for (let i = 0; i < bin.length; i++) o[i] = bin.charCodeAt(i);
     return o;
   };
+  // Secreto aleatorio por dispositivo: liga la suscripción push a este aparato
+  // (suscribir/baja/prueba lo envían; el Worker nuevo lo exige para la baja y la
+  // prueba). Se genera una vez y se guarda solo en este dispositivo.
+  function secretoDispositivo() {
+    const clave = "pushSecretoDispositivo";
+    try {
+      let s = localStorage.getItem(clave) || "";
+      if (s.length < 32) {
+        const b = new Uint8Array(32);
+        crypto.getRandomValues(b);
+        s = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+        localStorage.setItem(clave, s);
+      }
+      return s;
+    } catch (e) { return ""; }
+  }
   async function pushPeticion(ruta, cuerpo, keepalive) {
     const r = await fetch(WORKER_URL + ruta, cuerpo === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cuerpo), keepalive: !!keepalive });
     let datos = null;
@@ -1859,25 +2014,25 @@
       if (!vieja || vieja.length !== claveBytes.length || vieja.some((v, i) => v !== claveBytes[i])) { await sub.unsubscribe(); sub = null; }
     }
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: claveBytes });
-    await pushPeticion("/push/suscribir", { subscription: sub.toJSON(), series: series || [] });
+    await pushPeticion("/push/suscribir", { subscription: sub.toJSON(), series: series || [], secretoDispositivo: secretoDispositivo() });
   }
   async function pushDesactivar() {
     const sub = await pushSuscripcion();
     if (!sub) return;
     const endpoint = sub.endpoint;
     await sub.unsubscribe().catch(() => {});
-    await pushPeticion("/push/baja", { endpoint }).catch(() => {}); // sin conexión: el Worker lo descartará solo cuando el servicio push responda 410
+    await pushPeticion("/push/baja", { endpoint, secretoDispositivo: secretoDispositivo() }).catch(() => {}); // sin conexión: el Worker lo descartará solo cuando el servicio push responda 410
   }
   async function pushSincronizar(series) {
     const sub = await pushSuscripcion();
     if (!sub || Notification.permission !== "granted") return { enviado: false };
-    await pushPeticion("/push/suscribir", { subscription: sub.toJSON(), series: series || [] }, true);
+    await pushPeticion("/push/suscribir", { subscription: sub.toJSON(), series: series || [], secretoDispositivo: secretoDispositivo() }, true);
     return { enviado: true };
   }
   async function pushPrueba() {
     const sub = await pushSuscripcion();
     if (!sub) throw new Error("PUSH_SIN_SUSCRIPCION");
-    await pushPeticion("/push/prueba", { endpoint: sub.endpoint });
+    await pushPeticion("/push/prueba", { endpoint: sub.endpoint, secretoDispositivo: secretoDispositivo() });
   }
 
   // --- Vínculo hoja de Google ↔ lista de la nube -------------------------------------------------
@@ -1956,7 +2111,7 @@
       c.userEnteredFormat = { numberFormat: { type: "NUMBER", pattern: "0.0" } };
       fields += ",userEnteredFormat.numberFormat";
     } else if (campo === "cover") {
-      c.userEnteredValue = valor ? { formulaValue: `=IMAGE("${String(valor).replace(/"/g, '""')}",1)` } : { stringValue: "" };
+      c.userEnteredValue = valor ? { formulaValue: formulaImagen(valor) } : { stringValue: "" };
     } else c.userEnteredValue = { stringValue: String(valor ?? "") };
     return { updateCells: { range: { sheetId, startRowIndex: row - 1, endRowIndex: row, startColumnIndex: col, endColumnIndex: col + 1 }, rows: [{ values: [c] }], fields } };
   }
@@ -1992,7 +2147,7 @@
         if (Number.isFinite(num) && num > 0) valores[2] = { userEnteredValue: { numberValue: num }, userEnteredFormat: { numberFormat: { type: "NUMBER", pattern: "0.0" } } };
         valores[3] = x.url && !x.isGroup ? { userEnteredValue: { stringValue: x.title }, textFormatRuns: [{ startIndex: 0, format: { link: { uri: x.url } } }] } : { userEnteredValue: { stringValue: x.title } };
         valores[5] = { userEnteredValue: { stringValue: x.status } };
-        if (x.cover) valores[9] = { userEnteredValue: { formulaValue: `=IMAGE("${x.cover.replace(/"/g, '""')}",1)` } };
+        if (x.cover) valores[9] = { userEnteredValue: { formulaValue: formulaImagen(x.cover) } };
         if (x.lastEpisodeUrl) valores[10] = { userEnteredValue: { stringValue: x.lastEpisodeUrl } };
         if (x.group) valores[11] = { userEnteredValue: { stringValue: x.group } }; // grupo al que pertenece (o, en la fila de un grupo, su propio nombre)
         lotes.anadir.push({ k: op.k, reqs: [{ updateCells: {
@@ -2250,5 +2405,33 @@
       default: throw new Error("MENSAJE_DESCONOCIDO");
     }
   }
-  window.enviarMensajePWA = async msg => { try{ while (pausaApi && !/^VINCULO_/.test(String(msg?.type))) await pausaApi; return await handle(msg);}catch(e){return {ok:false,error:String(e?.message||e).replace(/^Error:\s*/,"")};} };
+  // Reconciliación de arranque: conLista() cambia temporalmente la clave
+  // «config» para operar sobre otra lista (vínculo hoja↔nube). Si la app se
+  // cierra en mitad, «config» queda apuntando a esa otra lista mientras
+  // «listaActivaId» sigue siendo la de la nube: al abrir, la app intentaba
+  // cargar la hoja (con su login de Google) en vez de la lista activa y se
+  // quedaba en «Cargando tu lista…». En el primer mensaje se comprueba que
+  // «config» corresponde a la lista activa y, si no, se reescribe desde ella.
+  // Nunca durante una pausa de vínculo (ahí el cambio es intencionado).
+  let arranqueReconciliado = false;
+  function reconciliarConfigArranque() {
+    if (arranqueReconciliado || pausaApi) return;
+    arranqueReconciliado = true;
+    try {
+      const activaId = idListaActiva();
+      if (!activaId) return;
+      const activa = obtenerListasArr().find((l) => l.id === activaId);
+      if (!activa) return;
+      const esperada = configDeLista(activa);
+      const actual = JSON.parse(localStorage.getItem("config") || "null");
+      const coincide = actual && ((esperada.tipo
+        ? actual.tipo === esperada.tipo && actual.listaId === esperada.listaId
+        : !actual.tipo && actual.spreadsheetId === esperada.spreadsheetId));
+      if (!coincide) {
+        guardarLocal("config", JSON.stringify(esperada), false);
+        resetConfig();
+      }
+    } catch (e) { console.error("[AnimeAV1 Tracker] No se pudo reconciliar la lista activa al arrancar:", e); }
+  }
+  window.enviarMensajePWA = async msg => { try{ if (!/^VINCULO_/.test(String(msg?.type))) reconciliarConfigArranque(); while (pausaApi && !/^VINCULO_/.test(String(msg?.type))) await pausaApi; return await handle(msg);}catch(e){return {ok:false,error:String(e?.message||e).replace(/^Error:\s*/,"")};} };
 })();

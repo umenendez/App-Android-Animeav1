@@ -1,14 +1,21 @@
 // Sube la versión (vNN) cuando cambien los archivos de CORE: el activate borra
-// las cachés antiguas. Último bump: v56 (grupos en el vínculo hoja ↔ nube).
-const CACHE = "animeav1-pwa-v57";
+// las cachés antiguas. Último bump: v58 (seguridad, sincronización y PWA).
+const CACHE = "animeav1-pwa-v59";
 const COVER_CACHE = "anime-covers-v3"; // v3: descarta copias opacas antiguas que podían ser respuestas de error
 const MW = /(^|\.)img\d+mw\.xyz$/i;
-const CORE = ["./", "./index.html", "./theme.js", "./config.js", "./pwa-api.js", "./popup.js", "./register-sw.js", "./privacy.html", "./icon16.png", "./icon48.png", "./icon128.png", "./icon192.png", "./icon512.png", "./manifest.webmanifest"];
+// Críticos: sin ellos la app no arranca; si falta uno, la instalación debe fallar
+// y reintentarse. Opcionales (iconos, privacidad): un 404 suyo no debe impedir
+// instalar el service worker.
+const CORE = ["./", "./index.html", "./theme.js", "./config.js", "./pwa-api.js", "./popup.js", "./register-sw.js", "./manifest.webmanifest"];
+const CORE_OPCIONALES = ["./privacy.html", "./icon16.png", "./icon48.png", "./icon128.png", "./icon192.png", "./icon512.png"];
 
 self.addEventListener("install", event => {
   event.waitUntil(
     caches.open(CACHE)
-      .then(c => c.addAll(CORE))
+      .then(async c => {
+        await c.addAll(CORE);
+        await Promise.allSettled(CORE_OPCIONALES.map(u => c.add(u)));
+      })
       .then(() => self.skipWaiting())
   );
 });
@@ -32,6 +39,8 @@ self.addEventListener("activate", event => {
 
 self.addEventListener("fetch", event => {
   const request = event.request;
+  // Solo GET: nunca se cachea un POST (ni se intercepta).
+  if (request.method !== "GET") return;
   const url = new URL(request.url);
 
   // Portadas de Manwhaweb: sin caché ni intermediarios, que las gestione el navegador.
@@ -48,16 +57,23 @@ self.addEventListener("fetch", event => {
   }
 
   // Archivos de la propia PWA: red primero (así las actualizaciones llegan
-  // solas) y, si no hay conexión, la copia guardada.
+  // solas) y, si no hay conexión, la copia guardada. Una navegación sin
+  // conexión (o a una ruta con parámetros de compartir/comparar/atajo) cae a
+  // index.html guardado, para que la app abra igual sin red.
   if (url.origin === location.origin) {
     event.respondWith(
       fetch(request).then(response => {
-        if (response.ok) {
+        if (response.ok && !request.headers.has("range")) {
           const copy = response.clone();
-          caches.open(CACHE).then(c => c.put(request, copy));
+          caches.open(CACHE).then(c => c.put(request, copy)).catch(() => {});
         }
         return response;
-      }).catch(() => caches.match(request, { ignoreSearch: true }))
+      }).catch(async () => {
+        const guardada = await caches.match(request, { ignoreSearch: true });
+        if (guardada) return guardada;
+        if (request.mode === "navigate") return (await caches.match("./index.html")) || (await caches.match("./"));
+        return Response.error();
+      })
     );
   }
 });
@@ -84,7 +100,13 @@ self.addEventListener("push", (event) => {
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const destino = new URL((event.notification.data && event.notification.data.url) || "./", self.registration.scope).href;
+  // Solo se abre dentro del scope de la PWA: una URL externa en el push no debe
+  // llevar a otro sitio al pulsar la notificación.
+  let destino = self.registration.scope;
+  try {
+    const u = new URL((event.notification.data && event.notification.data.url) || "./", self.registration.scope);
+    if (u.href.startsWith(self.registration.scope)) destino = u.href;
+  } catch (e) {}
   event.waitUntil((async () => {
     const abiertas = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     for (const c of abiertas) {

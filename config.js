@@ -11,7 +11,15 @@
 // en Google Cloud Console debes añadir como "Orígenes autorizados de
 // JavaScript" la URL exacta desde la que publiques esta PWA, por ejemplo:
 //   https://tuusuario.github.io
+// workerUrl es la ÚNICA dirección del Worker que usa la app (nube, push,
+// lectura de fichas y proxy de portadas). Si despliegas tu propia copia,
+// cambia solo este valor: mwProxy (proxy de portadas de Manwhaweb/AnimeFLV,
+// que se usa como «mwProxy/?url=…») se deriva de él porque es el mismo
+// Worker. Solo pon un mwProxy distinto si tu proxy vive en otra dirección.
+const WORKER_URL_PWA = "https://red-violet-9fed.unaxmenendez.workers.dev";
 window.PWA_CONFIG = {
+  workerUrl: WORKER_URL_PWA,
+  mwProxy: WORKER_URL_PWA,
   googleClientId: "123415018434-6dicvlgt2j37v841f9m0hricunuatp9c.apps.googleusercontent.com",
   googleScopes: "https://www.googleapis.com/auth/spreadsheets"
 };
