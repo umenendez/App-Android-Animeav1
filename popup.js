@@ -106,11 +106,77 @@ const dlgEditarEl = $("dlgEditar");
 // haber cambiado, así que las escrituras por fila esperan a la lista actualizada.
 let refrescandoLista = false;
 
-function enviarMensaje(msg) {
-  if (refrescandoLista && /^UPDATE_/.test(msg?.type || "")) return Promise.resolve({ ok: false, error: "SINCRONIZANDO" });
-  if (typeof window.enviarMensajePWA === "function") return window.enviarMensajePWA(msg);
-  return Promise.resolve({ ok: false, error: "SIN_RESPUESTA" });
+// --- Indicador de sincronización ---------------------------------------------
+// Punto en la cabecera: verde = sincronizado, ámbar pulsante = hay escrituras
+// en curso, rojo = la última escritura falló (o no hay conexión) y queda
+// pendiente hasta que otra escritura salga bien.
+let escriturasSyncEnCurso = 0;
+let errorSyncPendiente = false;
+let sinConexionSync = typeof navigator !== "undefined" && navigator.onLine === false;
+
+function esEscrituraSync(tipo) {
+  const t = String(tipo || "");
+  if (/^(UPDATE_|ADD_|DELETE_|RENAME_|MIGRATE_|VINCULO_)/.test(t)) return true;
+  if (/^NUBE_/.test(t)) {
+    // De la nube solo cuentan las escrituras, no las lecturas/consultas.
+    return !["NUBE_ESTADO", "NUBE_LISTAR", "NUBE_MIEMBROS", "NUBE_ESPERAR_SYNC", "NUBE_ENLACE"].includes(t);
+  }
+  return [
+    "CREATE_GROUP", "SET_GROUP_MEMBERS", "UNGROUP", "SWITCH_LISTA",
+    "REGISTER_ANIME", "RESOLVER_SECUELA", "SAVE_CONFIG", "FILL_COVERS",
+    "PUSH_ACTIVAR", "PUSH_DESACTIVAR", "PUSH_SINCRONIZAR",
+    "LOGIN", "CAMBIAR_CUENTA",
+    "ACTUALIZAR_FUENTE", "BORRAR_FUENTE", "IMPORTAR_FUENTES",
+    "SET_AVISOS", "SET_ICONO",
+  ].includes(t);
 }
+
+function pintarEstadoSync() {
+  const elSync = $("estadoSync");
+  if (!elSync) return;
+  const sinConexion = sinConexionSync || (typeof navigator !== "undefined" && navigator.onLine === false);
+  let estado, titulo;
+  if (escriturasSyncEnCurso > 0) {
+    estado = "sincronizando";
+    titulo = "Sincronizando…";
+  } else if (errorSyncPendiente || sinConexion) {
+    estado = "error";
+    titulo = sinConexion
+      ? "Sin conexión: hay cambios pendientes de sincronizar"
+      : "Error de sincronización: el último cambio no se pudo guardar";
+  } else {
+    estado = "ok";
+    titulo = "Sincronizado";
+  }
+  elSync.className = `estado-sync ${estado}`;
+  elSync.title = titulo;
+  elSync.setAttribute("aria-label", `Estado de sincronización: ${titulo.charAt(0).toLowerCase()}${titulo.slice(1)}`);
+}
+window.addEventListener("offline", () => { sinConexionSync = true; pintarEstadoSync(); });
+window.addEventListener("online", () => { sinConexionSync = false; pintarEstadoSync(); });
+
+async function enviarMensaje(msg) {
+  if (refrescandoLista && /^UPDATE_/.test(msg?.type || "")) return { ok: false, error: "SINCRONIZANDO" };
+  const delegar = () => (typeof window.enviarMensajePWA === "function"
+    ? window.enviarMensajePWA(msg)
+    : Promise.resolve({ ok: false, error: "SIN_RESPUESTA" }));
+  if (!esEscrituraSync(msg?.type)) return delegar();
+  escriturasSyncEnCurso++;
+  pintarEstadoSync();
+  try {
+    const res = await delegar();
+    if (res?.ok) errorSyncPendiente = false;
+    else if (!/YA_EXISTE|SINCRONIZANDO/.test(String(res?.error || ""))) errorSyncPendiente = true;
+    return res;
+  } catch (e) {
+    errorSyncPendiente = true;
+    throw e;
+  } finally {
+    escriturasSyncEnCurso = Math.max(0, escriturasSyncEnCurso - 1);
+    pintarEstadoSync();
+  }
+}
+pintarEstadoSync();
 
 function el(tag, props = {}, ...hijos) {
   const n = document.createElement(tag);
@@ -143,6 +209,68 @@ function toast(texto, ms = 1800) {
   toastEl.classList.add("visible");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastEl.classList.remove("visible"), ms);
+}
+// Toast con un botón de acción (p. ej. «Deshacer»): el botón va dentro de
+// #toast y solo se puede tocar mientras el aviso está visible.
+function toastAccion(texto, etiqueta, accion, ms = 6000) {
+  toastEl.textContent = "";
+  const boton = el("button", { className: "toast-accion", type: "button", textContent: etiqueta });
+  boton.setAttribute("aria-label", `${etiqueta}: ${texto}`);
+  boton.addEventListener("click", () => {
+    clearTimeout(toastTimer);
+    toastEl.classList.remove("visible");
+    Promise.resolve().then(accion).catch(() => toast("No se pudo completar la acción"));
+  });
+  toastEl.append(el("span", { textContent: texto }), boton);
+  toastEl.classList.add("visible");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove("visible"), ms);
+}
+
+// --- Duplicados al añadir ------------------------------------------------------
+// URL comparable: siempre https, sin «www.», sin barra final y sin query/hash.
+function normalizarUrlSerie(u) {
+  let s = String(u || "").trim();
+  if (!s) return "";
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = `https://${s}`;
+  let x;
+  try { x = new URL(s); } catch (e) { return ""; }
+  if (x.protocol !== "http:" && x.protocol !== "https:") return "";
+  const host = x.host.toLowerCase().replace(/^www\./, "");
+  const ruta = x.pathname.replace(/\/+$/, "");
+  return `https://${host}${ruta}`;
+}
+// Título comparable: sin acentos ni mayúsculas (normalizar), sin signos y con
+// los espacios múltiples reducidos a uno.
+function normalizarTituloSerie(t) {
+  return normalizar(t).replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
+}
+// Busca en la lista una serie con la misma URL, el mismo título normalizado o
+// un título muy parecido. El parecido es conservador (Jaccard de tokens
+// >= 0.8 y al menos 3 tokens en el título más corto), para que «Frieren» y
+// «Frieren 2», o «Sousou no Frieren» y «Sousou no Frieren 2» (3/4 = 0.75),
+// NO cuenten como duplicado.
+function buscarDuplicado({ url, title } = {}, lista = todosLosAnimes) {
+  const series = (Array.isArray(lista) ? lista : []).filter((a) => a && !a.isGroup);
+  const urlNorm = normalizarUrlSerie(url);
+  if (urlNorm) {
+    const porUrl = series.find((a) => normalizarUrlSerie(a.url) === urlNorm);
+    if (porUrl) return { anime: porUrl, motivo: "url" };
+  }
+  const tituloNorm = normalizarTituloSerie(title);
+  if (!tituloNorm) return null;
+  const porTitulo = series.find((a) => normalizarTituloSerie(a.title) === tituloNorm);
+  if (porTitulo) return { anime: porTitulo, motivo: "titulo" };
+  const tokens = new Set(tituloNorm.split(" "));
+  let mejor = null, mejorIndice = 0;
+  for (const a of series) {
+    const otros = new Set(normalizarTituloSerie(a.title).split(" ").filter(Boolean));
+    if (Math.min(tokens.size, otros.size) < 3) continue;
+    const comunes = [...tokens].filter((tk) => otros.has(tk)).length;
+    const indice = comunes / (tokens.size + otros.size - comunes);
+    if (indice >= 0.8 && indice > mejorIndice) { mejor = a; mejorIndice = indice; }
+  }
+  return mejor ? { anime: mejor, motivo: "parecido" } : null;
 }
 // Fallo al guardar en el dispositivo (cuota, datos corruptos): pwa-api.js avisa por evento.
 window.addEventListener("animeav1:error-guardado", () =>
@@ -1403,7 +1531,7 @@ function renderGrupoItem(grupo) {
   btn.addEventListener("click", () => abrirDialogoGrupo(grupo));
   const meta = el("div", { className: "grupo-meta", textContent: `${miembros.length} ${miembros.length === 1 ? "serie" : "series"}` });
   info.append(btn, meta);
-  if (grupo.genre) info.append(el("button", { className: "genero", type: "button", textContent: parseGeneros(grupo.genre).join(" · ") || "Sin género", title: grupo.genre }));
+  if (grupo.genre) info.append(el("button", { className: "genero", type: "button", textContent: parseGeneros(grupo.genre).join(" · ") || "Sin género" }));
   card.append(portada, info);
   return card;
 }
@@ -1764,7 +1892,6 @@ function renderItem(anime) {
   // en modo agrupar manda la capa de selección y en modo edición, la de edición.
   if (!modoEdicion && !modoAgrupar) {
     portada.classList.add("portada-enlace");
-    portada.title = `Abrir «${anime.title || "serie"}»`;
   }
   portada.addEventListener("click", (e) => {
     if (modoEdicion || modoAgrupar) return;
@@ -1777,7 +1904,7 @@ function renderItem(anime) {
   // Info
   const info = el("div", { className: "info" });
   const enlaceSeguro = urlSegura(anime.url);
-  const link = el("a", { className: "titulo", href: enlaceSeguro || "#", textContent: anime.title || "(sin título)", title: anime.title || "" });
+  const link = el("a", { className: "titulo", href: enlaceSeguro || "#", textContent: anime.title || "(sin título)" });
   if (enlaceSeguro) { link.target = "_blank"; link.rel = "noopener noreferrer"; }
 
   const selectEstado = crearSelect(ESTADOS, anime.status, false);
@@ -1791,7 +1918,7 @@ function renderItem(anime) {
   });
 
   const gsAnime = parseGeneros(anime.genre);
-  const selectGenero = el("button", { className: "genero", type: "button", textContent: gsAnime.join(" · ") || "Sin género", title: gsAnime.join(", ") || "Añadir géneros" });
+  const selectGenero = el("button", { className: "genero", type: "button", textContent: gsAnime.join(" · ") || "Sin género" });
   selectGenero.ariaLabel = "Géneros";
   selectGenero.addEventListener("click", () => abrirDialogoGeneros(anime));
 
@@ -1805,7 +1932,7 @@ function renderItem(anime) {
   if (modoEdicion && !modoAgrupar) {
     card.classList.add("editable");
     portada.append(el("span", { className: "badge-edicion", textContent: "✏️", ariaHidden: "true" }));
-    capaEdicion = el("button", { className: "capa-edicion", type: "button", title: `Editar «${anime.title || "serie"}»` });
+    capaEdicion = el("button", { className: "capa-edicion", type: "button" });
     capaEdicion.setAttribute("aria-label", `Editar ${anime.title || "serie"}`);
     capaEdicion.addEventListener("click", () => abrirDialogoEditar(anime));
   }
@@ -1817,7 +1944,7 @@ function renderItem(anime) {
     card.classList.add("agrupable");
     const marca = el("span", { className: "grupo-marca", textContent: "✓", ariaHidden: "true" });
     portada.append(marca);
-    const capa = el("button", { className: "grupo-capa", type: "button", title: `Seleccionar «${anime.title}»` });
+    const capa = el("button", { className: "grupo-capa", type: "button" });
     capa.setAttribute("role", "checkbox");
     capa.setAttribute("aria-label", `Seleccionar ${anime.title} para agrupar`);
     const pintar = () => {
@@ -2007,11 +2134,12 @@ $("edEliminar").addEventListener("click", async () => {
   const anime = animeEditando;
   if (!anime) return;
   if (!confirm(`¿Eliminar «${anime.title}» de esta lista?`)) return;
+  const serieSnapshot = { title: anime.title, url: anime.url, score: anime.score, status: anime.status, genre: anime.genre, cover: anime.cover, lastEpisodeUrl: anime.lastEpisodeUrl, group: anime.group };
   const r = await enviarMensaje({ type: "DELETE_SERIE_LOCAL", row: anime.row });
   if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); return; }
   todosLosAnimes = todosLosAnimes.filter((a) => a.row !== anime.row);
   seleccionMover.delete(anime.row);
-  toast("Serie eliminada");
+  toastAccion("Serie eliminada", "Deshacer", () => deshacerEliminar(serieSnapshot));
   guardarListaCache();
   pintarBarraMover();
   edOmitirVolcado = true;
@@ -3083,6 +3211,11 @@ async function agregarManual() {
     title, url: $("manualUrl").value.trim(), status: mEstadoEl.value, genre: generos.join(", "),
     score: $("manualNota").value, cover: $("manualPortada").value.trim(),
   };
+  const duplicado = buscarDuplicado({ url: serie.url, title });
+  if (duplicado && !confirm(`Ya tienes «${duplicado.anime.title}» en esta lista. ¿Añadir «${title}» de todos modos?`)) {
+    agregarStatusEl.textContent = `No se ha añadido nada: ya tienes «${duplicado.anime.title}» en esta lista.`;
+    return;
+  }
   $("manualBtn").disabled = true;
   const res = await enviarMensaje({ type: "ADD_SERIE_LOCAL", serie });
   $("manualBtn").disabled = false;
@@ -3129,6 +3262,21 @@ function preguntarMismaSerie({ nuevaFila, candidatos }) {
 async function agregarAnime() {
   const url = agregarUrlEl.value.trim();
   if (!url) { agregarStatusEl.textContent = "Pega primero el enlace."; return; }
+  // Aviso de duplicado antes de registrar: misma URL, o el slug de la URL
+  // convertido en título (guiones -> espacios) con coincidencia exacta de
+  // título normalizado (sin parecido: otra temporada no debe frenar el alta).
+  const slugCrudo = url.match(/\/media\/([^/?#]+)/i)?.[1]
+    || url.replace(/[?#].*$/, "").replace(/\/+$/, "").split("/").filter(Boolean).pop() || "";
+  let slugTitulo = slugCrudo;
+  try { slugTitulo = decodeURIComponent(slugCrudo); } catch (e) {}
+  slugTitulo = slugTitulo.replace(/[-_]+/g, " ").trim();
+  const duplicadoPorTitulo = slugTitulo ? buscarDuplicado({ title: slugTitulo }) : null;
+  const duplicado = buscarDuplicado({ url })
+    || (duplicadoPorTitulo?.motivo === "titulo" ? duplicadoPorTitulo : null);
+  if (duplicado && !confirm(`Ya tienes «${duplicado.anime.title}» en esta lista. ¿Seguir de todos modos? Si es la misma serie, se marcará como viendo.`)) {
+    agregarStatusEl.textContent = `No se ha añadido nada: ya tienes «${duplicado.anime.title}» en esta lista.`;
+    return;
+  }
   agregarBtnEl.disabled = true;
   agregarStatusEl.textContent = "Buscando título y portada…";
   let res = await enviarMensaje({ type: "REGISTER_ANIME", url });
@@ -3360,6 +3508,35 @@ async function moverVarias(animes, dest, selectEl) {
   }
 }
 
+// Deshacer una eliminación del editor: se vuelve a añadir la serie (con todos
+// sus datos) a la lista activa.
+async function deshacerEliminar(serieSnapshot) {
+  const serie = { title: serieSnapshot.title, url: serieSnapshot.url, score: serieSnapshot.score, status: serieSnapshot.status, genre: serieSnapshot.genre, cover: serieSnapshot.cover, lastEpisodeUrl: serieSnapshot.lastEpisodeUrl, group: serieSnapshot.group };
+  const r = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie });
+  if (!r?.ok) { toast(`No se pudo deshacer la eliminación: ${mensajeError(r?.error || "error desconocido")}`); return false; }
+  await cargar();
+  toast("Serie restaurada");
+  return true;
+}
+
+// Deshacer un movimiento: primero vuelve a la lista activa de origen (si ya
+// estaba allí, YA_EXISTE y se sigue) y después se quita del destino. Si lo
+// segundo falla, la serie queda en ambas listas y se avisa de la duplicada.
+async function deshacerMover(serie, dest, rowDestino) {
+  const origen = listasCache.find((l) => l.activa);
+  if (!origen) { toast("No se pudo deshacer el movimiento: no se sabe cuál es la lista de origen"); return false; }
+  const a = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie, listaId: origen.id });
+  if (!a?.ok && !String(a?.error || "").includes("YA_EXISTE")) {
+    toast(`No se pudo deshacer el movimiento: ${mensajeError(a?.error || "error desconocido")}`);
+    return false;
+  }
+  const d = await enviarMensaje({ type: "DELETE_SERIE", row: rowDestino, title: serie.title, listaId: dest.id });
+  await cargar();
+  if (!d?.ok) toast(`«${serie.title}» volvió a esta lista, pero no se pudo quitar de «${dest.name}»: puede estar duplicada en ambas listas`);
+  else toast(`Movimiento deshecho: «${serie.title}» volvió a esta lista`);
+  return !!d?.ok;
+}
+
 let moviendoSerie = false;
 async function moverSerie(anime, dest, selectEl) {
   if (moviendoSerie) return false;
@@ -3378,7 +3555,7 @@ async function moverSerie(anime, dest, selectEl) {
     } catch (e) {}
     const d = await enviarMensaje({ type: "DELETE_SERIE", row: anime.row, title: anime.title });
     if (!d?.ok) { toast("Se copió a «" + dest.name + "», pero no se pudo quitar de esta lista: " + mensajeError(d?.error || "error desconocido")); return false; }
-    toast(`Movida a «${dest.name}»`);
+    const rowDestino = a.row;
     if (esListaSinSheet()) {
       todosLosAnimes = todosLosAnimes.filter((x) => x.row !== anime.row);
       render();
@@ -3386,6 +3563,7 @@ async function moverSerie(anime, dest, selectEl) {
     } else {
       await cargar(); // al borrar una fila de la hoja, las de debajo cambian de número
     }
+    toastAccion(`Movida a «${dest.name}»`, "Deshacer", () => deshacerMover(serie, dest, rowDestino));
     return true;
   } finally {
     moviendoSerie = false;
@@ -3439,12 +3617,17 @@ async function exportarLista(l, btn) {
     const r = await enviarMensaje({ type: "EXPORT_LISTA_LOCAL", id: l.id });
     if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); btn.disabled = false; return; }
     datos = r.datos;
-  } else {
+  } else if (l.activa) {
     // Lista de Google Sheets en uso: se exporta lo que se está viendo
     datos = {
       nombre: l.name,
       series: todosLosAnimes.map((a) => ({ title: a.title, url: a.url, score: a.score, status: a.status, genre: a.genre, cover: a.cover, lastEpisodeUrl: a.lastEpisodeUrl })),
     };
+  } else {
+    // Hoja guardada que no está abierta: se lee esa hoja sin cambiar de lista
+    const r = await enviarMensaje({ type: "EXPORT_LISTA", id: l.id });
+    if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); btn.disabled = false; return; }
+    datos = r.datos;
   }
   const generos = l.activa ? catalogo : (leerCatalogoGuardado(l.id) || GENEROS_BASE);
   const archivo = (l.name.replace(/[\\/:*?"<>|]+/g, "").trim() || "lista") + ".json";
@@ -3488,6 +3671,76 @@ async function importarListaLocal(archivo) {
   cargarListasPanel();
 }
 
+// Analiza un .json exportado contra las series que ya hay: separa las nuevas
+// de las que ya existen (por URL o título normalizados, también repetidas
+// dentro del propio archivo) y de las inválidas (sin título). No escribe nada.
+function analizarImportacion(datos, existentes = todosLosAnimes) {
+  const series = Array.isArray(datos) ? datos : (Array.isArray(datos?.series) ? datos.series : null);
+  const nuevas = [];
+  let yaExistentes = 0, invalidas = 0;
+  if (!series) return { nuevas, existentes: 0, invalidas: 0 };
+  const urls = new Set(), titulos = new Set();
+  for (const a of Array.isArray(existentes) ? existentes : []) {
+    if (!a || a.isGroup) continue;
+    const u = normalizarUrlSerie(a.url); if (u) urls.add(u);
+    const t = normalizarTituloSerie(a.title); if (t) titulos.add(t);
+  }
+  for (const x of series) {
+    const title = String(x?.title ?? "").trim();
+    if (!x || typeof x !== "object" || !title) { invalidas++; continue; }
+    const u = normalizarUrlSerie(x.url), t = normalizarTituloSerie(title);
+    if ((u && urls.has(u)) || (t && titulos.has(t))) { yaExistentes++; continue; }
+    if (u) urls.add(u);
+    if (t) titulos.add(t);
+    nuevas.push(x);
+  }
+  return { nuevas, existentes: yaExistentes, invalidas };
+}
+
+// Importa un .json en la lista activa añadiendo solo las series nuevas, una a
+// una. Nunca borra ni sustituye: lo que ya está se salta.
+let importandoEnActiva = false;
+async function importarEnActiva(archivo) {
+  if (importandoEnActiva) return;
+  importandoEnActiva = true;
+  const btn = $("importarActivaBtn");
+  if (btn) btn.disabled = true;
+  try {
+    listaLocalStatusEl.textContent = "Leyendo archivo…";
+    let datos;
+    try { datos = JSON.parse(await archivo.text()); } catch (e) { datos = null; }
+    if (!Array.isArray(datos) && !Array.isArray(datos?.series)) {
+      listaLocalStatusEl.textContent = mensajeError("JSON_INVALIDO");
+      return;
+    }
+    const analisis = analizarImportacion(datos, todosLosAnimes);
+    const activa = listasCache.find((l) => l.activa);
+    const destino = activa ? `«${activa.name}»` : "la lista activa";
+    if (!confirm(`Importar en ${destino}:\n\n· ${analisis.nuevas.length} serie(s) nueva(s) se añadirán\n· ${analisis.existentes} ya existente(s) se saltarán\n· ${analisis.invalidas} inválida(s) se saltarán\n\nNo se borrará nada de la lista.`)) {
+      listaLocalStatusEl.textContent = "Importación cancelada: no se ha añadido nada.";
+      return;
+    }
+    let anadidas = 0, saltadas = analisis.existentes, errores = 0;
+    for (let i = 0; i < analisis.nuevas.length; i++) {
+      listaLocalStatusEl.textContent = `Importando ${i + 1} de ${analisis.nuevas.length}…`;
+      const x = analisis.nuevas[i];
+      const serie = { title: String(x.title).trim(), url: x.url, score: x.score, status: x.status, genre: x.genre, cover: x.cover, lastEpisodeUrl: x.lastEpisodeUrl, group: x.group, isGroup: x.isGroup };
+      const r = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie });
+      if (r?.ok) anadidas++;
+      else if (String(r?.error || "").includes("YA_EXISTE")) saltadas++;
+      else errores++;
+    }
+    await cargar();
+    const resumen = `Importación terminada: ${anadidas} añadida(s), ${saltadas} ya existente(s) saltada(s), ${analisis.invalidas} inválida(s) saltada(s)`
+      + (errores ? `, ${errores} con error` : "") + ".";
+    listaLocalStatusEl.textContent = resumen;
+    toast(resumen, 4500);
+  } finally {
+    importandoEnActiva = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
 $("listaLocalCrearBtn").addEventListener("click", crearListaLocal);
 listaLocalNombreEl.addEventListener("keydown", (e) => { if (e.key === "Enter") crearListaLocal(); });
 $("listaLocalImportarBtn").addEventListener("click", () => listaLocalArchivoEl.click());
@@ -3495,6 +3748,13 @@ listaLocalArchivoEl.addEventListener("change", () => {
   const archivo = listaLocalArchivoEl.files[0];
   listaLocalArchivoEl.value = ""; // permite volver a elegir el mismo archivo
   if (archivo) importarListaLocal(archivo);
+});
+const importarActivaArchivoEl = $("importarActivaArchivo");
+$("importarActivaBtn").addEventListener("click", () => importarActivaArchivoEl.click());
+importarActivaArchivoEl.addEventListener("change", () => {
+  const archivo = importarActivaArchivoEl.files[0];
+  importarActivaArchivoEl.value = ""; // permite volver a elegir el mismo archivo
+  if (archivo) importarEnActiva(archivo);
 });
 
 const menusListaAbiertos = new Set(); // ids de listas con el menú del engranaje desplegado

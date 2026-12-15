@@ -5,6 +5,17 @@ carpetas (`chrome-extension_AnimeAV1-tracker/` y `android-app_AnimeAV1-tracker/`
 cualquier cambio de comportamiento se anota aquí una sola vez y se copia a las dos.
 Cuando una mejora es solo de una plataforma, se indica con **[ext]** o **[PWA]**.
 
+## 1.34.0
+
+### Indicador de sincronización, copia JSON, duplicados y deshacer **[PWA + extensión]**
+
+- **Puntito de sincronización en la cabecera:** verde «Todo guardado», ámbar pulsante mientras se guarda algo y rojo si una escritura falló o no hay conexión (se limpia con la siguiente escritura que salga bien). Al pasar el ratón o con lector de pantalla dice el estado.
+- **Exportar cualquier lista a .json:** también una hoja de Google que no esté en uso, sin cambiar de lista. **Importar en la lista actual fusionando** (Tus listas > «Importar en la lista actual…»): antes de escribir enseña cuántas series son nuevas, cuántas ya existen (se saltan) y cuántas no valen; nunca borra nada. Importar como lista local nueva sigue como antes.
+- **Aviso de duplicados al añadir:** si el enlace o el título ya están en tu lista (o el título se parece mucho, sin confundir temporadas: «Frieren» y «Frieren 2» no cuentan como duplicado), pregunta antes de crear otra fila; puedes añadir igualmente o cancelar. Si es la misma serie por enlace, seguir la marca como «Viendo» como hasta ahora.
+- **Deshacer:** tras eliminar una serie o moverla a otra lista, el aviso lleva botón «Deshacer» durante unos segundos. Mover varias a la vez no tiene deshacer.
+- **Sin banner blanco al pasar el ratón:** las tarjetas ya no enseñan el tooltip nativo con el texto de la serie (título, portada, capas de edición/selección y géneros); se conservan las etiquetas para lector de pantalla y los tooltips de botones y controles.
+- Caché de la PWA `v62`. `WORKER_VERSION` sube a 1.34.0 solo como etiqueta de `/version`. Sin cambios de datos; mensajes internos nuevos `EXPORT_LISTA` y `DELETE_SERIE` con `listaId` opcional.
+
 ## 1.33.0
 
 ### Fila de filtros única, portada clicable y edición en ventana **[PWA + extensión]**

@@ -833,6 +833,16 @@
     return { nombre: lista.name, series: leerDatosLocal(id).items.map(({ row, ...resto }) => resto) };
   }
 
+  // Exporta cualquier lista guardada sin abrirla: local/nube como
+  // EXPORT_LISTA_LOCAL; una hoja (activa o no) se lee con conLista, sin row.
+  async function exportarLista(id) {
+    const lista = obtenerListasArr().find((l) => l.id === id);
+    if (!lista) throw new Error("LISTA_NO_ENCONTRADA");
+    if (lista.tipo === "local" || lista.tipo === "nube") return exportarListaLocal(id);
+    const series = await conLista(id, () => obtenerListaCompleta());
+    return { nombre: lista.name, series: series.map(({ row, ...resto }) => resto) };
+  }
+
   // Mover series entre listas: se ejecuta contra la lista indicada cambiando la configuración un momento
   async function conLista(listaId, fn) {
     if (!listaId || listaId === idListaActiva()) return fn();
@@ -2347,8 +2357,9 @@
       case "ADD_SERIE_LOCAL": return {ok:true,row:await agregarSerieLocal(msg.serie)};
       case "DELETE_SERIE_LOCAL": await eliminarSerieLocal(msg.row); return {ok:true};
       case "ADD_SERIE_COMPLETA": return {ok:true,row:await conLista(msg.listaId,()=>agregarSerieCompleta(msg.serie))};
-      case "DELETE_SERIE": await eliminarSerie(msg.row,msg.title); return {ok:true};
+      case "DELETE_SERIE": await conLista(msg.listaId,()=>eliminarSerie(msg.row,msg.title)); return {ok:true};
       case "EXPORT_LISTA_LOCAL": return {ok:true,datos:exportarListaLocal(msg.id)};
+      case "EXPORT_LISTA": return {ok:true,datos:await exportarLista(msg.id)};
       case "RENAME_LISTA": renombrarLista(msg.id,msg.name); return {ok:true};
       case "DELETE_LISTA": return {ok:true,...await eliminarListaGuardada(msg.id)};
       case "SWITCH_LISTA": return {ok:true,...await cambiarListaActiva(msg.id)};

@@ -102,6 +102,15 @@ dispositivo con sesión de Google Sheets; si cambian los dos lados a la vez, gan
 
 La dirección del Worker vive en **un solo sitio**: `workerUrl` en `config.js`. De ahí salen la nube, el push, la lectura de fichas y el proxy de portadas (`mwProxy` se deriva de `workerUrl` porque es el mismo Worker; solo cambia `mwProxy` si tu proxy vive en otra dirección). **Si despliegas tu propia copia, cambia `workerUrl` por tu Worker**: si no, tu copia seguiría hablando con el Worker original. Las instalaciones con un `config.js` antiguo sin `workerUrl` siguen funcionando con el valor de siempre como respaldo.
 
+## Sincronización visible, copia JSON, duplicados y deshacer (1.34.0)
+
+- **Puntito en la cabecera**: verde si todo está guardado, ámbar mientras se guarda y rojo si algo falló o no hay conexión.
+- **Exportar .json** cualquier lista guardada, también una hoja que no esté en uso. **Importar en la lista actual** fusionando, con vista previa de nuevas / ya existentes / no válidas y sin borrar nada; importar como lista local nueva sigue disponible.
+- Al añadir por enlace o a mano, si la serie **ya existe o se parece mucho** (sin confundir temporadas) pregunta antes de duplicarla.
+- Tras **eliminar o mover** una serie, el aviso ofrece **Deshacer** unos segundos.
+- Al pasar el ratón sobre una tarjeta ya **no sale el banner blanco** con el texto de la serie.
+- Caché de la PWA `v62`; sin cambios de datos.
+
 ## Filtros en una fila, portada clicable y edición en ventana (1.33.0)
 
 - El buscador, el botón «Géneros», el botón ⏭ de pendientes (en «Viendo») y el selector de orden van **siempre en la misma fila**, también en pantallas estrechas: el buscador se encoge y los textos largos se truncan en vez de saltar a otra fila.

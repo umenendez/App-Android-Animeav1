@@ -63,6 +63,12 @@
     /* Cabecera */
     .cabecera { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; flex-shrink: 0; }
     .logo { width: 24px; height: 24px; border-radius: 50%; }
+    /* Indicador de sincronización: un punto compacto junto al logo (no rompe 320px) */
+    .estado-sync { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; background: #22c55e; }
+    .estado-sync.ok { background: #22c55e; }
+    .estado-sync.sincronizando { background: #f59e0b; animation: estado-sync-pulso 1s ease-in-out infinite; }
+    .estado-sync.error { background: #ef4444; }
+    @keyframes estado-sync-pulso { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .45; transform: scale(.78); } }
     h1 { font-size: 15px; font-weight: 700; margin: 0; }
     .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
     .atajos-listas { display: flex; gap: 6px; flex: 1 1 0; min-width: 60px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
@@ -537,7 +543,9 @@
       background: var(--text); color: var(--bg);
       opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
     }
-    #toast.visible { opacity: 1; transform: translate(-50%, 0); }
+    #toast.visible { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+    .toast-accion { margin-left: 10px; padding: 2px 10px; border-radius: 999px; border: 1px solid currentColor; background: transparent; color: inherit; font: inherit; font-weight: 700; cursor: pointer; }
+    .toast-accion:hover, .toast-accion:focus-visible { text-decoration: underline; }
     @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation-duration: 2s !important; } }
   
     /* Posicionador */
@@ -1353,6 +1361,7 @@
   <header class="cabecera">
     <img class="logo" src="icon48.png" alt="" />
     <h1 id="tituloLista" class="sr-only">Mis animes</h1>
+    <span id="estadoSync" class="estado-sync ok" role="status"></span>
     <nav class="atajos-listas" id="atajosListas" aria-label="Listas" hidden></nav>
     <div class="acciones">
       <button id="btnAgregar" class="icon-btn" aria-expanded="false" aria-controls="agregarPanel" title="Añadir anime por enlace" aria-label="Añadir anime por enlace">
@@ -1453,8 +1462,11 @@
     <p>Se guarda dentro de la extensión. Puedes exportarla a un archivo .json y volver a importarla (copia de seguridad o para llevarla a otro dispositivo).</p>
     <input id="listaLocalNombre" type="text" placeholder="Nombre de la lista local" aria-label="Nombre de la lista local" />
     <button class="btn" id="listaLocalCrearBtn" type="button">Crear lista vacía</button>
-    <button class="btn" id="listaLocalImportarBtn" type="button">Importar desde un archivo .json…</button>
+    <button class="btn" id="listaLocalImportarBtn" type="button">Importar como lista local nueva desde un archivo .json…</button>
     <input id="listaLocalArchivo" type="file" accept=".json,application/json" hidden />
+    <p>¿Solo quieres completar la lista que tienes abierta? Importa en la lista activa: se añaden únicamente las series que aún no están y no se borra ni se sustituye nada.</p>
+    <button class="btn" id="importarActivaBtn" type="button">Importar en la lista activa desde un archivo .json…</button>
+    <input id="importarActivaArchivo" type="file" accept=".json,application/json" hidden />
     <div class="estado-txt" id="listaLocalStatus"></div>
     <div class="config-sep"></div>
     <h2>Listas en la nube</h2>
