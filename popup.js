@@ -1343,14 +1343,65 @@ filtroPendientesEl.addEventListener("click", () => {
 // ---- Qué número de la dirección es el del capítulo ----
 // ref = { seg, num } (parte de la ruta) o { q, num } (parámetro de la dirección). `num` cuenta los números de
 // esa parte DESDE EL FINAL (-1 = el último), así no se rompe si el nombre de la serie lleva números.
+// Candidatos a número de capítulo en un trozo de URL. Se descartan identificadores
+// muy largos (>=9 dígitos, p. ej. el id de serie de manhwaweb) y un sufijo final de
+// parte tipo _01/-01 si hay otro candidato: en «overgeared-_1741374576975-239_01»
+// el capítulo es 239, no el id ni la parte 01.
+function candidatosCapitulo(texto) {
+  const s = String(texto || "");
+  const nums = [...s.matchAll(/\d+/g)].map((m, i, arr) => ({
+    texto: m[0], valor: parseInt(m[0], 10), inicio: m.index, fin: m.index + m[0].length,
+    indice: i, total: arr.length,
+  }));
+  const plausibles = nums.filter((n) => n.texto.length < 9);
+  return nums.map((n) => ({
+    ...n,
+    esId: n.texto.length >= 9,
+    esParte: plausibles.length > 1 && n.indice === n.total - 1 && n.fin === s.length &&
+      /^0\d$/.test(n.texto) && /[_-]/.test(s[n.inicio - 1] || ""),
+  }));
+}
+function elegirCandidatoCapitulo(texto) {
+  const c = candidatosCapitulo(texto).filter((n) => !n.esId);
+  const sinParte = c.filter((n) => !n.esParte);
+  return (sinParte.length ? sinParte : c).at(-1) || null;
+}
 function refCapituloPorDefecto(urlStr) {
   try {
     const u = new URL(urlStr);
     const segs = u.pathname.split("/");
-    for (let i = segs.length - 1; i >= 0; i--) if (/\d/.test(segs[i])) return { seg: i, num: -1 };
-    for (const [k, v] of u.searchParams) if (/\d/.test(v)) return { q: k, num: -1 };
+    for (let i = segs.length - 1; i >= 0; i--) {
+      const c = elegirCandidatoCapitulo(segs[i]);
+      if (c) return { seg: i, num: c.indice - c.total };
+    }
+    const params = [...u.searchParams];
+    const ordenados = [
+      ...params.filter(([k]) => /^(?:cap(?:itulo)?|chapter|episodio|episode|numero|num|n)$/i.test(k)),
+      ...params.filter(([k]) => !/^(?:cap(?:itulo)?|chapter|episodio|episode|numero|num|n)$/i.test(k)),
+    ];
+    for (const [k, v] of ordenados) {
+      const c = elegirCandidatoCapitulo(v);
+      if (c) return { q: k, num: c.indice - c.total };
+    }
   } catch (e) {}
   return null;
+}
+// Recetas guardadas antes de la heurística: si la marca apunta al id largo o al
+// sufijo de parte _01/-01, se corrige sola; una marca explícita razonable se respeta.
+function refCapituloEfectiva(urlStr, guardada) {
+  const porDefecto = refCapituloPorDefecto(urlStr);
+  if (!guardada || typeof guardada !== "object") return porDefecto;
+  try {
+    const u = new URL(urlStr);
+    const trozo = guardada.q !== undefined ? u.searchParams.get(guardada.q)
+      : u.pathname.split("/")[guardada.seg];
+    if (trozo === null || trozo === undefined) return porDefecto;
+    const nums = candidatosCapitulo(trozo);
+    const i = Number.isFinite(guardada.num) ? nums.length + guardada.num : -1;
+    const elegido = nums[i];
+    if (!elegido || elegido.esId || elegido.esParte) return porDefecto || guardada;
+  } catch (e) { return porDefecto; }
+  return guardada;
 }
 function urlCapituloSiguiente(urlStr, ref) {
   if (!ref) return "";
@@ -1387,7 +1438,7 @@ function urlSiguienteFuente(u) {
   const f = fuenteDe(u);
   if (!f) return "";
   // El número del capítulo lo marca el usuario en la receta; sin marcar, se usa el último número de la ruta
-  const sig = urlCapituloSiguiente(u, f.capitulo || refCapituloPorDefecto(u));
+  const sig = urlCapituloSiguiente(u, refCapituloEfectiva(u, f.capitulo));
   try { return sig && new RegExp(f.patron).test(new URL(sig).pathname) ? sig : ""; } catch (e) { return ""; }
 }
 function siguienteCapitulo(u) { return fuenteDe(u) ? urlSiguienteFuente(u) : (urlSiguienteCap(u) || urlSiguienteFuente(u)); }
@@ -1395,7 +1446,7 @@ function siguienteCapitulo(u) { return fuenteDe(u) ? urlSiguienteFuente(u) : (ur
 // ¿Existe ya el capítulo siguiente en esa otra web? Lo comprueba background (CAP_EXISTE) y se recuerda:
 // existe -> 30 días; no existe -> 30 min; no se sabe -> 10 min. Si no está confirmado, el botón no se muestra.
 let sigCache = {};
-try { sigCache = JSON.parse(localStorage.getItem("sigFuente2") || "{}") || {}; } catch (e) { sigCache = {}; }
+try { sigCache = JSON.parse(localStorage.getItem("sigFuente4") || "{}") || {}; } catch (e) { sigCache = {}; }
 const enSig = new Set();
 function sigFuenteInfo(sig) {
   const c = sigCache[sig];
@@ -1420,7 +1471,7 @@ function consultarSigFuente({ sig, serie, patron }) {
       sigCache[sig] = { e: r?.ok && typeof r.existe === "boolean" ? r.existe : null, ts: Date.now() };
       const claves = Object.keys(sigCache);
       if (claves.length > 600) claves.sort((a, b) => sigCache[a].ts - sigCache[b].ts).slice(0, claves.length - 500).forEach((k) => delete sigCache[k]);
-      try { localStorage.setItem("sigFuente2", JSON.stringify(sigCache)); } catch (e) {}
+      try { localStorage.setItem("sigFuente4", JSON.stringify(sigCache)); } catch (e) {}
       (botonesSiguiente.get(sig) || []).forEach((redibujar) => redibujar());
     })
     .catch(() => {})

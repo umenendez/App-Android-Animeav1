@@ -1368,10 +1368,227 @@
   }
   const slugTitulo = (t) => String(t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 
+  // ¿El HTML descargado del capítulo siguiente es de verdad ese capítulo? true / false / null (no se sabe).
+  // Función pura y solo con regex (sin DOMParser), para que la extensión pueda usar exactamente el mismo
+  // código. Hace falta porque hay webs (manhwas) que dibujan la lista de capítulos con JavaScript: la ficha
+  // no enlaza el siguiente en el HTML, pero el capítulo existe y su página responde 200.
+  // Señales fuertes: soft-404 en <title>/H1/og:title -> false; canonical u og:url igual al objetivo -> true,
+  // apuntando a la serie, a la home o a otro capítulo del mismo patrón -> false; el número del capítulo en
+  // el título/H1/og:title (con palabra de capítulo, o como token suelto en título/H1) -> true.
+  // Señales medias (hacen falta dos): texto en el selector de título de la receta, >=3 imágenes de lectura,
+  // enlace prev/next (o a n-1/n+1 según el patrón) y enlace a la ficha de la serie. Una sola -> null.
+  function analizarHtmlCapituloSiguiente(html, { url, serie, patron, capitulo, selectorTitulo } = {}) {
+    const texto = String(html || "");
+    const decodificar = (s) => String(s || "")
+      .replace(/&#x([0-9a-f]+);/gi, (_, h) => { try { return String.fromCodePoint(parseInt(h, 16)); } catch (e) { return " "; } })
+      .replace(/&#(\d+);/g, (_, d) => { try { return String.fromCodePoint(parseInt(d, 10)); } catch (e) { return " "; } })
+      .replace(/&nbsp;/gi, " ").replace(/&quot;/gi, '"').replace(/&apos;/gi, "'")
+      .replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&amp;/gi, "&");
+    const sinEtiquetas = (s) => decodificar(String(s || "").replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+    const normalizarTexto = (s) => sinEtiquetas(s).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    // Valor de un atributo dentro de la parte de atributos de una etiqueta (comillas dobles, simples o sin comillas).
+    // El (?:^|\s) evita que "src" case dentro de "data-src".
+    const atributo = (attrs, nombre) => {
+      const m = String(attrs || "").match(new RegExp("(?:^|\\s)" + nombre + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))", "i"));
+      return m ? decodificar(m[1] ?? m[2] ?? m[3] ?? "") : "";
+    };
+    let objetivoUrl = null;
+    try { objetivoUrl = new URL(url); } catch (e) {}
+    // Clave comparable de una URL: pathname+search, sin barra final (el host y el hash no cuentan).
+    const claveUrl = (valor, base) => {
+      try {
+        const x = new URL(valor, base || url);
+        let p = x.pathname;
+        try { p = decodeURIComponent(p); } catch (e) {}
+        return (p.replace(/\/+$/, "") || "/") + x.search;
+      } catch (e) { return ""; }
+    };
+    const claveObjetivo = objetivoUrl ? claveUrl(objetivoUrl.href) : "";
+    const claveSerie = serie ? claveUrl(serie, url) : "";
+    // Número de capítulo de una URL: con la ref de la receta ({seg,num} o {q,num}, num cuenta desde el
+    // final: -1 = último número de esa parte); sin ref, el último número de la ruta o, si no hay, de la query.
+    const numeroDeTexto = (s, ref) => {
+      const textoNums = String(s || "");
+      const nums = [...textoNums.matchAll(/\d+/g)].map((m, i, arr) => ({
+        texto: m[0], inicio: m.index, fin: m.index + m[0].length, indice: i, total: arr.length,
+      }));
+      if (!nums.length) return null;
+      const plausibles = nums.filter((n) => n.texto.length < 9);
+      const esParte = (n) => plausibles.length > 1 && n.indice === n.total - 1 && n.fin === textoNums.length &&
+        /^0\d$/.test(n.texto) && /[_-]/.test(textoNums[n.inicio - 1] || "");
+      if (ref && Number.isFinite(ref.num)) {
+        const elegido = nums[nums.length + ref.num];
+        // Marca guardada razonable se respeta; si apunta al id largo o a la parte _01, se corrige.
+        if (elegido && elegido.texto.length < 9 && !esParte(elegido)) return parseInt(elegido.texto, 10);
+      }
+      const sinParte = plausibles.filter((n) => !esParte(n));
+      const elegido = (sinParte.length ? sinParte : plausibles).at(-1);
+      return elegido ? parseInt(elegido.texto, 10) : null;
+    };
+    const numeroDeUrl = (valor) => {
+      let x;
+      try { x = new URL(valor, url); } catch (e) { return null; }
+      if (capitulo && capitulo.q !== undefined) {
+        const v = x.searchParams.get(capitulo.q);
+        const n = v === null ? null : numeroDeTexto(v, capitulo);
+        if (n !== null) return n;
+      } else if (capitulo && capitulo.seg !== undefined) {
+        const seg = x.pathname.split("/")[capitulo.seg];
+        const n = seg === undefined ? null : numeroDeTexto(seg, capitulo);
+        if (n !== null) return n;
+      }
+      return numeroDeTexto(x.pathname, null) ?? numeroDeTexto(x.search, null);
+    };
+    const numero = objetivoUrl ? numeroDeUrl(objetivoUrl.href) : null;
+
+    const tituloDoc = sinEtiquetas(texto.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i)?.[1] || "");
+    const h1s = [...texto.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/gi)].map((m) => sinEtiquetas(m[1])).filter(Boolean);
+    let ogTitulo = "", ogUrl = "", canonical = "";
+    for (const m of texto.matchAll(/<link\b([^>]*)>/gi)) {
+      if (!canonical && atributo(m[1], "rel").toLowerCase().split(/\s+/).includes("canonical")) canonical = atributo(m[1], "href");
+    }
+    for (const m of texto.matchAll(/<meta\b([^>]*)>/gi)) {
+      const prop = (atributo(m[1], "property") || atributo(m[1], "name")).toLowerCase();
+      if (prop === "og:title" && !ogTitulo) ogTitulo = sinEtiquetas(atributo(m[1], "content"));
+      if (prop === "og:url" && !ogUrl) ogUrl = atributo(m[1], "content").trim();
+    }
+
+    // 1) Soft-404: manda sobre cualquier otra señal. («página no encontrada» entra por «no encontrada».)
+    const reSoft404 = /\b404\b|\bnot found\b|\bno encontrad[oa]\b|\bdoes(?: not|n't) exist\b|\bno existe\b/;
+    for (const t of [tituloDoc, ...h1s, ogTitulo]) {
+      let n = normalizarTexto(t);
+      // El capítulo 404 de verdad («Capítulo 404») no es un soft-404.
+      if (numero === 404) n = n.replace(/\b(?:capitulo|chapter|episodio|episode|cap|ch)\.?\s*#?\s*404\b/g, " ").replace(/#\s*404\b/g, " ");
+      if (reSoft404.test(n)) return false;
+    }
+
+    // 2) Canonical (primero) u og:url: igual al objetivo -> existe; a la serie, la home u otro capítulo
+    // del mismo patrón (distinto número) -> no existe. A otra cosa (p. ej. una variante AMP) no decide.
+    let rePatron = null;
+    try { if (patron) rePatron = new RegExp(patron); } catch (e) {}
+    for (const candidata of [canonical, ogUrl]) {
+      if (!candidata || !claveObjetivo) continue;
+      const clave = claveUrl(candidata, url);
+      if (!clave) continue;
+      if (clave === claveObjetivo) return true;
+      const ruta = clave.split("?")[0];
+      if (claveSerie && (clave === claveSerie || (!claveSerie.includes("?") && ruta === claveSerie.split("?")[0]))) return false;
+      if (ruta === "/") return false; // home
+      if (rePatron && numero !== null) {
+        let x;
+        try { x = new URL(candidata, url); } catch (e) { continue; }
+        if (rePatron.test(x.pathname)) {
+          const n = numeroDeUrl(x.href);
+          if (n !== null && n !== numero) return false;
+        }
+      }
+    }
+
+    // 3) El número del capítulo en el título: con palabra de capítulo (título/H1/og:title) o como token
+    // independiente (solo título/H1). Se admiten ceros a la izquierda; un decimal (5.5) no es el 5.
+    if (numero !== null) {
+      const numRe = "0*" + numero + "(?!\\d)(?![.,]\\d)";
+      const rePalabra = new RegExp("\\b(?:capitulo|chapter|episodio|episode|cap|ch)\\.?\\s*[:#\\-]?\\s*" + numRe);
+      const reAlmohadilla = new RegExp("#\\s*" + numRe);
+      for (const t of [tituloDoc, ...h1s, ogTitulo]) {
+        const n = normalizarTexto(t);
+        if (rePalabra.test(n) || reAlmohadilla.test(n)) return true;
+      }
+      const reToken = new RegExp("(?<![\\p{L}\\d.,])" + numRe + "(?![\\p{L}\\d])", "u");
+      for (const t of [tituloDoc, ...h1s]) if (reToken.test(normalizarTexto(t))) return true;
+    }
+
+    // 3b) Cáscara SPA: el HTML crudo/JSON embebido puede nombrar el capítulo aunque
+    // el DOM aún diga «Cargando contenido...». Frase de capítulo con el número
+    // objetivo en el crudo confirma, salvo que su contexto sea de error (soft-404
+    // de título/H1 ya descartó antes). URL objetivo escapada e imágenes en JSON
+    // cuentan como señales medias.
+    let senalesCrudas = 0, imagenesCrudas = false;
+    {
+      const crudo = decodificar(texto)
+        .replace(/\\\//g, "/").replace(/\\u002[fF]/g, "/").replace(/\\u00([0-9a-f]{2})/gi,
+          (_, h) => { try { return String.fromCodePoint(parseInt(h, 16)); } catch (e) { return " "; } })
+        .normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+      if (numero !== null) {
+        const reFrase = new RegExp("\\b(?:capitulo|chapter|episodio|episode|cap|ch)\\.?\\s*[:#\\-]?\\s*0*" + numero + "(?!\\d)(?![.,]\\d)", "g");
+        for (const m of crudo.matchAll(reFrase)) {
+          const contexto = crudo.slice(Math.max(0, m.index - 100), m.index + m[0].length + 100);
+          if (!/\b404\b|not found|no encontrad[oa]|no existe|does not exist/.test(contexto)) return true;
+        }
+      }
+      const rutaObjetivo = objetivoUrl ? objetivoUrl.pathname.toLowerCase() : "";
+      if (rutaObjetivo && rutaObjetivo !== "/" && crudo.includes(rutaObjetivo)) senalesCrudas++;
+      const imgsJson = new Set([...crudo.matchAll(/[^\s"'<>]+\.(?:jpe?g|png|webp|gif|avif)(?:\?[^\s"'<>]*)?/gi)]
+        .map((m) => m[0]).filter((x) => !/logo|icon|avatar|placeholder|sprite/.test(x)));
+      if (imgsJson.size >= 3) { senalesCrudas++; imagenesCrudas = true; }
+    }
+
+    // 4) Señales medias: hacen falta dos.
+    let medias = senalesCrudas;
+
+    // 4a) Selector de título de la receta, solo si es simple (.clase, #id, etiqueta o etiqueta.clase):
+    // con regex no se puede resolver un selector complejo de forma fiable, así que esos no cuentan.
+    const mSel = String(selectorTitulo || "").trim().match(/^(?:([a-z][\w-]*))?(?:\.([\w-]+)|#([\w-]+))?$/i);
+    if (mSel && (mSel[1] || mSel[2] || mSel[3]) && !(mSel[1] && mSel[3])) {
+      const etiqueta = mSel[1]
+        ? mSel[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        : "(?!(?:img|br|hr|input|meta|link|source|wbr|col|area|base|embed|track|param)\\b)[a-z][\\w-]*";
+      const reElemento = new RegExp("<(" + etiqueta + ")\\b([^>]*)>([\\s\\S]*?)</\\1\\s*>", "gi");
+      for (const m of texto.matchAll(reElemento)) {
+        if (mSel[2] && !atributo(m[2], "class").split(/\s+/).includes(mSel[2])) continue;
+        if (mSel[3] && atributo(m[2], "id") !== mSel[3]) continue;
+        if (sinEtiquetas(m[3])) { medias++; break; }
+      }
+    }
+
+    // 4b) Imágenes de lectura: >=3 <img> con src/data-src de imagen (fuera logos, iconos y avatares).
+    let imagenes = 0;
+    for (const m of texto.matchAll(/<img\b([^>]*)>/gi)) {
+      const attrs = m[1];
+      const contexto = (atributo(attrs, "class") + " " + atributo(attrs, "id") + " " + atributo(attrs, "alt")).toLowerCase();
+      if (/logo|icon|avatar/.test(contexto)) continue;
+      // Con carga perezosa el src suele ser un marcador y la imagen real va en data-src: se prueba ese primero.
+      const valida = [atributo(attrs, "data-src"), atributo(attrs, "src")].some((srcCrudo) => {
+        const src = srcCrudo.trim();
+        if (!src || /^(?:data:|javascript:|about:)/i.test(src)) return false;
+        if (/logo|icon|avatar|placeholder|blank|spacer|sprite/.test(src.toLowerCase())) return false;
+        if (/\.svg(?:[?#]|$)/i.test(src)) return false;
+        // Extensión de imagen, o una ruta/URL de CDN sin extensión; un nombre suelto no cuenta.
+        return /\.(?:jpe?g|png|webp|gif|avif|bmp)(?:[?#]|$)/i.test(src) || src.includes("/");
+      });
+      if (valida && ++imagenes >= 3) break;
+    }
+    if (imagenes >= 3 && !imagenesCrudas) medias++;
+
+    // 4c) Enlace prev/next (rel en <a> o <link>, o href del patrón con número n-1/n+1) y
+    // 4d) enlace (<a>) a la ficha de la serie.
+    let prevNext = false, enlaceSerie = false;
+    for (const m of texto.matchAll(/<(a|link)\b([^>]*)>/gi)) {
+      const rel = atributo(m[2], "rel").toLowerCase().split(/\s+/);
+      if (rel.includes("prev") || rel.includes("previous") || rel.includes("next")) prevNext = true;
+      const href = atributo(m[2], "href").trim();
+      if (!href || href.startsWith("#") || /^(?:javascript:|mailto:|tel:)/i.test(href)) continue;
+      let x;
+      try { x = new URL(href, url); } catch (e) { continue; }
+      if (objetivoUrl && x.origin !== objetivoUrl.origin) continue;
+      if (m[1].toLowerCase() === "a" && claveSerie && claveUrl(x.href) === claveSerie) enlaceSerie = true;
+      if (!prevNext && rePatron && numero !== null && rePatron.test(x.pathname)) {
+        const n = numeroDeUrl(x.href);
+        if (n === numero - 1 || n === numero + 1) prevNext = true;
+      }
+    }
+    if (prevNext) medias++;
+    if (enlaceSerie) medias++;
+
+    return medias >= 2 ? true : null;
+  }
+
   // Registra una serie desde un enlace de una web fuente (en la lista asignada a esa web). Devuelve lo mismo que registrarAnime.
   // ¿Existe ya el capítulo siguiente? true / false / null (no se sabe). Mismo criterio que la extensión: 1) la página de la
-  // serie lo enlaza -> existe; 2) el servidor de esa web responde 404/410 -> no existe; 3) la página de la serie lista
-  // capítulos y no incluye ese -> no existe. Sin poder confirmarlo (web dibujada con JavaScript) -> null y no se muestra ⏭.
+  // serie lo enlaza -> existe; 2) el servidor de esa web responde 404/410 -> no existe; 3) la petición directa redirige a
+  // otra dirección (home, ficha…) -> no existe; 4) el HTML del capítulo lo confirma o lo descarta (analizarHtmlCapitulo-
+  // Siguiente: soft-404, canonical, número en el título, imágenes de lectura…) -> lo que diga; 5) la página de la serie
+  // lista capítulos y no incluye ese -> no existe. Sin poder confirmarlo -> null y no se muestra ⏭.
   async function capituloSiguienteExiste({ url, serie, patron }) {
     let u;
     try { u = new URL(url); } catch (e) { return null; }
@@ -1380,7 +1597,9 @@
     let re = null;
     try { re = new RegExp(patron || f.patron); } catch (e) {}
     const norm = (p) => { try { p = decodeURIComponent(p); } catch (e) {} return p.replace(/\/+$/, "") || "/"; };
-    const objetivo = norm(u.pathname);
+    // Clave objetivo: pathname+search normalizados (sin barra final), para capítulos que van por query.
+    const clave = (x) => norm(x.pathname) + (x.search || "");
+    const objetivo = clave(u);
     let hayLista = false;
     try {
       const s = new URL(serie);
@@ -1390,7 +1609,7 @@
           let h;
           try { h = new URL(m[1].replace(/&amp;/g, "&"), s.href); } catch (e) { continue; }
           if (h.origin !== u.origin) continue;
-          if (norm(h.pathname) === objetivo) return true;
+          if (clave(h) === objetivo) return true;
           if (re && re.test(h.pathname)) hayLista = true;
         }
       }
@@ -1400,6 +1619,18 @@
       const up = Number(r.headers.get("X-Proxy-Upstream-Status") || 0);
       if (up === 404 || up === 410) return false;
       if (!r.ok || up >= 400) return null;
+      // URL final tras redirecciones (la anuncia el Worker): si no es el capítulo pedido (salvo barra
+      // final), la web ha mandado a la home o a la ficha porque ese capítulo aún no existe.
+      const final = r.headers.get("X-Proxy-Upstream-Url");
+      if (final) {
+        try { if (clave(new URL(final, u.href)) !== objetivo) return false; } catch (e) {}
+      }
+      // 200: se analiza el HTML. Un true del análisis manda aunque la ficha liste capítulos sin este
+      // (lista dibujada con JavaScript o paginada); un false descarta; sin señal, el criterio de siempre.
+      const analisis = analizarHtmlCapituloSiguiente(await r.text(), {
+        url: u.href, serie, patron: patron || f.patron, capitulo: f.capitulo, selectorTitulo: f.selectores?.titulo,
+      });
+      if (analisis !== null) return analisis;
       return hayLista ? false : null;
     } catch (e) { return null; }
   }

@@ -5,6 +5,22 @@ carpetas (`chrome-extension_AnimeAV1-tracker/` y `android-app_AnimeAV1-tracker/`
 cualquier cambio de comportamiento se anota aquí una sola vez y se copia a las dos.
 Cuando una mejora es solo de una plataforma, se indica con **[ext]** o **[PWA]**.
 
+## 1.35.2
+
+### Botón ⏭ en manhwaweb (Overgeared) **[PWA + extensión]**
+
+- **El número correcto de la dirección:** en URLs tipo `overgeared-_1741374576975-239_01` ya no se suma 1 al sufijo de parte `_01` ni se confunde el identificador largo de la serie con el capítulo: el siguiente es `240_01`. Las recetas ya guardadas que apuntaban al `_01` se corrigen solas, sin rehacerlas; el asistente preselecciona el número correcto.
+- **Cáscaras SPA:** si la web dibuja la página con JavaScript («Cargando contenido...»), el capítulo siguiente también se confirma por los datos embebidos en el HTML (JSON con «Capitulo N», la URL del capítulo escapada e imágenes de lectura). Un 404 real o disfrazado sigue sin mostrar el botón.
+- La caché de comprobaciones pasa a `sigFuente4` para reevaluar al actualizar. Caché de la PWA `v65`. `WORKER_VERSION` sube a 1.35.2 solo como etiqueta de `/version`; no hace falta redesplegar el Worker. Sin cambios de datos ni de protocolo.
+
+## 1.35.1
+
+### Botón de siguiente capítulo en páginas fuente **[PWA + extensión]**
+
+- **⏭ en manhwas y otras páginas de referencia:** si la web dibuja su lista de capítulos con JavaScript o la pagina, ya no hace falta que la ficha enlace el capítulo siguiente. Al comprobarlo se lee directamente ese capítulo y se confirma que existe por su dirección canónica, el título con el número de capítulo o señales de lectura (imágenes y enlaces anterior/siguiente).
+- Prudencia ante páginas de error disfrazadas: un 200 con «404 / no encontrado», o una redirección a la ficha o a la portada de la web, sigue sin mostrar el botón; y sin señales claras tampoco se inventa.
+- La caché de comprobaciones pasa a `sigFuente3` para reevaluar al actualizar. Caché de la PWA `v64`. `WORKER_VERSION` sube a 1.35.1 solo como etiqueta de `/version`; no hace falta redesplegar el Worker. Sin cambios de datos ni de protocolo.
+
 ## 1.35.0
 
 ### Bienvenida con inicio de sesión con Google **[PWA + extensión]**

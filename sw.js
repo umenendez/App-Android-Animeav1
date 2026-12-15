@@ -1,6 +1,6 @@
 // Sube la versión (vNN) cuando cambien los archivos de CORE: el activate borra
-// las cachés antiguas. Último bump: v63 (bienvenida con inicio de sesión con Google, 1.35.0).
-const CACHE = "animeav1-pwa-v63";
+// las cachés antiguas. Último bump: v65 (Overgeared manhwaweb: id largo + parte _01 + JSON SPA, 1.35.2).
+const CACHE = "animeav1-pwa-v65";
 const COVER_CACHE = "anime-covers-v3"; // v3: descarta copias opacas antiguas que podían ser respuestas de error
 const MW = /(^|\.)img\d+mw\.xyz$/i;
 // Críticos: sin ellos la app no arranca; si falta uno, la instalación debe fallar
