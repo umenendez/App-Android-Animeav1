@@ -102,6 +102,27 @@ dispositivo con sesión de Google Sheets; si cambian los dos lados a la vez, gan
 
 La dirección del Worker vive en **un solo sitio**: `workerUrl` en `config.js`. De ahí salen la nube, el push, la lectura de fichas y el proxy de portadas (`mwProxy` se deriva de `workerUrl` porque es el mismo Worker; solo cambia `mwProxy` si tu proxy vive en otra dirección). **Si despliegas tu propia copia, cambia `workerUrl` por tu Worker**: si no, tu copia seguiría hablando con el Worker original. Las instalaciones con un `config.js` antiguo sin `workerUrl` siguen funcionando con el valor de siempre como respaldo.
 
+## Portadas de miembros de colección (1.35.7)
+
+- Las portadas dentro de una colección mantienen la proporción **2/3 vertical** a cualquier tamaño de ventana (sin aplastarse en horizontal en ventana pequeña); misma protección en el posicionador.
+- Caché de la PWA `v70`; sin cambios de datos.
+
+## Portadas de miembros de colección (1.35.6)
+
+- Al abrir una colección, las portadas de sus series se cargan **de inmediato** (primeras 24; el resto de un grupo enorme, al hacer scroll dentro del diálogo), sin depender de un observador de visibilidad: se ven también en ventana pequeña, sin maximizar.
+- La zona de series del diálogo reserva altura para una fila completa y en ventanas bajas los campos del grupo se compactan. Si una portada ya está en caché, se muestra aunque no llegue el evento de carga.
+- Caché de la PWA `v69`; sin cambios de datos.
+
+## Conteo de colecciones (1.35.5)
+
+- Una colección cuenta como **una serie** en los chips de estado, las estadísticas, el panel de géneros, el posicionador (casilla «Tratar grupos como un solo elemento», marcada por defecto) y los totales de lista. Por estado suma una vez si algún miembro está en ese estado; su nota y géneros son los propios del grupo.
+- Caché de la PWA `v68`; sin cambios de datos.
+
+## Portadas de colecciones (1.35.4)
+
+- La portada de una colección/grupo se pinta con las **mismas proporciones que una serie** y **pulsarla abre el diálogo del grupo** con sus series (la nota de encima sigue editable).
+- Caché de la PWA `v67`; sin cambios de datos.
+
 ## Siguiente capítulo en páginas fuente (1.35.3)
 
 - En manhwas y otras páginas de referencia, el botón **⏭** ya aparece aunque la web dibuje su lista de capítulos con JavaScript: se confirma el capítulo siguiente leyéndolo directamente, sin inventarlo si la página es un error disfrazado.

@@ -304,7 +304,7 @@ function aplicarTema(modo) {
 aplicarTema(document.documentElement.dataset.tema || "auto");
 
 // --- Ajustes de apariencia y comportamiento (se guardan en este dispositivo) -------
-const AJUSTES_BASE = { vista: "cuadricula", columnas: "auto", tamano: 155, espacio: 8, nota: true, estado: true, genero: true, siguienteCap: true, avisosCaps: false, tratarGruposComoUno: false };
+const AJUSTES_BASE = { vista: "cuadricula", columnas: "auto", tamano: 155, espacio: 8, nota: true, estado: true, genero: true, siguienteCap: true, avisosCaps: false, tratarGruposComoUno: true };
 let ajustes = { ...AJUSTES_BASE };
 try {
   const g = JSON.parse(localStorage.getItem("ajustes") || "null");
@@ -594,7 +594,7 @@ function reintentarPortada(img, original) {
         purgarPortada(original).finally(() => {
           img.referrerPolicy = politicaReferer(original);
           // A partir del 2.º reintento se evita también una respuesta de error guardada por el navegador o el CDN.
-          img.src = n >= 1 ? original + (original.includes("?") ? "&" : "?") + "_r=" + Date.now() : original;
+          asignarSrcPortada(img, n >= 1 ? original + (original.includes("?") ? "&" : "?") + "_r=" + Date.now() : original);
         });
       }, espera);
       return true;
@@ -605,7 +605,7 @@ function reintentarPortada(img, original) {
   if (n >= alts.length) return false;
   img.dataset.intentoPortada = String(n + 1);
   img.referrerPolicy = "no-referrer";
-  img.src = alts[n];
+  asignarSrcPortada(img, alts[n]);
   return true;
 }
 
@@ -668,6 +668,19 @@ function precalentarPortadas(animes) {
   (animes || []).forEach((a) => { if (a?.cover) obtenerPortada(a.cover); });
 }
 
+// 1.35.6: si la imagen ya está completa al asignar src (caché/memoria, blob),
+// el evento load puede no volver a dispararse para este <img> y .cover se
+// quedaría en opacity:0 sin .lista. Se marca también a mano tras asignar.
+function marcarPortadaLista(img) {
+  if (img.complete && img.naturalWidth > 0) img.classList.add("lista");
+}
+function asignarSrcPortada(img, src) {
+  if (!src) return;
+  img.src = src;
+  marcarPortadaLista(img);
+}
+function srcPortadaEnMemoria(src) { return portadaMem.has(src) ? src : ""; }
+
 function observadorPortadas(raiz) {
   return new IntersectionObserver((entradas, obs) => {
     entradas.forEach((e) => { if (e.isIntersecting) { obs.unobserve(e.target); e.target._cargar?.(); } });
@@ -675,8 +688,15 @@ function observadorPortadas(raiz) {
 }
 
 // Caja con esqueleto → portada con fundido; "Sin portada" si no hay o falla.
+// El img lleva .cover (la misma clase que las portadas de serie de
+// renderItem): así hereda width/height:100% + object-fit:cover dentro de la
+// caja 2/3, el fundido (.cover.lista) y el zoom/brightness de hover sin
+// duplicar esas reglas para cada uso. Los usos pos-*/serie-portada ya
+// estilaban su img con selectores más específicos (posición absoluta y
+// opacidad por .cargada), que siguen ganando; por eso al cargar se añaden
+// ambas clases, cargada y lista.
 function crearPortada(anime, clase, observador) {
-  const img = el("img", { alt: anime?.title || "", draggable: false, decoding: "async", referrerPolicy: "strict-origin-when-cross-origin" });
+  const img = el("img", { className: "cover", alt: anime?.title || "", draggable: false, decoding: "async", referrerPolicy: "strict-origin-when-cross-origin" });
   const caja = el("div", { className: clase }, img);
   const url = anime?.cover ? urlSegura(String(anime.cover).replace(/^http:\/\//i, "https://")) : "";
   if (!url) { caja.classList.add("sin"); img.hidden = true; return caja; }
@@ -684,13 +704,17 @@ function crearPortada(anime, clase, observador) {
   const asignar = (src) => {
     const original = src || url;
     img.dataset.intentoPortada = "0";
-    img.onload = () => { caja.classList.remove("cargando"); caja.classList.remove("sin"); img.hidden = false; img.classList.add("cargada"); };
+    const alCargar = () => { caja.classList.remove("cargando"); caja.classList.remove("sin"); img.hidden = false; img.classList.add("cargada", "lista"); };
+    img.onload = alCargar;
     img.onerror = () => {
       if (reintentarPortada(img, original)) return;
-      caja.classList.remove("cargando"); caja.classList.add("sin"); img.hidden = true;
+      // Sin cargada/lista el img queda con opacity:0 (.cover): aunque
+      // display:block de .cover pise el [hidden], no se ve hueco ni alt.
+      caja.classList.remove("cargando"); caja.classList.add("sin"); img.classList.remove("cargada", "lista"); img.hidden = true;
     };
     img.referrerPolicy = politicaReferer(original);
     img.src = original;
+    if (img.complete && img.naturalWidth > 0) alCargar(); // caché: puede no haber load
   };
   const cargar = () => { if (portadaMem.has(url)) asignar(url); else obtenerPortada(url).then(asignar); };
   if (observador) { caja._cargar = cargar; observador.observe(caja); } else cargar();
@@ -717,7 +741,7 @@ const observador = new IntersectionObserver(
       if (!e.isIntersecting) return;
       const img = e.target;
       observador.unobserve(img);
-      if (portadaMem.has(img.dataset.src)) img.src = img.dataset.src; else cargarPortada(img.dataset.src).then((src) => { img.src = src; });
+      if (portadaMem.has(img.dataset.src)) asignarSrcPortada(img, img.dataset.src); else cargarPortada(img.dataset.src).then((src) => { asignarSrcPortada(img, src); });
     });
   },
   { root: listaEl, rootMargin: "300px" }
@@ -760,14 +784,21 @@ function crearBarraEstadistica(nombre, cantidad, maximo, sufijo = "") {
 function renderEstadisticas() {
   if (!dlgStatsEl) return;
   dlgStatsEl.innerHTML = "";
-  const notas = todosLosAnimes.map(numeroNota).filter((n) => n !== null);
+  // Como en los chips: la colección es un elemento (nota y géneros propios;
+  // por estado suma una vez por estado presente entre sus miembros).
+  const elementos = elementosPrincipales();
+  const notas = elementos.map(numeroNota).filter((n) => n !== null);
   const media = notas.length ? notas.reduce((s, n) => s + n, 0) / notas.length : 0;
-  const vistos = todosLosAnimes.filter((a) => a.status === "✔").length;
-  const viendo = todosLosAnimes.filter((a) => a.status === "-").length;
-  const porVer = todosLosAnimes.filter((a) => a.status === "@").length;
-  const drop = todosLosAnimes.filter((a) => a.status === "📉").length;
-  const sinVer = todosLosAnimes.filter((a) => a.status === "✖").length;
-  const porcentajeVistos = todosLosAnimes.length ? Math.round(vistos / todosLosAnimes.length * 100) : 0;
+  const conteoEstados = conteoPorEstado(elementos);
+  const vistos = conteoEstados["✔"] || 0;
+  const viendo = conteoEstados["-"] || 0;
+  const porVer = conteoEstados["@"] || 0;
+  const drop = conteoEstados["📉"] || 0;
+  const sinVer = conteoEstados["✖"] || 0;
+  // Sin completar es la unión, no la suma: una colección con un miembro sin
+  // ver y otro dropeado sigue siendo un solo elemento sin completar.
+  const sinCompletar = elementos.filter((a) => elementoEnEstado(a, "✖") || elementoEnEstado(a, "📉")).length;
+  const porcentajeVistos = elementos.length ? Math.round(vistos / elementos.length * 100) : 0;
 
   const cab = el("div", { className: "stats-cab" },
     el("h2", { textContent: "Estadísticas" }),
@@ -775,12 +806,12 @@ function renderEstadisticas() {
   );
   const resumen = el("div", { className: "stats-resumen" });
   [
-    [todosLosAnimes.length, "Anime en total"],
+    [elementos.length, "Anime en total"],
     [media ? media.toFixed(1) : "—", `Nota media · ${notas.length} valorados`],
     [vistos, `Vistos · ${porcentajeVistos}%`],
     [viendo, "Viendo ahora"],
     [porVer, "Por ver"],
-    [sinVer + drop, `Sin completar · ${sinVer} sin ver / ${drop} drop`],
+    [sinCompletar, `Sin completar · ${sinVer} sin ver / ${drop} drop`],
   ].forEach(([n, label]) => resumen.append(el("div", { className: "stats-tarjeta" }, el("span", { className: "stats-num", textContent: n }), el("span", { className: "stats-label", textContent: label }))));
 
   const estados = el("div", { className: "stats-seccion" }, el("h3", { textContent: "Estados" }));
@@ -789,7 +820,7 @@ function renderEstadisticas() {
   estadoDatos.forEach(([n, c]) => estados.append(crearBarraEstadistica(n, c, maxEstado)));
 
   const conteoGeneros = {};
-  todosLosAnimes.forEach((a) => parseGeneros(a.genre).forEach((g) => { conteoGeneros[g] = (conteoGeneros[g] || 0) + 1; }));
+  elementos.forEach((a) => parseGeneros(a.genre).forEach((g) => { conteoGeneros[g] = (conteoGeneros[g] || 0) + 1; }));
   const generos = Object.entries(conteoGeneros).sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0], "es")).slice(0, 8);
   const secGeneros = el("div", { className: "stats-seccion" }, el("h3", { textContent: "Géneros más frecuentes" }));
   if (!generos.length) secGeneros.append(el("div", { className: "stats-vacio", textContent: "Todavía no hay géneros." }));
@@ -1007,12 +1038,7 @@ function inicializarToolbar() {
 
 function renderChips() {
   const elementos = elementosPrincipales();
-  const conteo = {};
-  // Un grupo cuenta como un solo elemento por estado: si tiene varias series en el mismo estado,
-  // solo suma una vez a ese chip.
-  ESTADOS.forEach(e => {
-    conteo[e.value] = elementos.filter(a => a.isGroup ? miembrosDeGrupo(a).some(m => m.status === e.value) : a.status === e.value).length;
-  });
+  const conteo = conteoPorEstado(elementos);
   chipsEl.innerHTML = "";
   [{ value: "", label: "Todos", n: elementos.length }, ...ESTADOS.map((e) => ({ ...e, n: conteo[e.value] || 0 }))].forEach((e) => {
     const chip = el("button", { className: "chip", type: "button" }, e.value ? el("span", { className: "punto" }) : null, e.label, el("span", { className: "n", textContent: e.n }));
@@ -1058,8 +1084,10 @@ function renderPanelGeneros() {
   // El selector muestra solo géneros relevantes para los resultados actuales,
   // pero mantiene visibles los que ya están seleccionados.
   const q = normalizar(busquedaEl.value.trim());
-  const base = todosLosAnimes.filter((a) =>
-    (!filtroEstado || a.status === filtroEstado) &&
+  // Misma base que las cards: elementos principales (la colección cuenta una
+  // vez, con sus géneros propios, si algún miembro está en el estado filtrado).
+  const base = elementosPrincipales().filter((a) =>
+    (!filtroEstado || elementoEnEstado(a, filtroEstado)) &&
     (!q || normalizar(a.title).includes(q))
   );
   // Un solo recorrido para contar todos los géneros de la base.
@@ -1547,6 +1575,20 @@ function elementosPrincipales() {
   return [...grupos, ...sueltos];
 }
 
+// Una colección cuenta como UN elemento en los contadores de la lista (chips,
+// estadísticas, panel de géneros): por estado suma una vez si algún miembro
+// está en ese estado (con miembros en estados mixtos puede sumar en varios
+// chips, igual que la card aparece al filtrar por cualquiera de ellos), y su
+// nota/géneros son los propios del grupo, no los de cada miembro.
+function elementoEnEstado(a, estado) {
+  return esGrupo(a) ? miembrosDeGrupo(a).some((m) => m.status === estado) : a.status === estado;
+}
+function conteoPorEstado(elementos) {
+  const conteo = {};
+  ESTADOS.forEach((e) => { conteo[e.value] = elementos.filter((a) => elementoEnEstado(a, e.value)).length; });
+  return conteo;
+}
+
 function pintarBarraAgrupar() {
   const barra = $("barraMover");
   if (!modoAgrupar) { barra.hidden = true; return; }
@@ -1588,7 +1630,7 @@ function renderGrupoItem(grupo) {
   const coverGrupo = String(grupo.cover || miembroConPortada?.cover || "").trim();
   const portada = coverGrupo
     ? crearPortada({ ...grupo, cover: coverGrupo }, "portada portada-grupo", null)
-    : el("div", { className: "portada" }, el("div", { className: "sin-portada", textContent: "Grupo" }));
+    : el("div", { className: "portada portada-grupo" }, el("div", { className: "sin-portada", textContent: "Grupo" }));
   const score = el("input", { className: "nota", type: "number", inputMode: "decimal", step: "0.1", min: "0.1", max: "10",
     value: textoNotaVisible(grupo), placeholder: "-", title: "Nota propia del grupo" });
   aplicarColorNota(score);
@@ -1606,6 +1648,24 @@ function renderGrupoItem(grupo) {
   });
   portada.append(score);
 
+  // Modo normal: tocar la portada (con imagen, «Sin portada» o el hueco
+  // «Grupo») abre el diálogo del grupo, como el botón del título. La nota
+  // sobre la portada sigue editable: los controles no abren el diálogo.
+  // En modo agrupar/edición la portada no compite con esos modos (igual que
+  // la de una serie en renderItem); el título sigue abriendo el grupo, que
+  // es el comportamiento que ya tenían los grupos en esos modos. Sin
+  // tabindex/role propios: el botón del título ya es la vía de teclado y
+  // un segundo foco por card (con la nota anidada) solo estorbaría.
+  if (!modoEdicion && !modoAgrupar) {
+    portada.classList.add("portada-enlace");
+    portada.setAttribute("aria-label", `Abrir grupo ${grupo.title || ""}`);
+  }
+  portada.addEventListener("click", (e) => {
+    if (modoEdicion || modoAgrupar) return;
+    if (e.target.closest("button, select, input, a, label, textarea")) return;
+    abrirDialogoGrupo(grupo);
+  });
+
   const info = el("div", { className: "info" });
   const btn = el("button", { className: "titulo titulo-grupo", type: "button", textContent: grupo.title, title: "Abrir grupo" });
   const miembros = miembrosDeGrupo(grupo);
@@ -1617,6 +1677,50 @@ function renderGrupoItem(grupo) {
   return card;
 }
 
+// Portadas de los miembros dentro del diálogo (1.35.6). El observador general
+// solo vigila #lista. Antes (1.35.4, extensión) todo dependía de un
+// IntersectionObserver creado ANTES de append/showModal, con raíz
+// .grupo-miembros desconectada y el diálogo cerrado: en la ventana pequeña
+// del popup no disparaba para las cards visibles y las portadas solo
+// aparecían al maximizar. Ahora las primeras PORTADAS_GRUPO_INMEDIATAS se
+// cargan de inmediato (el pipeline ya limita la concurrencia con
+// portadaSlots —4 en PWA, 6 en extensión— y
+// cachea/deduplica) y solo el resto de un grupo enorme va con observador,
+// creado DESPUÉS de showModal con la lista ya en el documento, más un
+// respaldo por scroll del contenedor por si el observador no dispara.
+let observadorGrupo = null;
+const PORTADAS_GRUPO_INMEDIATAS = 24;
+function cargarPortadasDialogoGrupo(lista) {
+  observadorGrupo?.disconnect();
+  observadorGrupo = null;
+  const imgs = [...lista.querySelectorAll("img.cover[data-src]")];
+  const cargar = (img) => {
+    observador.unobserve(img); // fuera de #lista: el observador general nunca la dispararía
+    const src = img.dataset.src;
+    const enMemoria = srcPortadaEnMemoria(src);
+    if (enMemoria) asignarSrcPortada(img, enMemoria);
+    else cargarPortada(src).then((r) => { if (r) asignarSrcPortada(img, r); else img.dispatchEvent(new Event("error")); });
+  };
+  imgs.slice(0, PORTADAS_GRUPO_INMEDIATAS).forEach(cargar);
+  const resto = imgs.slice(PORTADAS_GRUPO_INMEDIATAS).filter((img) => !img.getAttribute("src"));
+  if (!resto.length) return;
+  observadorGrupo = new IntersectionObserver((entradas, obs) => {
+    entradas.forEach((e) => { if (e.isIntersecting) { obs.unobserve(e.target); cargar(e.target); } });
+  }, { root: lista, rootMargin: "300px" });
+  resto.forEach((img) => { observador.unobserve(img); observadorGrupo.observe(img); });
+  // Respaldo: al hacer scroll, carga lo que ya entró en la zona visible
+  // aunque el observador no haya disparado. La lista se recrea en cada
+  // apertura, así que el listener muere con ella.
+  lista.addEventListener("scroll", () => {
+    const caja = lista.getBoundingClientRect();
+    resto.forEach((img) => {
+      if (img.getAttribute("src")) return;
+      const r = img.getBoundingClientRect();
+      if (r.top < caja.bottom + 300 && r.bottom > caja.top - 300) { observadorGrupo?.unobserve(img); cargar(img); }
+    });
+  }, { passive: true });
+}
+dlgGrupoEl.addEventListener("close", () => observadorGrupo?.disconnect());
 function abrirDialogoGrupo(grupo) {
   const miembros = miembrosDeGrupo(grupo);
   dlgGrupoEl.innerHTML = "";
@@ -1625,13 +1729,7 @@ function abrirDialogoGrupo(grupo) {
   const cabecera = el("div", { className: "grupo-cabecera" }, titulo, contador);
   const sub = el("p", { className: "ayuda-opciones", textContent: "La nota del grupo es independiente de las notas de cada serie." });
   const lista = el("div", { className: "grupo-miembros" });
-  miembros.forEach(a => lista.append(renderItem(a)));
-  // El observador de portadas solo vigila #lista; el diálogo queda fuera, así que sus portadas se cargan aquí.
-  lista.querySelectorAll("img.cover[data-src]").forEach((img) => {
-    observador.unobserve(img);
-    const src = img.dataset.src;
-    if (portadaMem.has(src)) img.src = src; else cargarPortada(src).then((r) => { img.src = r; });
-  });
+  miembros.forEach(a => lista.append(renderItem(a, false, true)));
   if (!miembros.length) lista.append(el("p", { className: "vacio-listas", textContent: "El grupo está vacío." }));
 
   const nombre = el("input", { type: "text", value: grupo.title, placeholder: "Nombre del grupo", ariaLabel: "Nombre del grupo" });
@@ -1677,11 +1775,13 @@ function abrirDialogoGrupo(grupo) {
   dlgGrupoEl.append(cabecera, sub, campos,
     el("div", { className: "grupo-seccion" }, el("h3", { textContent: "Series del grupo" })),
     lista, pie);
-  dlgGrupoEl.showModal();
+  if (!dlgGrupoEl.open) dlgGrupoEl.showModal();
+  cargarPortadasDialogoGrupo(lista); // tras showModal, con la lista ya en el documento
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // sin foco automático en el campo «Nombre»
 }
 
 function editarMiembrosGrupo(grupo) {
+  observadorGrupo?.disconnect(); // las cards de miembros se sustituyen por la selección
   const disponibles = todosLosAnimes.filter(a => !esGrupo(a));
   dlgGrupoEl.innerHTML = "";
   const checks = new Map();
@@ -1875,7 +1975,7 @@ function aplicarColorNota(input) {
   input.style.color = "#fff";
 }
 
-function renderItem(anime) {
+function renderItem(anime, cargarPortadaInmediata = false, enGrupo = false) {
   const card = el("div", { className: "card" });
   card.dataset.estado = anime.status || "";
   card.dataset.row = anime.row;
@@ -1897,7 +1997,9 @@ function renderItem(anime) {
     });
     img.referrerPolicy = politicaReferer(portadaSrc);
     portada.append(img);
-    if (portadaMem.has(portadaSrc)) img.src = portadaSrc; else observador.observe(img);
+    if (portadaMem.has(portadaSrc)) asignarSrcPortada(img, portadaSrc);
+    else if (cargarPortadaInmediata) cargarPortada(portadaSrc).then((src) => { if (src) asignarSrcPortada(img, src); else img.dispatchEvent(new Event("error")); });
+    else observador.observe(img);
   } else {
     portada.append(el("div", { className: "sin-portada", textContent: "Sin portada" }));
   }
@@ -2352,7 +2454,9 @@ function elementosPosicionables() {
 }
 
 function abrirPosicionador() {
-  const validas = todosLosAnimes.filter(a => a && a.row != null && a.title);
+  // Respeta «Tratar grupos como un solo elemento» desde la apertura: antes se
+  // cargaban el grupo Y sus miembros a la vez, contando la colección varias veces.
+  const validas = elementosPosicionables().filter(a => a && a.row != null && a.title);
   if (validas.length < 2) { toast("Necesitas al menos 2 series para posicionar"); return; }
   posicionState = { validas };
   renderPosicionInicio();
@@ -2396,7 +2500,7 @@ function renderPosicionInicio() {
   function obtenerLista() {
     const q = normalizar(posicionFiltros.q);
     let arr = validas.filter(a => (!q || normalizar(a.title).includes(q))
-      && (!posicionFiltros.estado || (a.isGroup ? miembrosDeGrupo(a).some(m => m.status === posicionFiltros.estado) : a.status === posicionFiltros.estado))
+      && (!posicionFiltros.estado || elementoEnEstado(a, posicionFiltros.estado))
       && (!posicionFiltros.genero || parseGeneros(a.genre).includes(posicionFiltros.genero)));
     const nota = a => notaNumero(a);
     arr.sort((a,b) => {
@@ -2813,7 +2917,10 @@ let empateState = null;
 // Esta lista NO debe derivarse de posicionState.validas: esa se construye para el
 // posicionador y no filtra por estado, así que arrastraría series "Sin ver".
 function seriesParaSeparar() {
-  return todosLosAnimes.filter(a => a && a.status !== "✖" && a.row != null && a.title);
+  // Mismo criterio que el posicionador: con «grupos como uno» participa la
+  // colección (con su nota propia) y no cada miembro; sin él, los miembros.
+  const base = ajustes.tratarGruposComoUno ? elementosPrincipales() : todosLosAnimes.filter(a => a && !a.isGroup);
+  return base.filter(a => a && a.status !== "✖" && a.row != null && a.title);
 }
 
 function abrirSeparadorEmpates() {

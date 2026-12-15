@@ -1,6 +1,6 @@
 // Sube la versión (vNN) cuando cambien los archivos de CORE: el activate borra
-// las cachés antiguas. Último bump: v66 (⏭ fuentes SPA: escaneo continuo + fusión capsConocidos + reintento 60 s, 1.35.3).
-const CACHE = "animeav1-pwa-v66";
+// las cachés antiguas. Último bump: v70 (proporción 2/3 de portadas de miembros de grupo, 1.35.7).
+const CACHE = "animeav1-pwa-v70";
 const COVER_CACHE = "anime-covers-v3"; // v3: descarta copias opacas antiguas que podían ser respuestas de error
 const MW = /(^|\.)img\d+mw\.xyz$/i;
 // Críticos: sin ellos la app no arranca; si falta uno, la instalación debe fallar

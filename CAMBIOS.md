@@ -5,6 +5,44 @@ carpetas (`chrome-extension_AnimeAV1-tracker/` y `android-app_AnimeAV1-tracker/`
 cualquier cambio de comportamiento se anota aquí una sola vez y se copia a las dos.
 Cuando una mejora es solo de una plataforma, se indica con **[ext]** o **[PWA]**.
 
+## 1.35.7
+
+### Portadas de miembros de colección sin aplastar **[PWA + extensión]**
+
+- Las portadas de las series dentro de una colección mantienen siempre la proporción **2/3 vertical**, también en ventana pequeña: la rejilla de miembros usa filas `min-content` (como la lista principal), la tarjeta no se estira a la fila y la portada no se encoge dentro de la tarjeta (`flex: none`, ancho completo, imagen absoluta sobre la caja 2/3). Antes se veían más horizontales que verticales.
+- Misma protección en la rejilla del posicionador. Comparar (miniatura fija con `flex: 0 0`) y ficha de serie (tamaño fijo) ya estaban protegidos.
+- Caché de la PWA `v70`. `WORKER_VERSION` sube a 1.35.7 solo como etiqueta de `/version`; no hace falta redesplegar el Worker. Sin cambios de datos ni de protocolo.
+
+## 1.35.6
+
+### Portadas de miembros de una colección en ventana pequeña **[PWA + extensión]**
+
+- **Carga inmediata al abrir el grupo:** las portadas de las primeras 24 series del diálogo se cargan directamente al abrirlo, sin depender de un observador de visibilidad. En la extensión el observador de la 1.35.4 nacía antes de insertar la lista y de abrir el diálogo, y en la ventana pequeña del popup podía no disparar nunca para las series visibles (solo aparecían al maximizar). Si el grupo es enorme, el resto se carga con un observador creado ya con el diálogo abierto, más un respaldo al hacer scroll dentro del diálogo.
+- **Altura útil garantizada:** la zona de series del diálogo reserva sitio para una fila completa de tarjetas y, en ventanas bajas, los campos de edición del grupo se compactan (sin texto de ayuda y con Nombre/Portada en media fila) en vez de aplastar esa zona. La primera fila se ve entera con su portada en un popup de 400×600.
+- **Portadas en caché:** si la imagen ya está completa al asignarla (memoria/caché), se marca como lista igualmente; antes podía quedarse invisible esperando un evento de carga que ya no llegaba. Aplica a la lista principal, al diálogo de grupo, a la portada de la colección y al posicionador/ficha.
+- Caché de la PWA `v69`. `WORKER_VERSION` sube a 1.35.6 solo como etiqueta de `/version`; no hace falta redesplegar el Worker. Sin cambios de datos ni de protocolo.
+
+## 1.35.5
+
+### Una colección cuenta como una serie en los contadores **[PWA + extensión]**
+
+- **Chips de estado:** la extensión contaba el grupo más cada miembro (también en «Todos»); ahora usa el mismo criterio que la PWA: la colección es un elemento y por estado suma una vez si algún miembro está en ese estado.
+- **Estadísticas:** «Anime en total», estados y % de vistos, nota media/valorados, distribución de notas y géneros frecuentes se calculan sobre los elementos principales en ambas versiones: la colección aporta su nota y sus géneros propios una sola vez, no los de cada miembro. «Sin completar» es la unión (una colección con un miembro sin ver y otro dropeado cuenta 1).
+- **Panel de géneros:** los conteos por género parten de las mismas cards que se ven (antes contaban grupo y miembros, y con filtro de estado el grupo ni aparecía en la base).
+- **Posicionador y separador de empates:** «Tratar grupos como un solo elemento» pasa a ser el valor por defecto y se respeta desde la apertura (antes se cargaban el grupo y sus miembros a la vez); la extensión gana la misma casilla que ya tenía la PWA. Desmarcarla posiciona cada miembro por separado, como antes.
+- **Totales de lista:** los mensajes «Importada/añadida/copia creada (N series)» cuentan la colección como una.
+- Sin cambios donde el número es de series reales o de la operación: miembros dentro de la colección («N series», desagrupar), avisos de capítulos pendientes, portadas guardadas, filas que se mueven/importan/exportan y la comparación con un amigo (empareja serie a serie; el JSON público no marca colecciones).
+- Caché de la PWA `v68`. `WORKER_VERSION` sube a 1.35.5 solo como etiqueta de `/version`; no hace falta redesplegar el Worker. Sin cambios de datos ni de protocolo.
+
+## 1.35.4
+
+### Portadas de colecciones/grupos **[PWA + extensión]**
+
+- **Proporciones correctas:** la portada de una colección se pinta ahora como la de una serie (`object-fit: cover` en la caja 2/3, con fundido y zoom al pasar el ratón), en vez de a tamaño natural recortada. El «Sin portada» y el esqueleto de carga también quedan bien.
+- **Clic en la portada abre la colección:** pulsar la portada de un grupo abre el diálogo con sus series, igual que el título. La nota sobre la portada sigue editable sin abrir nada, y en modo agrupar/edición la portada no compite con esos modos.
+- **[ext] Series dentro de una colección:** sus portadas ya se ven en la ventana pequeña del popup, sin maximizar. Las tarjetas del diálogo ya no quedan saltadas por `content-visibility` y sus portadas se cargan con un observador propio del diálogo al hacer scroll.
+- Caché de la PWA `v67`. `WORKER_VERSION` sube a 1.35.4 solo como etiqueta de `/version`; no hace falta redesplegar el Worker. Sin cambios de datos ni de protocolo.
+
 ## 1.35.3
 
 ### Botón ⏭ en páginas fuente SPA, segunda vuelta **[PWA + extensión]**

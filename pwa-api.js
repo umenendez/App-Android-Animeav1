@@ -811,6 +811,22 @@
     };
   }
 
+
+  // Total visible de una lista: una colección cuenta como un elemento, no
+  // como el grupo más cada miembro (mismo criterio que elementosPrincipales).
+  function contarElementosLista(items) {
+    const norm = (v) => String(v || "").trim();
+    const vistos = new Set();
+    const grupos = (items || []).filter((a) => a?.isGroup).filter((g) => {
+      const k = norm(g.title).toLowerCase();
+      if (vistos.has(k)) return false;
+      vistos.add(k); return true;
+    });
+    const nombres = new Set(grupos.map((g) => norm(g.title)));
+    const sueltos = (items || []).filter((a) => a && !a.isGroup && (!norm(a.group) || !nombres.has(norm(a.group))));
+    return grupos.length + sueltos.length;
+  }
+
   function agregarListaLocal(nombre, series) {
     const nombreLimpio = String(nombre || "").trim();
     if (!nombreLimpio) throw new Error("FALTA_NOMBRE");
@@ -824,7 +840,7 @@
     const listas = obtenerListasArr();
     listas.push({ id, name: nombreLimpio, tipo: "local", url: `local:${id}`, spreadsheetId: "", gid: null, titulo: nombreLimpio, hoja: "" });
     guardarListasArr(listas);
-    return { id, name: nombreLimpio, total: items.length };
+    return { id, name: nombreLimpio, total: contarElementosLista(items) };
   }
 
   function exportarListaLocal(id) {
@@ -2225,7 +2241,7 @@
     guardarDatosCrudo({ items: [], siguiente: 2 }, id);
     anadirEntradaNube(id, r.lista.nombre, r.lista.rol);
     let total = 0;
-    try { await sincronizarNube(id); total = leerDatosLocal(id).items.length; } catch (e) { /* se completará al abrirla */ }
+    try { await sincronizarNube(id); total = contarElementosLista(leerDatosLocal(id).items); } catch (e) { /* se completará al abrirla */ }
     return { id, name: r.lista.nombre, total };
   }
 
@@ -2247,7 +2263,7 @@
     anadirEntradaNube(id, name, "propietario");
     let error = "";
     try { await sincronizarNube(id); } catch (e) { error = String(e?.message || e).replace(/^Error:\s*/, ""); }
-    return { id, name, total: items.length, error };
+    return { id, name, total: contarElementosLista(items), error };
   }
 
   async function nubeMiembros(id) { return (await nubeFetch(`/api/listas/${encodeURIComponent(id)}`)).miembros || []; }
