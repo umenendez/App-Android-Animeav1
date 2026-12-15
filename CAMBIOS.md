@@ -5,6 +5,15 @@ carpetas (`chrome-extension_AnimeAV1-tracker/` y `android-app_AnimeAV1-tracker/`
 cualquier cambio de comportamiento se anota aquí una sola vez y se copia a las dos.
 Cuando una mejora es solo de una plataforma, se indica con **[ext]** o **[PWA]**.
 
+## 1.33.0
+
+### Fila de filtros única, portada clicable y edición en ventana **[PWA + extensión]**
+
+- **Buscador, Géneros, ⏭ y orden en la misma fila siempre:** la fila de filtros ya no envuelve; el buscador se encoge (placeholder «Buscar»), «Géneros» y el orden se truncan si hace falta y el botón ⏭ de pendientes queda fijo en 32 px. Antes, en «Viendo» (con el ⏭ visible) el selector de orden caía a una segunda fila. Cabe a 320 px sin desbordar; las alturas compactas de la 1.32.1 no cambian.
+- **Portada clicable:** en modo normal, tocar la portada de una serie abre su ficha en una pestaña nueva, igual que el título (solo enlaces `http:`/`https:`). La nota y los botones ▶/⏭ sobre la portada siguen funcionando sin navegar. En modo agrupar manda la selección y en modo edición, la ventana de edición.
+- **Editar en ventana, ya no en la card:** con el modo edición activo (✏️ en cada serie), tocar una serie o su portada abre una ventana con todos sus datos: portada (imagen y URL), título, enlace, último capítulo, nota, estado, géneros, mover a otra lista (con «elegir para mover varias») y eliminar en listas sin Google Sheets. Se guarda solo al cambiar cada campo, como antes, y al cerrar se vuelcan los textos que quedaran pendientes. Las cards de grupo no cambian.
+- Caché de la PWA `v61`. `WORKER_VERSION` sube a 1.33.0 solo como etiqueta de `/version` (sin cambio de comportamiento; hay que volver a desplegar el Worker para que lo reporte). Sin cambios de datos ni de protocolo.
+
 ## 1.32.1
 
 ### Aurora compacta **[PWA]**

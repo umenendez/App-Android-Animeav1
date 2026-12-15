@@ -102,6 +102,13 @@ dispositivo con sesión de Google Sheets; si cambian los dos lados a la vez, gan
 
 La dirección del Worker vive en **un solo sitio**: `workerUrl` en `config.js`. De ahí salen la nube, el push, la lectura de fichas y el proxy de portadas (`mwProxy` se deriva de `workerUrl` porque es el mismo Worker; solo cambia `mwProxy` si tu proxy vive en otra dirección). **Si despliegas tu propia copia, cambia `workerUrl` por tu Worker**: si no, tu copia seguiría hablando con el Worker original. Las instalaciones con un `config.js` antiguo sin `workerUrl` siguen funcionando con el valor de siempre como respaldo.
 
+## Filtros en una fila, portada clicable y edición en ventana (1.33.0)
+
+- El buscador, el botón «Géneros», el botón ⏭ de pendientes (en «Viendo») y el selector de orden van **siempre en la misma fila**, también en pantallas estrechas: el buscador se encoge y los textos largos se truncan en vez de saltar a otra fila.
+- En modo normal, **tocar la portada abre la ficha de la serie** en una pestaña nueva (como el título). La nota y los botones ▶/⏭ de la portada no navegan.
+- Con el **modo edición** activo, tocar una serie (se marca con ✏️) abre una **ventana con sus datos** para modificarlos: portada, título, enlace, último capítulo, nota, estado, géneros, mover a otra lista y eliminar (listas sin Google Sheets). Ya no hay campos de edición dentro de la card. Se guarda al cambiar cada campo y, al cerrar la ventana, también lo que quedara sin guardar.
+- Caché de la PWA `v61`; sin cambios de datos ni de protocolo.
+
 ## Interfaz y arranque (1.32.1)
 
 - Interfaz **Aurora compacta** (1.32.1, solo PWA): la Aurora de la 1.32 con cabecera en una fila, controles y chips más pequeños y menos aire general, para dar unos 75 px más al listado. Caché `v60`; sin cambios de datos ni de protocolo.

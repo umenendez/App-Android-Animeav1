@@ -91,7 +91,7 @@
 //      borrar: sin esa clave privada no se puede avisar a los dispositivos ya
 //      suscritos.
 
-const WORKER_VERSION = "1.32.1";
+const WORKER_VERSION = "1.33.0";
 
 const PERMITIDOS = ["animeav1.com", "animeflv.net", "www.animeflv.net"];
 

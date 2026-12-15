@@ -1276,6 +1276,66 @@
     .pos-cambios-resumen { padding: 0 11px 7px; }
     .pos-cambio { padding: 6px 11px; }
 
+
+    /* ================================================================
+       1.33.0 — fila de filtros única, portada clicable y diálogo de
+       edición. Overrides al final para ganar a las capas anteriores;
+       las alturas compactas de la 1.32.1 no se tocan.
+       ================================================================ */
+    .fila { flex-wrap: nowrap; min-width: 0; }
+    .fila > * { min-width: 0; }
+    .fila > #busqueda { flex: 1 1 auto; min-width: 0; }
+    .fila > #filtroGenero { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .fila > #filtroPendientes { flex: 0 0 32px; width: 32px; }
+    .fila > #orden { flex: 0 1 104px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+    /* Portada clicable en modo normal (abre la ficha de la serie) */
+    .portada-enlace { cursor: pointer; }
+    .portada-enlace:hover .cover { filter: brightness(1.06); }
+
+    /* Modo edición: distintivo y capa que cubre toda la card */
+    .card.editable { outline: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 1px; }
+    .badge-edicion {
+      position: absolute; right: 5px; bottom: 8px; z-index: 21;
+      width: 24px; height: 24px; display: grid; place-items: center;
+      border-radius: 50%; background: rgba(15, 20, 29, .72);
+      font-size: 12px; line-height: 1; pointer-events: none;
+      box-shadow: 0 1px 4px rgba(0,0,0,.35);
+    }
+    .capa-edicion {
+      position: absolute; inset: 0; z-index: 20; border: 0; padding: 0; margin: 0;
+      background: transparent; border-radius: inherit; cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .capa-edicion:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+    /* Diálogo de edición de una serie (Aurora compacto) */
+    #dlgEditar {
+      width: min(420px, calc(100vw - 24px)); max-height: min(92dvh, 760px);
+      padding: 0; border: 1px solid var(--border); border-radius: 16px;
+      background: var(--surface); color: var(--text);
+      box-shadow: 0 24px 70px rgba(0,0,0,.32); overflow: hidden;
+    }
+    #dlgEditar[open] { display: flex; flex-direction: column; animation: panel-in .18s ease-out; }
+    #dlgEditar::backdrop { background: rgba(0,0,0,.58); backdrop-filter: blur(2px); }
+    .ed-cabecera { padding: 12px 14px 0; }
+    .ed-cabecera h2 { margin: 0; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ed-cuerpo { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 10px 14px; }
+    .ed-portada { flex: none; width: 110px; aspect-ratio: 2 / 3; margin: 0 auto; border-radius: 12px; overflow: hidden; background: var(--field); display: grid; place-items: center; color: var(--muted); font-size: 11px; }
+    #edPortadaImg { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .ed-campo { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); min-width: 0; }
+    .ed-campo input, .ed-campo select, #edGenerosBtn {
+      width: 100%; min-width: 0; height: 32px; padding: 0 8px;
+      border: 1px solid var(--border); border-radius: 9px;
+      background-color: var(--field); color: var(--text); font-size: 12.5px;
+    }
+    .ed-campo select { padding-right: 20px; } /* sitio para la flecha */
+    #edGenerosBtn { text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+    .ed-fila { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    #dlgEditar .marcar-mover { margin: 0; }
+    .ed-pie { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); }
+    .ed-pie-espacio { flex: 1; }
+
     /* --- Movimiento reducido: sin animaciones decorativas.
        El spinner sigue girando, despacio, porque indica carga. --- */
     @media (prefers-reduced-motion: reduce) {
@@ -1301,7 +1361,7 @@
       <button id="btnListas" class="icon-btn" aria-expanded="false" aria-controls="listasPanel" title="Mis listas de Google Sheets" aria-label="Mis listas de Google Sheets">
         <svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
       </button>
-      <button id="btnEdicion" class="icon-btn" aria-pressed="false" title="Modo edición (portada, título, enlaces)" aria-label="Modo edición">
+      <button id="btnEdicion" class="icon-btn" aria-pressed="false" title="Modo edición: toca una serie para editarla" aria-label="Modo edición">
         <svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>
       </button>
       <button id="btnPosicionar" class="icon-btn" title="Posicionar series" aria-label="Posicionar series">
@@ -1323,7 +1383,7 @@
   <div class="filtros">
     <div class="chips" id="chips"></div>
     <div class="fila">
-      <input id="busqueda" type="search" placeholder="Buscar por título" aria-label="Buscar por título" />
+      <input id="busqueda" type="search" placeholder="Buscar" aria-label="Buscar por título" />
       <button id="filtroGenero" class="btn-filtro" type="button" aria-expanded="false" aria-controls="panelGeneros" aria-label="Filtrar por géneros">Géneros</button>
       <button id="filtroPendientes" class="btn-filtro" type="button" aria-pressed="false" aria-label="Pendientes" title="Pendientes: series en «Viendo» con algún capítulo publicado que aún no has visto">⏭︎</button>
       <select id="orden" aria-label="Ordenar"></select>
@@ -1337,6 +1397,28 @@
   <dialog id="dlgPosicionar" tabindex="-1"></dialog>
   <dialog id="dlgSerie" tabindex="-1"></dialog>
   <dialog id="dlgGrupo" tabindex="-1"></dialog>
+  <dialog id="dlgEditar" tabindex="-1" aria-labelledby="edEncabezado">
+    <div class="ed-cabecera"><h2 id="edEncabezado">Editar serie</h2></div>
+    <div class="ed-cuerpo">
+      <div class="ed-portada"><img id="edPortadaImg" alt="" hidden /></div>
+      <label class="ed-campo">Título<input id="edTitulo" type="text" /></label>
+      <label class="ed-campo">Enlace<input id="edEnlace" type="url" placeholder="https://animeav1.com/media/…" /></label>
+      <label class="ed-campo">Portada (URL)<input id="edPortadaUrl" type="url" placeholder="https://…" /></label>
+      <label class="ed-campo">Último capítulo (URL)<input id="edUltimo" type="url" placeholder="Enlace al último capítulo" /></label>
+      <div class="ed-fila">
+        <label class="ed-campo">Nota<input id="edNota" type="number" inputmode="decimal" step="0.1" min="0.1" max="10" placeholder="-" title="Nota (0.1-10). Vacío o 0 = sin valorar" /></label>
+        <label class="ed-campo">Estado<select id="edEstado" aria-label="Estado"></select></label>
+      </div>
+      <label class="ed-campo">Géneros<button id="edGenerosBtn" type="button">Sin género</button></label>
+      <label class="ed-campo" id="edMoverCampo" hidden>Mover a otra lista<select id="edMover" aria-label="Mover a otra lista" title="Mover esta serie a otra lista" hidden></select></label>
+      <label class="marcar-mover" id="edElegirCampo" title="Elegir para mover varias series a la vez" hidden><input id="edElegirVarias" type="checkbox" aria-label="Elegir para mover varias a la vez" />Elegir para mover varias</label>
+    </div>
+    <div class="ed-pie">
+      <button id="edEliminar" class="btn-mini peligro" type="button" hidden>Eliminar de la lista</button>
+      <span class="ed-pie-espacio"></span>
+      <button id="edCerrar" class="btn" type="button">Cerrar</button>
+    </div>
+  </dialog>
 
   <section id="agregarPanel" class="config" hidden>
     <h2>Añadir anime por enlace</h2>

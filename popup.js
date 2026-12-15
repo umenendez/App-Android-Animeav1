@@ -100,6 +100,7 @@ let filtroPendientes = false; // solo series en «Viendo» con capítulos public
 let filtroGeneros = new Set(); // filtro múltiple: el anime debe tener TODOS los seleccionados (y puede tener más)
 const panelGenerosEl = $("panelGeneros");
 const dlgGenerosEl = $("dlgGeneros");
+const dlgEditarEl = $("dlgEditar");
 
 // true mientras se muestra la lista guardada y se espera la de la hoja: las filas podrían
 // haber cambiado, así que las escrituras por fila esperan a la lista actualizada.
@@ -1665,12 +1666,6 @@ function aplicarColorNota(input) {
   input.style.color = "#fff";
 }
 
-function campoEdicion(etiqueta, valor, placeholder, onChange) {
-  const input = el("input", { type: "text", value: valor || "", placeholder: placeholder || "" });
-  input.addEventListener("change", () => onChange && onChange(input));
-  return { input, campo: el("label", { textContent: etiqueta }, input) };
-}
-
 function renderItem(anime) {
   const card = el("div", { className: "card" });
   card.dataset.estado = anime.status || "";
@@ -1764,6 +1759,20 @@ function renderItem(anime) {
   }
   actualizarBotonUltimoCap();
   portada.append(inputScore, btnUltimoCap, btnSiguienteCap);
+  // Modo normal: tocar la portada abre la ficha de la serie (como el título).
+  // Los controles sobre la portada (nota, ▶ último, ⏭ siguiente) no navegan;
+  // en modo agrupar manda la capa de selección y en modo edición, la de edición.
+  if (!modoEdicion && !modoAgrupar) {
+    portada.classList.add("portada-enlace");
+    portada.title = `Abrir «${anime.title || "serie"}»`;
+  }
+  portada.addEventListener("click", (e) => {
+    if (modoEdicion || modoAgrupar) return;
+    if (e.target.closest("button, select, input, a, label, textarea")) return;
+    const destino = urlSegura(anime.url);
+    if (!destino) { toast("Esta serie no tiene un enlace válido"); return; }
+    window.open(destino, "_blank", "noopener");
+  });
 
   // Info
   const info = el("div", { className: "info" });
@@ -1788,65 +1797,17 @@ function renderItem(anime) {
 
   info.append(link, selectEstado, selectGenero, chipVisto);
 
-  // Bloque de edición (solo con "Modo edición" activado)
-  if (modoEdicion) {
-    const cover = campoEdicion("Portada (URL)", anime.cover, "https://…", async (input) => {
-      anime.cover = input.value.trim();
-      if (!(await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "cover", valor: anime.cover }, input)) || !anime.cover) return;
-      if (img) cargarPortada(anime.cover).then((src) => { img.src = src; });
-      else render();
-    });
-    const titulo = campoEdicion("Título", anime.title);
-    const enlace = campoEdicion("Enlace", anime.url, "https://animeav1.com/media/…");
-    // Título y enlace se guardan juntos (viven en la misma celda del Sheet)
-    async function guardarTituloEnlace() {
-      anime.title = titulo.input.value.trim();
-      anime.url = enlace.input.value.trim();
-      link.textContent = anime.title || "(sin título)";
-      const seguro = urlSegura(anime.url);
-      link.href = seguro || "#";
-      if (seguro) { link.target = "_blank"; link.rel = "noopener noreferrer"; } else { link.removeAttribute("target"); link.removeAttribute("rel"); }
-      await guardar({ type: "UPDATE_TITLE_URL", row: anime.row, title: anime.title, url: anime.url }, titulo.input, enlace.input);
-    }
-    titulo.input.addEventListener("change", guardarTituloEnlace);
-    enlace.input.addEventListener("change", guardarTituloEnlace);
-
-    const ultimo = campoEdicion("Último capítulo (URL)", anime.lastEpisodeUrl, "Enlace al último capítulo", async (input) => {
-      anime.lastEpisodeUrl = input.value.trim();
-      if (await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor: anime.lastEpisodeUrl }, input)) actualizarBotonUltimoCap();
-    });
-    info.append(el("div", { className: "edicion" }, cover.campo, titulo.campo, enlace.campo, ultimo.campo));
-    // Mover a otra lista (copia con todos sus datos al destino y la quita de esta)
-    const destinos = listasCache.filter((l) => !l.activa);
-    if (destinos.length) {
-      const mover = el("select", { className: "mover-lista", ariaLabel: "Mover a otra lista", title: "Mover esta serie a otra lista" });
-      mover.append(el("option", { value: "", textContent: "Mover a…" }));
-      destinos.forEach((l) => mover.append(el("option", { value: l.id, textContent: l.name })));
-      mover.addEventListener("change", async () => {
-        const dest = destinos.find((l) => l.id === mover.value);
-        mover.value = "";
-        if (dest) moverSerie(anime, dest, mover);
-      });
-      // Varias a la vez: se marcan y la barra de arriba las mueve juntas
-      const chk = el("input", { type: "checkbox", ariaLabel: "Elegir para mover varias a la vez" });
-      chk.checked = seleccionMover.has(anime.row);
-      chk.addEventListener("change", () => { if (chk.checked) seleccionMover.set(anime.row, anime); else seleccionMover.delete(anime.row); pintarBarraMover(); });
-      info.append(el("label", { className: "marcar-mover", title: "Elegir para mover varias series a la vez" }, chk, "Elegir"), mover);
-    }
-    if (esListaSinSheet()) {
-      // Una lista local o de la nube no tiene hoja donde borrar la fila: se elimina desde aquí
-      const borrar = el("button", { className: "btn-mini peligro", type: "button", textContent: "Eliminar de la lista" });
-      borrar.addEventListener("click", async () => {
-        if (!confirm(`¿Eliminar «${anime.title}» de esta lista?`)) return;
-        const r = await enviarMensaje({ type: "DELETE_SERIE_LOCAL", row: anime.row });
-        if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); return; }
-        todosLosAnimes = todosLosAnimes.filter((a) => a.row !== anime.row);
-        toast("Serie eliminada");
-        render();
-        guardarListaCache();
-      });
-      info.append(borrar);
-    }
+  // Modo edición: sin campos inline en la card. Un distintivo ✏️ y una capa
+  // transparente sobre toda la card abren dlgEditar con los datos de la serie
+  // (así la nota, el estado y el género inline no se tocan sin querer).
+  // En modo agrupar manda la capa de selección, no esta.
+  let capaEdicion = null;
+  if (modoEdicion && !modoAgrupar) {
+    card.classList.add("editable");
+    portada.append(el("span", { className: "badge-edicion", textContent: "✏️", ariaHidden: "true" }));
+    capaEdicion = el("button", { className: "capa-edicion", type: "button", title: `Editar «${anime.title || "serie"}»` });
+    capaEdicion.setAttribute("aria-label", `Editar ${anime.title || "serie"}`);
+    capaEdicion.addEventListener("click", () => abrirDialogoEditar(anime));
   }
 
   if (modoAgrupar && !esGrupo(anime)) {
@@ -1873,8 +1834,189 @@ function renderItem(anime) {
     card.append(capa);
   }
   card.append(portada, info);
+  if (capaEdicion) card.append(capaEdicion);
   return card;
 }
+
+// --- Diálogo de edición de una serie (modo edición) -------------------------
+// Mismos mensajes y semántica que el antiguo bloque inline de la card:
+// UPDATE_ANIME (cover/score/status/lastEpisodeUrl), UPDATE_TITLE_URL
+// (título+enlace juntos), moverSerie y DELETE_SERIE_LOCAL. Autosave al
+// cambiar cada campo; al cerrar se vuelcan los textos pendientes.
+
+let animeEditando = null;
+let edOmitirVolcado = false; // cierre tras mover/eliminar: no guardar textos de una serie que ya no está
+
+function textoGenerosEditar(anime) {
+  const gs = parseGeneros(anime.genre);
+  const btn = $("edGenerosBtn");
+  btn.textContent = gs.join(" · ") || "Sin género";
+  btn.title = gs.join(", ") || "Añadir géneros";
+}
+
+function pintarPortadaEditar(anime) {
+  const img = $("edPortadaImg");
+  const segura = anime.cover ? urlSegura(String(anime.cover).replace(/^http:\/\//i, "https://")) : "";
+  if (!segura) { img.hidden = true; img.removeAttribute("src"); return; }
+  img.hidden = false;
+  img.src = segura;
+  cargarPortada(segura).then((src) => { if (src && animeEditando === anime) img.src = src; });
+}
+
+async function guardarPortadaEditar(anime, valor, elemento) {
+  if (valor === String(anime.cover || "")) return;
+  anime.cover = valor;
+  if (elemento) await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "cover", valor }, elemento);
+  else await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "cover", valor });
+  if (animeEditando === anime) pintarPortadaEditar(anime);
+}
+
+async function guardarTituloEnlaceEditar(anime, titulo, enlace, ...elementos) {
+  if (titulo === String(anime.title || "") && enlace === String(anime.url || "")) return;
+  anime.title = titulo;
+  anime.url = enlace;
+  await guardar({ type: "UPDATE_TITLE_URL", row: anime.row, title: anime.title, url: anime.url }, ...elementos);
+  if (animeEditando === anime) $("edEncabezado").textContent = `Editar «${anime.title || "(sin título)"}»`;
+}
+
+async function guardarUltimoEditar(anime, valor, elemento) {
+  if (valor === String(anime.lastEpisodeUrl || "")) return;
+  anime.lastEpisodeUrl = valor;
+  if (elemento) await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor }, elemento);
+  else await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor });
+}
+
+// Vuelca los campos de texto que difieran de lo guardado (sin duplicar lo que
+// ya guardó su evento change: la comparación con la serie lo evita).
+async function volcarTextosEditar(anime, valores) {
+  await guardarTituloEnlaceEditar(anime, valores.titulo, valores.enlace);
+  await guardarPortadaEditar(anime, valores.portada);
+  await guardarUltimoEditar(anime, valores.ultimo);
+}
+
+function valoresTextosEditar() {
+  return {
+    titulo: $("edTitulo").value.trim(),
+    enlace: $("edEnlace").value.trim(),
+    portada: $("edPortadaUrl").value.trim(),
+    ultimo: $("edUltimo").value.trim(),
+  };
+}
+
+function abrirDialogoEditar(anime) {
+  animeEditando = anime;
+  edOmitirVolcado = false;
+  $("edEncabezado").textContent = `Editar «${anime.title || "(sin título)"}»`;
+  $("edTitulo").value = anime.title || "";
+  $("edEnlace").value = anime.url || "";
+  $("edPortadaUrl").value = anime.cover || "";
+  $("edUltimo").value = anime.lastEpisodeUrl || "";
+  const nota = $("edNota");
+  nota.value = textoNotaVisible(anime);
+  aplicarColorNota(nota);
+  const estado = $("edEstado");
+  estado.innerHTML = "";
+  ESTADOS.forEach((e) => estado.append(el("option", { value: e.value, textContent: e.label, selected: e.value === anime.status })));
+  textoGenerosEditar(anime);
+  // Mover a otra lista (copia con todos sus datos al destino y la quita de esta)
+  const destinos = listasCache.filter((l) => !l.activa);
+  const mover = $("edMover");
+  mover.innerHTML = "";
+  mover.append(el("option", { value: "", textContent: "Mover a…" }));
+  destinos.forEach((l) => mover.append(el("option", { value: l.id, textContent: l.name })));
+  mover.value = "";
+  mover.hidden = !destinos.length;
+  $("edMoverCampo").hidden = !destinos.length;
+  $("edElegirCampo").hidden = !destinos.length;
+  $("edElegirVarias").checked = seleccionMover.has(anime.row);
+  // Una lista local o de la nube no tiene hoja donde borrar la fila: se elimina desde aquí
+  $("edEliminar").hidden = !esListaSinSheet();
+  pintarPortadaEditar(anime);
+  if (!dlgEditarEl.open) dlgEditarEl.showModal();
+  $("edCerrar").focus({ preventScroll: true }); // sin abrir el teclado al entrar
+}
+
+$("edPortadaImg").addEventListener("error", (e) => { e.currentTarget.hidden = true; });
+$("edCerrar").addEventListener("click", () => dlgEditarEl.close());
+dlgEditarEl.addEventListener("close", async () => {
+  const anime = animeEditando;
+  const valores = valoresTextosEditar(); // foto de los campos antes de que se reutilice el diálogo
+  const omitir = edOmitirVolcado;
+  animeEditando = null;
+  edOmitirVolcado = false;
+  if (anime && !omitir) await volcarTextosEditar(anime, valores);
+  render();
+});
+$("edTitulo").addEventListener("change", () => {
+  if (animeEditando) guardarTituloEnlaceEditar(animeEditando, $("edTitulo").value.trim(), $("edEnlace").value.trim(), $("edTitulo"), $("edEnlace"));
+});
+$("edEnlace").addEventListener("change", () => {
+  if (animeEditando) guardarTituloEnlaceEditar(animeEditando, $("edTitulo").value.trim(), $("edEnlace").value.trim(), $("edTitulo"), $("edEnlace"));
+});
+$("edPortadaUrl").addEventListener("change", (e) => {
+  if (animeEditando) guardarPortadaEditar(animeEditando, e.currentTarget.value.trim(), e.currentTarget);
+});
+$("edUltimo").addEventListener("change", (e) => {
+  if (animeEditando) guardarUltimoEditar(animeEditando, e.currentTarget.value.trim(), e.currentTarget);
+});
+$("edNota").addEventListener("input", (e) => aplicarColorNota(e.currentTarget));
+$("edNota").addEventListener("change", (e) => {
+  const anime = animeEditando;
+  if (!anime) return;
+  let valor = String(e.currentTarget.value || "").replace(",", ".").trim();
+  if (valor !== "") {
+    const n = parseFloat(valor);
+    if (!Number.isFinite(n)) return;
+    valor = n > 0 ? String(Math.min(10, n)) : ""; // un 0 es «sin valorar»
+    e.currentTarget.value = valor;
+  }
+  anime.score = valor;
+  aplicarColorNota(e.currentTarget);
+  guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "score", valor }, e.currentTarget);
+});
+$("edEstado").addEventListener("change", async (e) => {
+  const anime = animeEditando;
+  if (!anime) return;
+  anime.status = e.currentTarget.value;
+  if (await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "status", valor: e.currentTarget.value }, e.currentTarget)) render();
+});
+$("edGenerosBtn").addEventListener("click", () => {
+  const anime = animeEditando;
+  if (!anime) return;
+  dlgGenerosEl.addEventListener("close", () => { if (animeEditando === anime) textoGenerosEditar(anime); }, { once: true });
+  abrirDialogoGeneros(anime);
+});
+$("edMover").addEventListener("change", async (e) => {
+  const anime = animeEditando;
+  const dest = listasCache.filter((l) => !l.activa).find((l) => l.id === e.currentTarget.value);
+  e.currentTarget.value = "";
+  if (!anime || !dest) return;
+  await volcarTextosEditar(anime, valoresTextosEditar()); // que la copia lleve los textos pendientes
+  if (await moverSerie(anime, dest, e.currentTarget)) {
+    edOmitirVolcado = true;
+    dlgEditarEl.close();
+  }
+});
+$("edElegirVarias").addEventListener("change", (e) => {
+  const anime = animeEditando;
+  if (!anime) return;
+  if (e.currentTarget.checked) seleccionMover.set(anime.row, anime); else seleccionMover.delete(anime.row);
+  pintarBarraMover();
+});
+$("edEliminar").addEventListener("click", async () => {
+  const anime = animeEditando;
+  if (!anime) return;
+  if (!confirm(`¿Eliminar «${anime.title}» de esta lista?`)) return;
+  const r = await enviarMensaje({ type: "DELETE_SERIE_LOCAL", row: anime.row });
+  if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); return; }
+  todosLosAnimes = todosLosAnimes.filter((a) => a.row !== anime.row);
+  seleccionMover.delete(anime.row);
+  toast("Serie eliminada");
+  guardarListaCache();
+  pintarBarraMover();
+  edOmitirVolcado = true;
+  dlgEditarEl.close(); // su cierre repinta la lista
+});
 
 // --- Diálogo de géneros: asignar varios a un anime y añadir / renombrar / quitar --
 
@@ -2770,7 +2912,13 @@ function finalizarSeparacionEmpate() {
 $("btnEdicion").addEventListener("click", (e) => {
   modoEdicion = !modoEdicion;
   e.currentTarget.setAttribute("aria-pressed", String(modoEdicion));
-  toast(modoEdicion ? "Modo edición activado" : "Modo edición desactivado");
+  if (modoEdicion && modoAgrupar) { // modos excluyentes, como al activar agrupar
+    modoAgrupar = false;
+    seleccionAgrupar.clear();
+    $("btnAgrupar").setAttribute("aria-pressed", "false");
+    pintarBarraAgrupar();
+  }
+  toast(modoEdicion ? "Modo edición: toca una serie para editarla" : "Modo edición desactivado");
   pintarBarraMover();
   render();
 });
@@ -3214,14 +3362,14 @@ async function moverVarias(animes, dest, selectEl) {
 
 let moviendoSerie = false;
 async function moverSerie(anime, dest, selectEl) {
-  if (moviendoSerie) return;
-  if (!confirm(`¿Mover «${anime.title}» a «${dest.name}»? Se quitará de esta lista.`)) return;
+  if (moviendoSerie) return false;
+  if (!confirm(`¿Mover «${anime.title}» a «${dest.name}»? Se quitará de esta lista.`)) return false;
   moviendoSerie = true;
   if (selectEl) selectEl.disabled = true;
   try {
     const serie = { title: anime.title, url: anime.url, score: anime.score, status: anime.status, genre: anime.genre, cover: anime.cover, lastEpisodeUrl: anime.lastEpisodeUrl };
     const a = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie, listaId: dest.id });
-    if (!a?.ok) { toast(String(a?.error || "").includes("YA_EXISTE") ? `Ya está en «${dest.name}»: no se mueve` : mensajeError(a?.error || "error desconocido")); return; }
+    if (!a?.ok) { toast(String(a?.error || "").includes("YA_EXISTE") ? `Ya está en «${dest.name}»: no se mueve` : mensajeError(a?.error || "error desconocido")); return false; }
     // El género pasa al catálogo de la lista destino si aún no lo tiene
     try {
       const cat = leerCatalogoGuardado(dest.id) || GENEROS_BASE.slice();
@@ -3229,7 +3377,7 @@ async function moverSerie(anime, dest, selectEl) {
       if (nuevos.length) guardarCatalogoDe(dest.id, cat.concat(nuevos));
     } catch (e) {}
     const d = await enviarMensaje({ type: "DELETE_SERIE", row: anime.row, title: anime.title });
-    if (!d?.ok) { toast("Se copió a «" + dest.name + "», pero no se pudo quitar de esta lista: " + mensajeError(d?.error || "error desconocido")); return; }
+    if (!d?.ok) { toast("Se copió a «" + dest.name + "», pero no se pudo quitar de esta lista: " + mensajeError(d?.error || "error desconocido")); return false; }
     toast(`Movida a «${dest.name}»`);
     if (esListaSinSheet()) {
       todosLosAnimes = todosLosAnimes.filter((x) => x.row !== anime.row);
@@ -3238,6 +3386,7 @@ async function moverSerie(anime, dest, selectEl) {
     } else {
       await cargar(); // al borrar una fila de la hoja, las de debajo cambian de número
     }
+    return true;
   } finally {
     moviendoSerie = false;
     if (selectEl) selectEl.disabled = false;
