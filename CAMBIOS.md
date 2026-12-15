@@ -5,6 +5,15 @@ carpetas (`chrome-extension_AnimeAV1-tracker/` y `android-app_AnimeAV1-tracker/`
 cualquier cambio de comportamiento se anota aquí una sola vez y se copia a las dos.
 Cuando una mejora es solo de una plataforma, se indica con **[ext]** o **[PWA]**.
 
+## 1.35.3
+
+### Botón ⏭ en páginas fuente SPA, segunda vuelta **[PWA + extensión]**
+
+- **[ext]** Escaneo continuo de enlaces de capítulo ya dibujados con MutationObserver (hasta ~60 s o hasta capturar el siguiente), incluidos anterior/siguiente aunque el patrón falle por poco si encajan con la forma del capítulo actual. Los capítulos conocidos se fusionan por origen (tope 2000) y nunca se pierden por un escaneo temprano; un enlace siguiente visto en la página confirma el botón ⏭ al instante. Tras actualizar, recarga la extensión en `chrome://extensions` y la pestaña del capítulo.
+- **Reintento rápido [PWA + extensión]:** la caché de comprobaciones pasa a `sigFuente5`; un «no se sabe/no existe» solo bloquea ~60 s y al abrir la app los ⏭ sin confirmar se reevalúan una vez. Sin bajar el listón ante un 404 disfrazado.
+- **Diagnóstico [PWA + extensión]:** en Opciones > Otras páginas fuente, cada fuente muestra cuántos capítulos conocidos hay y cuándo fue el último escaneo/comprobación.
+- Caché de la PWA `v66`. `WORKER_VERSION` sube a 1.35.3 solo como etiqueta de `/version`; no hace falta redesplegar el Worker.
+
 ## 1.35.2
 
 ### Botón ⏭ en manhwaweb (Overgeared) **[PWA + extensión]**

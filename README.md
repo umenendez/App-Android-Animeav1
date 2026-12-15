@@ -102,11 +102,12 @@ dispositivo con sesión de Google Sheets; si cambian los dos lados a la vez, gan
 
 La dirección del Worker vive en **un solo sitio**: `workerUrl` en `config.js`. De ahí salen la nube, el push, la lectura de fichas y el proxy de portadas (`mwProxy` se deriva de `workerUrl` porque es el mismo Worker; solo cambia `mwProxy` si tu proxy vive en otra dirección). **Si despliegas tu propia copia, cambia `workerUrl` por tu Worker**: si no, tu copia seguiría hablando con el Worker original. Las instalaciones con un `config.js` antiguo sin `workerUrl` siguen funcionando con el valor de siempre como respaldo.
 
-## Siguiente capítulo en páginas fuente (1.35.2)
+## Siguiente capítulo en páginas fuente (1.35.3)
 
 - En manhwas y otras páginas de referencia, el botón **⏭** ya aparece aunque la web dibuje su lista de capítulos con JavaScript: se confirma el capítulo siguiente leyéndolo directamente, sin inventarlo si la página es un error disfrazado.
 - En URLs con id largo y sufijo de parte (p. ej. manhwaweb `…-239_01`) el siguiente se calcula sobre el capítulo (`240_01`), y las cáscaras SPA se confirman por su JSON embebido.
-- Caché de la PWA `v65`; sin cambios de datos.
+- Los ⏭ sin confirmar se reevalúan al abrir la app y un «no se sabe» solo bloquea ~60 s (`sigFuente5`). En Opciones > Otras páginas fuente se ve el diagnóstico por web.
+- Caché de la PWA `v66`; sin cambios de datos.
 
 ## Entrar con Google sin Sheet (1.35.0)
 

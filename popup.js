@@ -1444,15 +1444,45 @@ function urlSiguienteFuente(u) {
 function siguienteCapitulo(u) { return fuenteDe(u) ? urlSiguienteFuente(u) : (urlSiguienteCap(u) || urlSiguienteFuente(u)); }
 
 // ¿Existe ya el capítulo siguiente en esa otra web? Lo comprueba background (CAP_EXISTE) y se recuerda:
-// existe -> 30 días; no existe -> 30 min; no se sabe -> 10 min. Si no está confirmado, el botón no se muestra.
+// confirmado que existe -> 30 días; sin confirmar (no existe o no se sabe) -> solo 60 s, para que un
+// falso negativo (p. ej. una web SPA que aún no enlazaba el capítulo) no tape los reintentos.
+// Si no está confirmado, el botón no se muestra.
+const SIG_FUENTE_CACHE = "sigFuente5";
+const SIG_FUENTE_TTL_CONFIRMADO = 30 * 864e5;
+const SIG_FUENTE_TTL_SIN_CONFIRMAR = 60e3;
 let sigCache = {};
-try { sigCache = JSON.parse(localStorage.getItem("sigFuente4") || "{}") || {}; } catch (e) { sigCache = {}; }
+try { sigCache = JSON.parse(localStorage.getItem(SIG_FUENTE_CACHE) || "{}") || {}; } catch (e) { sigCache = {}; }
+if (typeof sigCache !== "object" || Array.isArray(sigCache)) sigCache = {};
 const enSig = new Set();
+// Al abrir la página, cada ⏭ sin confirmar se reevalúa una vez por sesión aunque su
+// caché false/null esté fresca; este conjunto evita repetirlo en cada render.
+const sigReevaluadasAlAbrir = new Set();
 function sigFuenteInfo(sig) {
   const c = sigCache[sig];
-  if (!c) return { existe: undefined, fresco: false };
-  const ttl = c.e === true ? 30 * 864e5 : c.e === false ? 30 * 60e3 : 10 * 60e3;
+  if (!c || typeof c !== "object") return { existe: undefined, fresco: false };
+  const ttl = c.e === true ? SIG_FUENTE_TTL_CONFIRMADO : SIG_FUENTE_TTL_SIN_CONFIRMAR;
   return { existe: c.e, fresco: Date.now() - c.ts < ttl };
+}
+function debeSolicitarSigFuente(clave, existe, fresco) {
+  if (existe === true) {
+    if (fresco) return false; // confirmado: no se reevalúa al abrir
+    sigReevaluadasAlAbrir.add(clave); // caducado: se comprueba, y si pasa a sin confirmar no se repite al redibujar
+    return true;
+  }
+  if (!sigReevaluadasAlAbrir.has(clave)) { sigReevaluadasAlAbrir.add(clave); return true; }
+  return !fresco;
+}
+// Diagnóstico visible por fuente (Opciones > Otras páginas fuente): solo conteo y
+// fecha del último escaneo que devuelve GET_FUENTES en f.diagnostico; sin él, 0/nunca.
+function textoDiagnosticoFuente(f) {
+  const d = f?.diagnostico && typeof f.diagnostico === "object" ? f.diagnostico : {};
+  const n = Number(d.capsConocidos);
+  const conocidos = Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0;
+  const bruto = d.ultimoEscaneo;
+  const fecha = bruto === null || bruto === undefined || bruto === "" ? null
+    : new Date(typeof bruto === "number" || /^\d+$/.test(String(bruto).trim()) ? Number(bruto) : bruto);
+  const cuando = fecha && !Number.isNaN(fecha.getTime()) ? fecha.toLocaleString("es-ES") : "nunca";
+  return `Capítulos conocidos: ${conocidos} · último escaneo: ${cuando}`;
 }
 const colaSig = [];
 let activasSig = 0;
@@ -1471,7 +1501,7 @@ function consultarSigFuente({ sig, serie, patron }) {
       sigCache[sig] = { e: r?.ok && typeof r.existe === "boolean" ? r.existe : null, ts: Date.now() };
       const claves = Object.keys(sigCache);
       if (claves.length > 600) claves.sort((a, b) => sigCache[a].ts - sigCache[b].ts).slice(0, claves.length - 500).forEach((k) => delete sigCache[k]);
-      try { localStorage.setItem("sigFuente4", JSON.stringify(sigCache)); } catch (e) {}
+      try { localStorage.setItem(SIG_FUENTE_CACHE, JSON.stringify(sigCache)); } catch (e) {}
       (botonesSiguiente.get(sig) || []).forEach((redibujar) => redibujar());
     })
     .catch(() => {})
@@ -1920,7 +1950,7 @@ function renderItem(anime) {
       const { existe, fresco } = sigFuenteInfo(clave);
       if (!botonesSiguiente.has(clave)) botonesSiguiente.set(clave, new Set());
       botonesSiguiente.get(clave).add(actualizarBotonUltimoCap);
-      if (!fresco) solicitarSigFuente(clave, anime.url, fuenteWeb.patron);
+      if (debeSolicitarSigFuente(clave, existe, fresco)) solicitarSigFuente(clave, anime.url, fuenteWeb.patron);
       if (existe !== true) sig = "";
     } else if (inf) {
       const { max, fresco } = capsInfo(inf.slug, inf.n);
@@ -3154,7 +3184,7 @@ async function cargarFuentes() {
       cargarFuentes();
     });
     cont.append(el("div", { className: "ajuste ajuste-fuente" },
-      el("label", { className: "ajuste-nombre", htmlFor: `fuente_${f.id}` }, f.nombre, el("small", { textContent: f.origen })),
+      el("label", { className: "ajuste-nombre", htmlFor: `fuente_${f.id}` }, f.nombre, el("small", { textContent: f.origen }), el("small", { className: "ayuda-opciones diagnostico-fuente", textContent: textoDiagnosticoFuente(f) })),
       el("label", { className: "switch" }, sw, el("span", { className: "switch-track" })),
       selLista, borrar));
   }

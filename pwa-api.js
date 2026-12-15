@@ -1298,6 +1298,28 @@
   // ejecutar su JavaScript: lee el HTML de la página a través del Worker y aplica los selectores de la receta.
   function leerFuentes() { try { const f = JSON.parse(localStorage.getItem("fuentes") || "[]"); return Array.isArray(f) ? f : []; } catch (e) { return []; } }
   function guardarFuentes(f) { try { localStorage.setItem("fuentes", JSON.stringify(f)); } catch (e) {} }
+  // Capítulos ya confirmados por origen y último escaneo, mismo formato que la extensión:
+  // capsConocidos {origen:[rutas]} y capsEscaneos {origen:{total,ultimoEscaneo}}.
+  function leerObjetoLocal(clave) {
+    try { const v = JSON.parse(localStorage.getItem(clave) || "{}"); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; }
+    catch (e) { return {}; }
+  }
+  function leerCapsConocidos() { return leerObjetoLocal("capsConocidos"); }
+  function leerCapsEscaneos() { return leerObjetoLocal("capsEscaneos"); }
+  function diagnosticoDeFuente(f, capsConocidos, capsEscaneos) {
+    const rutas = capsConocidos?.[f?.origen];
+    const escaneo = capsEscaneos?.[f?.origen];
+    return {
+      capsConocidos: Array.isArray(rutas) ? rutas.length : 0,
+      ultimoEscaneo: escaneo && typeof escaneo === "object" ? (escaneo.ultimoEscaneo ?? null) : null,
+    };
+  }
+  // GET_FUENTES: cada fuente lleva su diagnostico {capsConocidos, ultimoEscaneo} para
+  // enseñarlo en Opciones; las recetas guardadas no se tocan.
+  function leerFuentesConDiagnostico() {
+    const capsConocidos = leerCapsConocidos(), capsEscaneos = leerCapsEscaneos();
+    return leerFuentes().map((f) => ({ ...f, diagnostico: diagnosticoDeFuente(f, capsConocidos, capsEscaneos) }));
+  }
   function fuenteDeUrl(u) { return leerFuentes().find((f) => f.activa !== false && String(u || "").startsWith(f.origen + "/")) || null; }
   function importarFuentes(texto) {
     let d;
@@ -1584,11 +1606,13 @@
   }
 
   // Registra una serie desde un enlace de una web fuente (en la lista asignada a esa web). Devuelve lo mismo que registrarAnime.
-  // ¿Existe ya el capítulo siguiente? true / false / null (no se sabe). Mismo criterio que la extensión: 1) la página de la
-  // serie lo enlaza -> existe; 2) el servidor de esa web responde 404/410 -> no existe; 3) la petición directa redirige a
-  // otra dirección (home, ficha…) -> no existe; 4) el HTML del capítulo lo confirma o lo descarta (analizarHtmlCapitulo-
-  // Siguiente: soft-404, canonical, número en el título, imágenes de lectura…) -> lo que diga; 5) la página de la serie
-  // lista capítulos y no incluye ese -> no existe. Sin poder confirmarlo -> null y no se muestra ⏭.
+  // ¿Existe ya el capítulo siguiente? true / false / null (no se sabe). Mismo criterio que la extensión: 0) ya consta en
+  // capsConocidos[origen] -> existe, sin red; 1) la página de la serie lo enlaza -> existe; 2) el servidor de esa web
+  // responde 404/410 -> no existe; 3) la petición directa redirige a otra dirección (home, ficha…) -> no existe; 4) el
+  // HTML del capítulo lo confirma o lo descarta (analizarHtmlCapituloSiguiente: soft-404, canonical, número en el título,
+  // imágenes de lectura…) -> lo que diga; 5) la página de la serie lista capítulos y no incluye ese -> no existe. Sin
+  // poder confirmarlo -> null y no se muestra ⏭. Cada comprobación actualiza capsEscaneos[origen].ultimoEscaneo y, si
+  // confirma que existe por cualquier vía, registra la ruta en capsConocidos[origen] (unión, tope 2000).
   async function capituloSiguienteExiste({ url, serie, patron }) {
     let u;
     try { u = new URL(url); } catch (e) { return null; }
@@ -1596,11 +1620,44 @@
     if (!f) return null;
     let re = null;
     try { re = new RegExp(patron || f.patron); } catch (e) {}
-    const norm = (p) => { try { p = decodeURIComponent(p); } catch (e) {} return p.replace(/\/+$/, "") || "/"; };
+    const decodificarSeguro = (p) => { try { return decodeURIComponent(p); } catch (e) { return p; } };
+    const norm = (p) => decodificarSeguro(p).replace(/\/+$/, "") || "/";
     // Clave objetivo: pathname+search normalizados (sin barra final), para capítulos que van por query.
-    const clave = (x) => norm(x.pathname) + (x.search || "");
+    const clave = (x) => norm(x.pathname) + decodificarSeguro(x.search || "");
     const objetivo = clave(u);
-    let hayLista = false;
+    const objetivoRuta = norm(u.pathname);
+    // capsConocidos guarda rutas: si la ruta trae search se compara la clave entera;
+    // si no, solo el pathname (rutas guardadas antes de mirar la query).
+    const coincideRutaConocida = (r) => {
+      if (typeof r !== "string") return false;
+      const ruta = r.split("#")[0], i = ruta.indexOf("?");
+      return i >= 0 ? norm(ruta.slice(0, i)) + decodificarSeguro(ruta.slice(i)) === objetivo : norm(ruta) === objetivoRuta;
+    };
+    const registrarComprobacion = (existe) => {
+      try {
+        const capsConocidos = leerCapsConocidos(), capsEscaneos = leerCapsEscaneos();
+        let rutas = Array.isArray(capsConocidos[u.origin]) ? capsConocidos[u.origin].filter((r) => typeof r === "string") : [];
+        if (existe === true) {
+          if (!rutas.some(coincideRutaConocida)) rutas.push(objetivo);
+          rutas = [...new Set(rutas)];
+          if (rutas.length > 2000) rutas = [...rutas.filter((r) => !coincideRutaConocida(r)).slice(-1999), objetivo];
+        }
+        capsConocidos[u.origin] = rutas;
+        const previo = capsEscaneos[u.origin];
+        capsEscaneos[u.origin] = {
+          ...(previo && typeof previo === "object" && !Array.isArray(previo) ? previo : {}),
+          total: rutas.length, ultimoEscaneo: Date.now(),
+        };
+        try { localStorage.setItem("capsConocidos", JSON.stringify(capsConocidos)); } catch (e) {}
+        try { localStorage.setItem("capsEscaneos", JSON.stringify(capsEscaneos)); } catch (e) {}
+      } catch (e) {}
+    };
+    const rutasConocidas = leerCapsConocidos()[u.origin];
+    if (Array.isArray(rutasConocidas) && rutasConocidas.some(coincideRutaConocida)) {
+      registrarComprobacion(true);
+      return true; // ya confirmado antes: sin red
+    }
+    let hayLista = false, resultado = null;
     try {
       const s = new URL(serie);
       if (s.origin === u.origin) {
@@ -1609,30 +1666,37 @@
           let h;
           try { h = new URL(m[1].replace(/&amp;/g, "&"), s.href); } catch (e) { continue; }
           if (h.origin !== u.origin) continue;
-          if (clave(h) === objetivo) return true;
+          if (clave(h) === objetivo) { resultado = true; break; }
           if (re && re.test(h.pathname)) hayLista = true;
         }
       }
     } catch (e) {}
-    try {
-      const r = await fetch(`${WORKER_URL}/leer?url=${encodeURIComponent(u.href)}`);
-      const up = Number(r.headers.get("X-Proxy-Upstream-Status") || 0);
-      if (up === 404 || up === 410) return false;
-      if (!r.ok || up >= 400) return null;
-      // URL final tras redirecciones (la anuncia el Worker): si no es el capítulo pedido (salvo barra
-      // final), la web ha mandado a la home o a la ficha porque ese capítulo aún no existe.
-      const final = r.headers.get("X-Proxy-Upstream-Url");
-      if (final) {
-        try { if (clave(new URL(final, u.href)) !== objetivo) return false; } catch (e) {}
-      }
-      // 200: se analiza el HTML. Un true del análisis manda aunque la ficha liste capítulos sin este
-      // (lista dibujada con JavaScript o paginada); un false descarta; sin señal, el criterio de siempre.
-      const analisis = analizarHtmlCapituloSiguiente(await r.text(), {
-        url: u.href, serie, patron: patron || f.patron, capitulo: f.capitulo, selectorTitulo: f.selectores?.titulo,
-      });
-      if (analisis !== null) return analisis;
-      return hayLista ? false : null;
-    } catch (e) { return null; }
+    if (resultado === null) {
+      try {
+        const r = await fetch(`${WORKER_URL}/leer?url=${encodeURIComponent(u.href)}`);
+        const up = Number(r.headers.get("X-Proxy-Upstream-Status") || 0);
+        if (up === 404 || up === 410) resultado = false;
+        else if (!r.ok || up >= 400) resultado = null;
+        else {
+          // URL final tras redirecciones (la anuncia el Worker): si no es el capítulo pedido (salvo barra
+          // final), la web ha mandado a la home o a la ficha porque ese capítulo aún no existe.
+          const final = r.headers.get("X-Proxy-Upstream-Url");
+          if (final) {
+            try { if (clave(new URL(final, u.href)) !== objetivo) resultado = false; } catch (e) {}
+          }
+          if (resultado === null) {
+            // 200: se analiza el HTML. Un true del análisis manda aunque la ficha liste capítulos sin este
+            // (lista dibujada con JavaScript o paginada); un false descarta; sin señal, el criterio de siempre.
+            const analisis = analizarHtmlCapituloSiguiente(await r.text(), {
+              url: u.href, serie, patron: patron || f.patron, capitulo: f.capitulo, selectorTitulo: f.selectores?.titulo,
+            });
+            resultado = analisis !== null ? analisis : (hayLista ? false : null);
+          }
+        }
+      } catch (e) { resultado = null; }
+    }
+    registrarComprobacion(resultado);
+    return resultado;
   }
 
   async function registrarDesdeFuente(url, f) {
@@ -2640,7 +2704,7 @@
       case "REGISTER_ANIME": return {ok:true,...await registrarAnime(msg.url)};
       case "RESOLVER_SECUELA": return {ok:true,...await conLista(msg.listaId,()=>resolverSecuela(msg))};
       case "CAP_EXISTE": return {ok:true,existe:await capituloSiguienteExiste(msg)};
-      case "GET_FUENTES": return {ok:true,fuentes:leerFuentes()};
+      case "GET_FUENTES": return {ok:true,fuentes:leerFuentesConDiagnostico()};
       case "IMPORTAR_FUENTES": return {ok:true,total:importarFuentes(msg.texto)};
       case "ACTUALIZAR_FUENTE": actualizarFuente(msg.id,msg); return {ok:true};
       case "BORRAR_FUENTE": borrarFuente(msg.id); return {ok:true};
