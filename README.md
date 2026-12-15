@@ -11,7 +11,7 @@ Una extensión de Chrome puede usar un OAuth Client ID de tipo Chrome Extension.
 3. En **APIs y servicios → Credenciales**, crea un **ID de cliente OAuth 2.0 → Aplicación web**.
 4. Añade como origen autorizado la URL exacta donde vas a publicar esta PWA, por ejemplo `https://usuario.github.io`.
 5. Publica esta carpeta en GitHub Pages, Netlify, Cloudflare Pages o tu propio HTTPS.
-6. Abre la URL: la propia app te pedirá el Client ID y el enlace de tu Google Sheet en el mismo formulario la primera vez (ya no hace falta editar `config.js`). Se guarda en este dispositivo (localStorage).
+6. Abre la URL: la primera vez puedes iniciar sesión con Google y usar tus listas en la nube sin hoja, o desplegar la opción de Google Sheet y pegar el enlace de tu hoja (ya no hace falta editar `config.js`). Se guarda en este dispositivo (localStorage).
 7. Desde Android, con Chrome, usa **⋮ → Añadir a pantalla de inicio** para instalarla y poder abrirla como una app.
 
 No publiques un `client_secret`: para esta aplicación web solo necesitas el Client ID.
@@ -101,6 +101,12 @@ dispositivo con sesión de Google Sheets; si cambian los dos lados a la vez, gan
 ## Configuración única (`config.js`)
 
 La dirección del Worker vive en **un solo sitio**: `workerUrl` en `config.js`. De ahí salen la nube, el push, la lectura de fichas y el proxy de portadas (`mwProxy` se deriva de `workerUrl` porque es el mismo Worker; solo cambia `mwProxy` si tu proxy vive en otra dirección). **Si despliegas tu propia copia, cambia `workerUrl` por tu Worker**: si no, tu copia seguiría hablando con el Worker original. Las instalaciones con un `config.js` antiguo sin `workerUrl` siguen funcionando con el valor de siempre como respaldo.
+
+## Entrar con Google sin Sheet (1.35.0)
+
+- La primera vez, la bienvenida ofrece primero **iniciar sesión con Google** y entrar a tus **listas en la nube**, sin conectar ninguna hoja. Si ya tienes listas en la nube eliges una; si no, creas la primera y entras.
+- Conectar una **Google Sheet** y empezar con una **lista local** siguen disponibles debajo, como antes.
+- Caché de la PWA `v63`; sin cambios de datos.
 
 ## Sincronización visible, copia JSON, duplicados y deshacer (1.34.0)
 

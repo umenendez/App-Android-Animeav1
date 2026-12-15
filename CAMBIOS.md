@@ -5,6 +5,15 @@ carpetas (`chrome-extension_AnimeAV1-tracker/` y `android-app_AnimeAV1-tracker/`
 cualquier cambio de comportamiento se anota aquí una sola vez y se copia a las dos.
 Cuando una mejora es solo de una plataforma, se indica con **[ext]** o **[PWA]**.
 
+## 1.35.0
+
+### Bienvenida con inicio de sesión con Google **[PWA + extensión]**
+
+- **Primera vez sin Sheet obligatorio:** la pantalla de bienvenida ofrece primero «Iniciar sesión con Google» para entrar directamente a tus listas en la nube, sin conectar ninguna hoja. Debajo quedan las alternativas de siempre: conectar una Google Sheet (plegado) y empezar con una lista local sin Google.
+- Tras iniciar sesión, si ya tienes listas en la nube eliges una ahí mismo; si no tienes ninguna, creas la primera (nombre editable, precargado «Mi lista») y entras directamente. Si en el dispositivo ya había sesión de nube, la bienvenida lo detecta y no vuelve a pedir login.
+- Errores con mensaje y botón «Reintentar» en cada paso, sin duplicar listas al reintentar. Con una lista ya configurada no se ve la bienvenida; cerrar sesión sigue en «Tus listas».
+- Caché de la PWA `v63`. `WORKER_VERSION` sube a 1.35.0 solo como etiqueta de `/version`. Sin cambios de datos ni de protocolo: se reutilizan los mensajes de nube existentes.
+
 ## 1.34.0
 
 ### Indicador de sincronización, copia JSON, duplicados y deshacer **[PWA + extensión]**

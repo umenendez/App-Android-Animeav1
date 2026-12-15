@@ -446,6 +446,36 @@
     #bienvenida .config { max-width: 420px; margin: 0 auto; gap: 8px; }
     #bienvenida h2 { font-size: 16px; }
     #bienvenida p { font-size: 12.5px; }
+    /* Bienvenida en tres caminos: Google (principal), Sheet plegada y lista local */
+    .bienvenida-opcion {
+      display: flex; flex-direction: column; gap: 6px; min-width: 0;
+      padding: 10px; border: 1px solid var(--border); border-radius: 12px;
+      background: var(--glass, var(--surface));
+    }
+    .bienvenida-principal {
+      border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+      box-shadow: var(--shadow-sm, none);
+    }
+    .bienvenida-opcion h3 { margin: 0; font-size: 13.5px; }
+    .bienvenida-opcion p { margin: 0; }
+    .bienvenida-opcion .btn { width: 100%; }
+    .bienvenida-opcion .estado-txt:empty { display: none; }
+    .bienvenida-nube-zona { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .bienvenida-nube-zona:empty { display: none; }
+    .bienvenida-nube-zona .nube-boton-google { margin: 0; }
+    .bienvenida-nube-zona .btn-google { max-width: none; margin: 0; }
+    .bienvenida-nube-zona .nube-ayuda { margin: 4px 0 0; }
+    .bienvenida-nube-zona input { width: 100%; min-width: 0; }
+    .bienvenida-detalles {
+      border: 1px solid var(--border); border-radius: 12px;
+      background: var(--glass, var(--surface)); padding: 0 10px;
+    }
+    .bienvenida-detalles summary {
+      cursor: pointer; padding: 10px 0; border-radius: 8px;
+      font-size: 12.5px; font-weight: 650;
+    }
+    .bienvenida-detalles[open] summary { padding-bottom: 2px; }
+    .bienvenida-detalles .config { padding-bottom: 10px; }
 
     /* Menú de opciones */
     #herramientas {

@@ -4302,24 +4302,199 @@ function crearFormConfigBase({ bienvenida }) {
     clientIdInput, input, btn, estado);
 }
 
-// Primera vez: además de conectar una hoja, se puede empezar con una lista local (sin Google)
-function crearFormConfig(opts) {
-  const form = crearFormConfigBase(opts);
-  if (opts?.bienvenida) {
-    const estado = form.querySelector(".estado-txt");
-    const local = el("button", { className: "btn-mini", type: "button", textContent: "…o empezar con una lista local (sin Google)" });
-    local.addEventListener("click", async () => {
-      local.disabled = true;
-      const a = await enviarMensaje({ type: "ADD_LISTA_LOCAL", name: "Mi lista" });
-      const b = a?.ok ? await enviarMensaje({ type: "SWITCH_LISTA", id: a.id }) : a;
-      if (!b?.ok) { local.disabled = false; if (estado) estado.textContent = mensajeError(b?.error || "error desconocido"); return; }
-      await cargar();
-      $("configTools").innerHTML = "";
-      $("configTools").append(crearFormConfig({ bienvenida: false }), crearBotonCuenta());
-    });
-    form.append(local);
+// Primera vez: tres caminos claros — 1) iniciar sesión con Google y entrar a las
+// listas en la nube (sin hoja), 2) conectar una Google Sheet (plegado) y
+// 3) empezar con una lista local sin Google. Fuera de la bienvenida no cambia nada.
+
+// Tras entrar en una lista desde la bienvenida, el formulario de Herramientas
+// debe reflejar la lista activa (igual que hacía ya el camino local).
+async function entrarEnListaBienvenida(id) {
+  const b = await enviarMensaje({ type: "SWITCH_LISTA", id });
+  if (!b?.ok) return b;
+  if (b.name) toast(`Viendo: ${b.name}`);
+  await cargar();
+  $("configTools").innerHTML = "";
+  $("configTools").append(crearFormConfig({ bienvenida: false }), crearBotonCuenta());
+  return b;
+}
+
+function crearBienvenidaNube() {
+  const zona = el("div", { className: "bienvenida-nube-zona" });
+  const estado = el("div", { className: "estado-txt" });
+  estado.setAttribute("aria-live", "polite");
+  const seccion = el("section", { className: "bienvenida-opcion bienvenida-principal" },
+    el("h3", { textContent: "Iniciar sesión con Google" }),
+    el("p", { textContent: "Entra directamente a tus listas en la nube, sin conectar ninguna hoja de Google Sheets." }),
+    zona, estado);
+
+  const vivo = () => zona.isConnected; // la bienvenida se recrea en cada cargar(): no pintar en la vieja
+  const esCaducada = (error) => /NUBE_SESION_CADUCADA/.test(String(error || ""));
+  // En la bienvenida la sesión se renueva aquí mismo, no en «Tus listas»
+  const mensajeBienvenida = (error) => esCaducada(error)
+    ? "Tu sesión de la nube ha caducado. Vuelve a iniciar sesión con Google."
+    : mensajeError(error || "error desconocido");
+  const bloquear = (bloqueado) => zona.querySelectorAll("button, input").forEach((n) => { n.disabled = bloqueado; });
+
+  // Error de una fase entera (comprobar sesión, login, listar): mensaje + reintento,
+  // la bienvenida nunca queda muerta y los otros dos caminos siguen disponibles.
+  function mostrarError(error, reintento) {
+    if (!vivo()) return;
+    estado.textContent = mensajeBienvenida(error);
+    const btn = el("button", { className: "btn-mini", type: "button", textContent: "Reintentar" });
+    btn.addEventListener("click", reintento);
+    zona.innerHTML = "";
+    zona.append(btn);
   }
-  return form;
+
+  // Error al elegir/crear: se conserva lo pintado y el mismo botón sirve de reintento,
+  // salvo si la sesión caducó, que se vuelve al botón de Google.
+  function falloAccion(error, btn, textoReintento) {
+    if (!vivo()) return;
+    if (esCaducada(error)) { mostrarError(error, mostrarLogin); return; }
+    estado.textContent = mensajeBienvenida(error);
+    bloquear(false);
+    if (btn) btn.textContent = textoReintento;
+  }
+
+  async function elegirLista(l, btn) {
+    bloquear(true);
+    estado.textContent = `Abriendo «${l.nombre}»…`;
+    try {
+      if (!l.enDispositivo) {
+        const a = await enviarMensaje({ type: "NUBE_ANADIR", id: l.id });
+        if (!a?.ok && !/LISTA_YA_EN_DISPOSITIVO/.test(String(a?.error || ""))) { falloAccion(a?.error, btn, "Reintentar entrar"); return; }
+        l.enDispositivo = true; // si el cambio de lista falla, el reintento no vuelve a añadirla
+      }
+      const b = await entrarEnListaBienvenida(l.id);
+      if (!b?.ok) falloAccion(b?.error, btn, "Reintentar entrar");
+    } catch (e) {
+      falloAccion(e?.message || e, btn, "Reintentar entrar");
+    }
+  }
+
+  async function crearLista(input, btn, creada) {
+    const name = input.value.trim();
+    if (!creada.id && !name) { estado.textContent = "Ponle un nombre a la lista."; input.focus(); return; }
+    bloquear(true);
+    estado.textContent = creada.id ? "Abriendo tu lista…" : "Creando tu lista en la nube…";
+    try {
+      if (!creada.id) {
+        const r = await enviarMensaje({ type: "NUBE_CREAR", name });
+        if (!r?.ok) { falloAccion(r?.error, btn, "Reintentar crear la lista"); return; }
+        creada.id = r.id; // si el cambio de lista falla, el reintento entra sin crear otra
+        creada.nombre = r.name || name;
+      }
+      const b = await entrarEnListaBienvenida(creada.id);
+      if (!b?.ok) { falloAccion(b?.error, btn, "Reintentar entrar"); input.disabled = true; }
+    } catch (e) {
+      falloAccion(e?.message || e, btn, creada.id ? "Reintentar entrar" : "Reintentar crear la lista");
+      if (creada.id) input.disabled = true;
+    }
+  }
+
+  // Con sesión (recién iniciada o ya existente): elegir una lista o crear una nueva
+  async function mostrarListas(sesion) {
+    zona.innerHTML = "";
+    estado.textContent = "Buscando tus listas en la nube…";
+    let r;
+    try { r = await enviarMensaje({ type: "NUBE_LISTAR" }); }
+    catch (e) { mostrarError(e?.message || e, () => mostrarListas(sesion)); return; }
+    if (!vivo()) return;
+    if (!r?.ok) { mostrarError(r?.error, esCaducada(r?.error) ? mostrarLogin : () => mostrarListas(sesion)); return; }
+    const listas = Array.isArray(r.listas) ? r.listas : [];
+    zona.innerHTML = "";
+    estado.textContent = (sesion?.email ? `Sesión: ${sesion.email}. ` : "")
+      + (listas.length ? "Elige una lista para entrar:" : "Todavía no tienes listas en la nube. Crea la primera:");
+    listas.forEach((l) => {
+      const rol = l.rol === "propietario" ? "" : (l.rol === "lectura" ? " · compartida, solo lectura" : " · compartida contigo");
+      const btn = el("button", { className: "btn-mini", type: "button", textContent: l.enDispositivo ? "Entrar" : "Añadir y entrar" });
+      btn.addEventListener("click", () => elegirLista(l, btn));
+      zona.append(el("div", { className: "lista-item" },
+        el("div", { className: "lista-info" }, el("span", { className: "nombre", textContent: l.nombre + rol })),
+        el("div", { className: "lista-acciones" }, btn)));
+    });
+    const creada = { id: null, nombre: "" };
+    const input = el("input", { type: "text", value: "Mi lista", ariaLabel: "Nombre de la lista nueva en la nube" });
+    input.maxLength = 60;
+    const btnCrear = el("button", { className: "btn", type: "button", textContent: "Crear lista en la nube y entrar" });
+    btnCrear.addEventListener("click", () => crearLista(input, btnCrear, creada));
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") btnCrear.click(); });
+    if (listas.length) zona.append(el("p", { className: "nube-ayuda", textContent: "…o crea una lista nueva en la nube:" }));
+    zona.append(input, btnCrear);
+  }
+
+  function mostrarLogin() {
+    if (!vivo()) return;
+    zona.innerHTML = "";
+    estado.textContent = "";
+    const cont = el("div", { className: "nube-boton-google" });
+    zona.append(cont);
+    if (typeof window.PWA_NUBE?.renderBoton !== "function") { mostrarError("GOOGLE_GIS_NO_CARGA", mostrarLogin); return; }
+    let resuelto = false;
+    const alError = (e) => { if (resuelto || !vivo()) return; resuelto = true; mostrarError(e?.message || e, mostrarLogin); };
+    try {
+      const p = window.PWA_NUBE.renderBoton(cont, (usuario) => {
+        if (resuelto || !vivo()) return;
+        resuelto = true;
+        toast("Sesión iniciada");
+        mostrarListas(usuario);
+      }, alError);
+      if (p?.catch) p.catch(alError);
+    } catch (e) { alError(e); }
+  }
+
+  // Al mostrar la bienvenida: si ya hay sesión, elegir/crear sin pedir login otra vez
+  async function comprobarSesion() {
+    zona.innerHTML = "";
+    estado.textContent = "Comprobando si ya tienes sesión…";
+    let est;
+    try { est = await enviarMensaje({ type: "NUBE_ESTADO" }); }
+    catch (e) { mostrarError(e?.message || e, comprobarSesion); return; }
+    if (!vivo()) return;
+    if (est?.sesion) mostrarListas(est.sesion);
+    else mostrarLogin();
+  }
+  comprobarSesion();
+
+  return seccion;
+}
+
+function crearFormConfig(opts) {
+  const formSheet = crearFormConfigBase(opts);
+  if (!opts?.bienvenida) return formSheet;
+
+  const estadoLocal = el("div", { className: "estado-txt" });
+  estadoLocal.setAttribute("aria-live", "polite");
+  const local = el("button", { className: "btn", type: "button", textContent: "Empezar con una lista local" });
+  let localId = null; // si el cambio de lista falla, el reintento no crea otra lista local
+  local.addEventListener("click", async () => {
+    local.disabled = true;
+    try {
+      if (!localId) {
+        const a = await enviarMensaje({ type: "ADD_LISTA_LOCAL", name: "Mi lista" });
+        if (!a?.ok) { local.disabled = false; local.textContent = "Reintentar con una lista local"; estadoLocal.textContent = mensajeError(a?.error || "error desconocido"); return; }
+        localId = a.id;
+      }
+      const b = await entrarEnListaBienvenida(localId);
+      if (!b?.ok) { local.disabled = false; local.textContent = "Reintentar entrar en tu lista local"; estadoLocal.textContent = mensajeError(b?.error || "error desconocido"); }
+    } catch (e) {
+      local.disabled = false;
+      local.textContent = localId ? "Reintentar entrar en tu lista local" : "Reintentar con una lista local";
+      estadoLocal.textContent = mensajeError(e?.message || e || "error desconocido");
+    }
+  });
+
+  return el("div", { className: "config bienvenida-config" },
+    el("h2", { textContent: "¿Cómo quieres empezar?" }),
+    el("p", { textContent: "Elige una opción; podrás cambiar de lista cuando quieras desde «Tus listas»." }),
+    crearBienvenidaNube(),
+    el("details", { className: "bienvenida-detalles" },
+      el("summary", { textContent: "Prefiero conectar una Google Sheet" }),
+      formSheet),
+    el("section", { className: "bienvenida-opcion" },
+      el("h3", { textContent: "Lista local sin Google" }),
+      el("p", { textContent: "Se guarda solo en este dispositivo, sin cuenta de Google." }),
+      local, estadoLocal));
 }
 
 function crearBotonCuenta() {

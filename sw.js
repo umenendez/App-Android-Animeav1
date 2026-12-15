@@ -1,6 +1,6 @@
 // Sube la versión (vNN) cuando cambien los archivos de CORE: el activate borra
-// las cachés antiguas. Último bump: v62 (indicador de sincronización, JSON, duplicados y deshacer, 1.34.0).
-const CACHE = "animeav1-pwa-v62";
+// las cachés antiguas. Último bump: v63 (bienvenida con inicio de sesión con Google, 1.35.0).
+const CACHE = "animeav1-pwa-v63";
 const COVER_CACHE = "anime-covers-v3"; // v3: descarta copias opacas antiguas que podían ser respuestas de error
 const MW = /(^|\.)img\d+mw\.xyz$/i;
 // Críticos: sin ellos la app no arranca; si falta uno, la instalación debe fallar
