@@ -102,8 +102,9 @@ dispositivo con sesión de Google Sheets; si cambian los dos lados a la vez, gan
 
 La dirección del Worker vive en **un solo sitio**: `workerUrl` en `config.js`. De ahí salen la nube, el push, la lectura de fichas y el proxy de portadas (`mwProxy` se deriva de `workerUrl` porque es el mismo Worker; solo cambia `mwProxy` si tu proxy vive en otra dirección). **Si despliegas tu propia copia, cambia `workerUrl` por tu Worker**: si no, tu copia seguiría hablando con el Worker original. Las instalaciones con un `config.js` antiguo sin `workerUrl` siguen funcionando con el valor de siempre como respaldo.
 
-## Interfaz y arranque (1.32.0)
+## Interfaz y arranque (1.32.1)
 
+- Interfaz **Aurora compacta** (1.32.1, solo PWA): la Aurora de la 1.32 con cabecera en una fila, controles y chips más pequeños y menos aire general, para dar unos 75 px más al listado. Caché `v60`; sin cambios de datos ni de protocolo.
 - Interfaz **Aurora**: cristal, degradados carmesí/violeta, cards con lift/brillo, animaciones de paneles/diálogos y entrada escalonada de las primeras cards, en claro y oscuro. Con «reducir movimiento» del sistema no hay animaciones decorativas.
 - Arranque sin cuelgues: si la lista activa es de la nube se muestra al instante lo guardado en el dispositivo aunque el Worker tarde o falle; la sesión de Google tiene tiempo máximo y, si caducó, se enseña el botón de iniciar sesión en vez de quedarse en «Cargando tu lista…». Si algo tarda más de 20 s, aparece «Reintentar».
 

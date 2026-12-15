@@ -1124,6 +1124,158 @@
     }
     #lista::-webkit-scrollbar-track, #herramientas::-webkit-scrollbar-track { background: transparent; }
 
+    /* ================================================================
+       Aurora compacta (v1.32.1) — solo densidad.
+       La 1.32 dejaba poco sitio al listado: esta capa recorta
+       paddings, gaps y alturas de controles sin tocar colores,
+       degradados, cristal, foco visible ni safe-area. No añade
+       animaciones; el bloque de movimiento reducido sigue debajo.
+       ================================================================ */
+    body {
+      padding: 6px calc(6px + env(safe-area-inset-right)) 0 calc(6px + env(safe-area-inset-left));
+      gap: 6px;
+    }
+
+    /* Cabecera en una sola fila: los atajos se desplazan, no envuelven */
+    .cabecera { flex-wrap: nowrap; gap: 2px 4px; padding: 4px 6px; border-radius: 14px; }
+    .logo { width: 28px; height: 28px; }
+    h1 { font-size: 14px; }
+    .atajos-listas { gap: 4px; min-width: 0; padding-block: 0; }
+    .atajo-lista { min-height: 24px; padding: 2px 9px; font-size: 11.5px; }
+    .acciones { flex: none; flex-wrap: nowrap; gap: 1px; }
+    .icon-btn { width: 32px; height: 32px; border-radius: 9px; }
+    .icon-btn svg { width: 16px; height: 16px; }
+    #contador { font-size: 11.5px; }
+    .aviso-img { padding: 5px 8px; border-radius: 11px; }
+    .aviso-sync { padding: 3px 8px; }
+
+    /* Filtros */
+    .filtros { padding: 6px; gap: 5px; border-radius: 14px; }
+    .fila { gap: 5px; }
+    #busqueda, .filtros select, .btn-filtro { height: 32px; padding: 0 7px; border-radius: 9px; }
+    .filtros select { padding-right: 20px; } /* sitio para la flecha */
+    .fila > #filtroPendientes { flex: 0 0 32px; width: 32px; height: 32px; }
+    .chips { gap: 4px; padding-block: 0; }
+    .chip { min-height: 24px; padding: 2px 8px; gap: 4px; }
+    #panelGeneros { padding: 7px; gap: 6px; border-radius: 13px; }
+    .generos-busqueda { height: 32px; }
+    .generos-lista { max-height: 170px; }
+    .genero-opcion { min-height: 32px; padding: 4px 8px; }
+
+    /* Lista y cards */
+    #lista { gap: var(--gap, 5px); padding: 2px 2px calc(10px + env(safe-area-inset-bottom)); }
+    .card { border-radius: 13px; }
+    .portada { border-radius: 12px 12px 0 0; }
+    .nota { top: 4px; left: 4px; width: 36px; height: 24px; font-size: 10px; }
+    .btn-ultimo-cap { top: 4px; right: 4px; width: 28px; height: 28px; font-size: 11px; }
+    .info { gap: 3px; padding: 5px; }
+    a.titulo { min-height: 25px; padding-block: 1px; }
+    .info select, .info input:not(.nota) { height: 26px; padding: 0 5px; border-radius: 7px; }
+    .info select.estado, .info button.genero { height: 28px; padding: 0 5px; }
+    .info select.estado { padding-right: 18px; }
+    .chip-visto { margin-top: 3px; }
+    .edicion { gap: 4px; padding-top: 5px; }
+    .mover-lista { margin-top: 4px; padding: 3px 20px 3px 7px; }
+    .marcar-mover { margin-top: 4px; }
+    .grupo-meta { margin-top: 2px; }
+    #lista.vista-lista .portada { width: 48px; min-height: 68px; border-radius: 12px 0 0 12px; }
+    #lista.vista-lista .info { gap: 5px; padding: 5px 7px; }
+    #lista.vista-lista a.titulo { font-size: 12px; }
+
+    /* Botones y campos generales */
+    .btn { min-height: 32px; padding: 5px 10px; border-radius: 9px; }
+    .btn-mini { min-height: 32px; padding: 4px 9px; }
+    .btn-engranaje { width: 28px; height: 28px; }
+    .config input, .config select { height: 32px; padding: 0 8px; }
+    .campo-ed { margin-bottom: 4px; }
+    .campo-ed input { padding: 4px 7px; }
+    .aviso { padding: 24px 10px; border-radius: 14px; }
+    #bienvenida { padding-top: 16px; }
+    #toast { padding: 7px 14px; }
+
+    /* Paneles: añadir, listas y opciones */
+    #agregarPanel, #listasPanel { padding: 10px; gap: 5px; border-radius: 14px; }
+    .lista-item { padding: 5px 0; }
+    .lista-menu { padding: 2px 0 7px; }
+    .nube-compartir { margin-bottom: 6px; padding: 6px 8px; }
+    #herramientas { margin-bottom: 6px; padding: 10px; gap: 3px; border-radius: 14px; }
+    .opciones-cabecera { gap: 8px; margin-bottom: 8px; }
+    .opciones-icono { width: 30px; height: 30px; border-radius: 9px; }
+    .opciones-icono svg { width: 17px; height: 17px; }
+    .opciones-titulo { font-size: 14px; }
+    .opciones-barra { top: -10px; gap: 6px; margin: 0 -10px; padding: 6px 10px; }
+    #opcionesBuscar { height: 32px; padding: 0 8px; }
+    .opciones-tabs { gap: 4px; }
+    .opciones-tab { min-height: 28px; padding: 4px 8px; }
+    .opciones-panel > .seccion-opciones:first-child { margin-top: 8px; }
+    .seccion-opciones { margin-top: 10px; }
+    .seccion-opciones-titulo { margin-bottom: 6px; }
+    .ajuste { gap: 8px; padding: 6px 0; }
+    .ajuste select { height: 32px; }
+    .ajuste-extra { padding-bottom: 7px; }
+    .ayuda-opciones { margin-bottom: 6px; }
+    .opciones-vacio { padding: 16px 8px; }
+    .opcion-card { gap: 9px; padding: 9px; border-radius: 11px; }
+    .opcion-card + .opcion-card { margin-top: 6px; }
+    .opcion-icono { width: 28px; height: 28px; border-radius: 8px; }
+    .opcion-icono svg { width: 16px; height: 16px; }
+    .opcion-acciones { margin-top: 7px; }
+    .switch { width: 44px; height: 32px; }
+    .switch-track { inset: 4px 0; }
+    .switch input:checked + .switch-track::after { transform: translateX(20px); }
+    .switch input:checked:active + .switch-track::after { transform: translateX(20px) scale(1.12); }
+
+    /* Diálogos */
+    dialog, #dlgGrupo, #dlgPosicionar, #dlgSerie, #dlgStats, #dlgComparar, #dlgGeneros { border-radius: 16px; }
+    #dlgStats, #dlgComparar { padding: 12px; }
+    .stats-cab { margin-bottom: 8px; }
+    .stats-cerrar { width: 28px; height: 28px; }
+    .stats-resumen { gap: 6px; margin-bottom: 8px; }
+    .stats-tarjeta { padding: 8px; }
+    .stats-seccion { margin-top: 9px; }
+    .stats-seccion h3 { margin-bottom: 5px; }
+    .stats-nota { padding: 5px 2px; }
+    dialog#dlgGeneros { padding: 11px; }
+    .gen-fila { padding: 4px 0; }
+    .gen-add input { height: 32px; }
+    #dlgGrupo > .grupo-cabecera { padding: 12px 14px 0; }
+    #dlgGrupo > .ayuda-opciones { padding: 0 14px; }
+    .grupo-campos { gap: 6px 8px; padding: 10px 14px 2px; }
+    .grupo-seccion { padding: 8px 14px 0; }
+    .grupo-miembros { margin-top: 6px; padding: 4px 14px 10px; gap: 8px; }
+    .grupo-miembros .info { padding: 4px; }
+    .grupo-pie { gap: 6px; padding: 10px 14px; }
+    .grupo-buscar { margin: 8px 14px 0; padding: 6px 9px; }
+    .grupo-seleccion { margin: 8px 14px 10px; }
+    .grupo-fila { gap: 8px; padding: 6px 9px; }
+    #dlgSerie { padding: 14px; }
+    #dlgSerie p { margin-bottom: 9px; }
+    .serie-opciones { gap: 6px; margin-bottom: 10px; }
+    .serie-opcion { gap: 9px; padding: 6px; }
+    .serie-portada { width: 80px; height: 113px; }
+    .pos-head { gap: 10px; padding: 13px 14px; }
+    .pos-mark { width: 36px; height: 36px; border-radius: 10px; font-size: 20px; }
+    .pos-selector { width: calc(100% - 28px); margin: 12px 14px 6px; height: 34px; }
+    .pos-selector-toolbar { gap: 6px; padding: 10px 14px 8px; }
+    .pos-busqueda, .pos-filtro { height: 34px; }
+    .pos-selector-grid { gap: 8px; padding: 4px 14px 10px; }
+    .pos-selector-info { padding: 7px; min-height: 56px; }
+    .pos-lista-vacia { margin: 8px 14px 12px; padding: 18px 12px; }
+    .pos-help { margin: 0 14px 12px; }
+    .pos-actions { gap: 6px; padding: 10px 14px; }
+    .pos-topline { padding: 10px 14px; }
+    .pos-estimacion { margin: 0 14px 10px; padding: 9px 12px; }
+    .pos-comparacion { padding: 4px 14px 10px; }
+    .pos-question { margin: 2px 14px 10px; }
+    .pos-votos { gap: 6px; padding: 0 14px 12px; }
+    .pos-voto { min-height: 46px; }
+    .pos-foot { padding: 8px 14px; }
+    .pos-resultado { padding: 20px 16px 8px; }
+    .pos-cambios-panel { margin: 0 14px 12px; }
+    .pos-cambios-panel h3 { padding: 9px 11px 3px; }
+    .pos-cambios-resumen { padding: 0 11px 7px; }
+    .pos-cambio { padding: 6px 11px; }
+
     /* --- Movimiento reducido: sin animaciones decorativas.
        El spinner sigue girando, despacio, porque indica carga. --- */
     @media (prefers-reduced-motion: reduce) {

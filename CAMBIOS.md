@@ -5,6 +5,13 @@ carpetas (`chrome-extension_AnimeAV1-tracker/` y `android-app_AnimeAV1-tracker/`
 cualquier cambio de comportamiento se anota aquí una sola vez y se copia a las dos.
 Cuando una mejora es solo de una plataforma, se indica con **[ext]** o **[PWA]**.
 
+## 1.32.1
+
+### Aurora compacta **[PWA]**
+
+- Misma interfaz Aurora, más densa: cabecera en una fila (logo 28 px, iconos 32 px, atajos 24 px), filtros de 32 px con chips de 24 px, menos padding/gap general y cards con estado/género de 28 px. Se recuperan unos 75 px verticales para el listado antes de la primera card. Sin cambios de lógica, datos ni protocolo; claro/oscuro, foco visible, `prefers-reduced-motion` y safe-area intactos.
+- Caché de la PWA `v60`. `WORKER_VERSION` sube a 1.32.1 solo como etiqueta de `/version` (sin cambio de comportamiento; hay que volver a desplegar el Worker para que lo reporte).
+
 ## 1.32.0
 
 ### Interfaz Aurora y arreglo del arranque colgado **[PWA + extensión]**
