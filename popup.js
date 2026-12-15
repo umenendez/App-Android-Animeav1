@@ -1,3 +1,34 @@
+// Solo se enlazan/muestran URLs http/https. Un dato guardado con otro esquema
+// (javascript:, data:, file:…) no se enlaza ni se carga como portada, pero
+// tampoco se borra: sigue en la lista y en el modo edición para corregirlo.
+function urlSegura(u) {
+  try {
+    const x = new URL(String(u ?? "").trim());
+    return x.protocol === "http:" || x.protocol === "https:" ? x.href : "";
+  } catch (e) { return ""; }
+}
+// JSON de preferencias/cachés en localStorage: si está corrupto se respalda la
+// copia cruda en "<clave>:corrupto" antes de que un guardado posterior la
+// sobrescriba con los valores por defecto.
+function leerJSONLocal(clave, defecto = null) {
+  let crudo = null;
+  try { crudo = localStorage.getItem(clave); } catch (e) { return defecto; }
+  if (crudo === null) return defecto;
+  try { return JSON.parse(crudo); }
+  catch (e) {
+    console.error("[AnimeAV1 Tracker] Dato local corrupto en", clave, e);
+    try { if (localStorage.getItem(clave + ":corrupto") !== crudo) localStorage.setItem(clave + ":corrupto", crudo); } catch (e2) {}
+    return defecto;
+  }
+}
+function guardarJSONLocal(clave, valor) {
+  try { localStorage.setItem(clave, JSON.stringify(valor)); return true; }
+  catch (e) { console.error("[AnimeAV1 Tracker] No se pudo guardar", clave, e); return false; }
+}
+// Identidad de la serie para que background verifique que la fila sigue
+// siendo esa serie antes de escribir (Sheets/local).
+const identidadDe = (a) => ({ title: a?.title || "", url: a?.url || "" });
+
 const ESTADOS = [
   { value: "-", label: "Viendo" },
   { value: "✔", label: "Visto" },
@@ -21,13 +52,10 @@ let catalogo = GENEROS_BASE.slice();
 let catalogoListaId; // undefined = aún no se ha cargado ninguno
 const claveCatalogoDe = (id) => (id ? `generos:${id}` : "generos");
 function leerCatalogoGuardado(id) {
-  try {
-    const c = JSON.parse(localStorage.getItem(claveCatalogoDe(id)) || "null");
-    if (Array.isArray(c) && c.length) return unico(c);
-  } catch (e) {}
-  return null;
+  const c = leerJSONLocal(claveCatalogoDe(id));
+  return Array.isArray(c) && c.length ? unico(c) : null;
 }
-function guardarCatalogoDe(id, lista) { try { localStorage.setItem(claveCatalogoDe(id), JSON.stringify(lista)); } catch (e) {} }
+function guardarCatalogoDe(id, lista) { guardarJSONLocal(claveCatalogoDe(id), lista); }
 function cargarCatalogo(listaId) {
   const id = listaId || null;
   const cambioDeLista = catalogoListaId !== undefined && catalogoListaId !== id;
@@ -107,8 +135,12 @@ let refrescandoLista = false;
 
 function enviarMensaje(msg) {
   if (refrescandoLista && /^UPDATE_/.test(msg?.type || "")) return Promise.resolve({ ok: false, error: "SINCRONIZANDO" });
-  if (typeof window.enviarMensajePWA === "function") return window.enviarMensajePWA(msg);
-  return Promise.resolve({ ok: false, error: "SIN_RESPUESTA" });
+  return new Promise((resolve) =>
+    chrome.runtime.sendMessage(msg, (res) => {
+      const fallo = chrome.runtime.lastError;
+      resolve(fallo || res === undefined ? { ok: false, error: "SIN_RESPUESTA" } : res);
+    })
+  );
 }
 
 function el(tag, props = {}, ...hijos) {
@@ -155,12 +187,12 @@ function aplicarTema(modo) {
 aplicarTema(document.documentElement.dataset.tema || "auto");
 
 // --- Ajustes de apariencia y comportamiento (se guardan en este dispositivo) -------
-const AJUSTES_BASE = { vista: "cuadricula", columnas: "auto", tamano: 155, espacio: 8, nota: true, estado: true, genero: true, siguienteCap: true, avisosCaps: false, tratarGruposComoUno: false };
+const AJUSTES_BASE = { vista: "cuadricula", columnas: "auto", tamano: 155, espacio: 8, nota: true, estado: true, genero: true, siguienteCap: true, avisosCaps: false };
 let ajustes = { ...AJUSTES_BASE };
-try {
-  const g = JSON.parse(localStorage.getItem("ajustes") || "null");
+{
+  const g = leerJSONLocal("ajustes");
   if (g && typeof g === "object") ajustes = { ...AJUSTES_BASE, ...g };
-} catch (e) {}
+}
 
 function aplicarAjustes() {
   const l = $("lista");
@@ -209,7 +241,7 @@ function sincronizarControlesAjustes() {
 }
 
 function guardarAjustes() {
-  try { localStorage.setItem("ajustes", JSON.stringify(ajustes)); } catch (e) {}
+  guardarJSONLocal("ajustes", ajustes);
   aplicarAjustes();
   sincronizarControlesAjustes();
 }
@@ -230,6 +262,24 @@ $("ajReset").addEventListener("click", () => { ajustes = { ...AJUSTES_BASE, avis
 aplicarAjustes();
 sincronizarControlesAjustes();
 
+// Cuándo se registra un capítulo (solo extensión): al abrirlo (como siempre) o al terminar de verlo.
+// Lo leen los scripts de contenido (visto.js), por eso va en chrome.storage.local y no en localStorage.
+(function () {
+  const sel = $("ajRegistro");
+  if (!sel || !window.chrome || !chrome.storage) return;
+  const ayuda = $("ajRegistroAyuda");
+  const textos = {
+    abrir: "El capítulo se guarda como último visto en cuanto lo abres.",
+    terminar: "Se guarda al ver el 80 % del capítulo; si el reproductor no deja medirlo, tras 15 min con la pestaña visible.",
+  };
+  const pintar = (v) => { sel.value = v; ayuda.textContent = textos[v]; };
+  chrome.storage.local.get("registroCapitulo").then(({ registroCapitulo }) => pintar(registroCapitulo === "terminar" ? "terminar" : "abrir")).catch(() => pintar("abrir"));
+  sel.addEventListener("change", () => {
+    pintar(sel.value);
+    chrome.storage.local.set({ registroCapitulo: sel.value }).then(() => toast(sel.value === "terminar" ? "Se registrará al terminar de ver el capítulo" : "Se registrará al abrir el capítulo")).catch(() => {});
+  });
+})();
+
 // --- Logo e icono personalizados (se importan desde una imagen) -----------------------
 // El logo de la cabecera se guarda en este dispositivo. En la extensión, además, se cambia el icono de la
 // barra de herramientas de Chrome (background.js). En la PWA el icono de la pantalla de inicio lo fija
@@ -242,6 +292,7 @@ $("ajLogoAyuda").textContent = ES_EXTENSION
 function aplicarLogo() {
   let url = "";
   try { url = localStorage.getItem("logoPersonal") || ""; } catch (e) {}
+  if (!/^data:image\/(png|jpeg|webp);base64,/i.test(url)) url = "";
   document.querySelectorAll("img.logo").forEach((img) => { img.src = url || "icon48.png"; });
   let link = document.querySelector('link[rel~="icon"]');
   if (!link) { link = document.createElement("link"); link.rel = "icon"; document.head.append(link); }
@@ -303,34 +354,226 @@ $("ajLogoArchivo").addEventListener("change", (e) => {
 $("ajLogoQuitar").addEventListener("click", quitarLogo);
 aplicarLogo();
 
+// --- Otras páginas fuente (BETA) ----------------------------------------------------------
+// El permiso de la web se pide aquí (necesita un clic del usuario); el asistente corre dentro de esa web (fuente.js).
+const fuenteUrlEl = $("fuenteUrl");
+const fuenteStatusEl = $("fuenteStatus");
+
+// Servidores de portadas (distintos de la propia web) que usan las series registradas desde una fuente
+function hostsImagenDe(f) {
+  const hosts = new Set(f.hostsImg || []);
+  let propio = "";
+  try { propio = new URL(f.origen).hostname; } catch (e) {}
+  for (const a of todosLosAnimes) {
+    try {
+      if (!urlSegura(a.cover) || ![a.url, a.lastEpisodeUrl].some((u) => u && String(u).startsWith(f.origen + "/"))) continue;
+      const h = new URL(a.cover).hostname;
+      if (h && h !== propio && !/(^|\.)animeav1\.com$/i.test(h)) hosts.add(h.toLowerCase());
+    } catch (e) {}
+  }
+  return [...hosts];
+}
+
+async function cargarFuentes() {
+  const r = await enviarMensaje({ type: "GET_FUENTES" });
+  const nuevas = r?.fuentes || [];
+  const cambio = JSON.stringify(nuevas.map((x) => [x.origen, x.patron, x.activa, x.capitulo])) !== JSON.stringify(fuentesCache.map((x) => [x.origen, x.patron, x.activa, x.capitulo]));
+  fuentesCache = nuevas;
+  if (cambio && todosLosAnimes.length) render(); // el botón ⏭ de las series de otras webs depende de estas fuentes
+  const listas = (await enviarMensaje({ type: "GET_LISTAS" }))?.listas || [];
+  const cont = $("fuentesLista");
+  cont.innerHTML = "";
+  for (const f of r?.fuentes || []) {
+    // Lista donde se registran las series de esta web ("" = la que esté abierta en cada momento)
+    const selLista = el("select", { ariaLabel: `Lista para ${f.nombre}`, title: "Lista donde se registran las series de esta web" });
+    selLista.append(el("option", { value: "", textContent: "Lista abierta" }));
+    for (const l of listas) selLista.append(el("option", { value: l.id, textContent: l.name }));
+    if (f.listaId && !listas.some((l) => l.id === f.listaId)) selLista.append(el("option", { value: f.listaId, textContent: "(lista borrada)" }));
+    selLista.value = f.listaId || "";
+    selLista.addEventListener("change", async () => {
+      const x = await enviarMensaje({ type: "ACTUALIZAR_FUENTE", id: f.id, lista: selLista.value });
+      if (!x?.ok) { selLista.value = f.listaId || ""; toast(mensajeError(x?.error || "error desconocido")); } else { f.listaId = selLista.value; toast("Lista asignada"); }
+    });
+    const sw = el("input", { type: "checkbox", id: `fuente_${f.id}` });
+    sw.checked = f.activa !== false;
+    sw.addEventListener("change", async () => {
+      const x = await enviarMensaje({ type: "ACTUALIZAR_FUENTE", id: f.id, activa: sw.checked });
+      if (!x?.ok) { sw.checked = !sw.checked; toast(mensajeError(x?.error || "error desconocido")); }
+    });
+    const borrar = el("button", { className: "btn-mini peligro", type: "button", textContent: "Borrar" });
+    borrar.addEventListener("click", async () => {
+      if (!confirm(`¿Quitar la página fuente «${f.nombre}»? Las series ya registradas se quedan en tu lista.`)) return;
+      const x = await enviarMensaje({ type: "BORRAR_FUENTE", id: f.id });
+      if (!x?.ok) { toast(mensajeError(x?.error || "error desconocido")); return; }
+      cargarFuentes();
+    });
+    // Portadas: el servidor de imágenes necesita permiso (y el Referer de la web) para que se vean
+    const hostsImg = hostsImagenDe(f);
+    const sinPermiso = [];
+    for (const h of hostsImg) {
+      let tiene = false;
+      try { tiene = await chrome.permissions.contains({ origins: [`https://${h}/*`] }); } catch (e) {}
+      const regla = (f.hostsImg || []).includes(h);
+      if (!tiene || !regla) sinPermiso.push(h);
+    }
+    // Número del capítulo en la dirección: se ve y se cambia con un ejemplo real (el último capítulo de una serie de esta web)
+    const itemEj = todosLosAnimes.find((a) => a.lastEpisodeUrl && String(a.lastEpisodeUrl).startsWith(f.origen + "/"));
+    const ejemploUrl = itemEj ? itemEj.lastEpisodeUrl : (f.ejemplo?.ruta ? f.origen + f.ejemplo.ruta : "");
+    const panelCap = el("div", { className: "fuente-cap" });
+    panelCap.hidden = true;
+    panelCap.id = `fuente-cap-${f.id}`;
+    const btnCap = el("button", { className: "btn-mini", type: "button", textContent: "Número del capítulo", title: "Indica qué número de la dirección es el del capítulo (para el botón ⏭)" });
+    btnCap.setAttribute("aria-expanded", "false"); btnCap.setAttribute("aria-controls", panelCap.id);
+    btnCap.addEventListener("click", () => {
+      panelCap.hidden = !panelCap.hidden;
+      btnCap.setAttribute("aria-expanded", String(!panelCap.hidden));
+      if (panelCap.hidden) return;
+      panelCap.textContent = "";
+      let elegido = f.capitulo || refCapituloPorDefecto(ejemploUrl);
+      const caja = el("div", { className: "fuente-url" });
+      const prev = el("div", { className: "fuente-prev" });
+      const verPrev = () => { const s = urlCapituloSiguiente(ejemploUrl, elegido); prev.textContent = elegido ? (s ? "Siguiente capítulo: " + s : "Con ese número no se puede calcular el siguiente.") : "La dirección no tiene números: el botón ⏭ no estará disponible."; };
+      const guardarCap = el("button", { className: "btn-mini", type: "button", textContent: "Guardar" });
+      panelCap.append(el("p", { className: "ayuda-opciones", textContent: ejemploUrl ? "Pulsa el número que cambia de un capítulo al siguiente. Ejemplo con un capítulo real de esta web:" : "Aún no hay ningún capítulo registrado de esta web para usar de ejemplo." }), caja, prev, guardarCap);
+      if (ejemploUrl) pintarUrlConNumeros(caja, ejemploUrl, elegido, (r) => { elegido = r; verPrev(); }, "chip-num");
+      verPrev();
+      guardarCap.addEventListener("click", async () => {
+        const x = await enviarMensaje({ type: "ACTUALIZAR_FUENTE", id: f.id, capitulo: elegido });
+        if (!x?.ok) { toast(mensajeError(x?.error || "error desconocido")); return; }
+        toast("Número del capítulo guardado");
+        cargarFuentes();
+      });
+    });
+    const permitir = sinPermiso.length ? el("button", { className: "btn-mini", type: "button", textContent: `Permitir imágenes (${sinPermiso.join(", ")})`, title: "Las portadas de esta web se sirven desde otro servidor y necesitan este permiso para verse" }) : null;
+    if (permitir) permitir.addEventListener("click", async () => {
+      // Primer await del clic: el permiso solo se puede pedir directamente desde un gesto del usuario
+      let ok = false;
+      try { ok = await chrome.permissions.request({ origins: sinPermiso.map((h) => `https://${h}/*`) }); } catch (e) {}
+      if (!ok) { toast("Sin ese permiso las portadas de esta web no se verán"); return; }
+      const x = await enviarMensaje({ type: "ACTIVAR_REFERER", id: f.id, hosts: sinPermiso });
+      if (!x?.ok) { toast(mensajeError(x?.error || "error desconocido")); return; }
+      toast("Imágenes permitidas: recargando portadas…");
+      portadaMem.clear?.();
+      cargar();
+      cargarFuentes();
+    });
+    // Editar nombre, patrón y selectores sin repetir el asistente
+    const panelEd = el("div", { className: "fuente-cap" });
+    panelEd.hidden = true;
+    panelEd.id = `fuente-ed-${f.id}`;
+    const btnEd = el("button", { className: "btn-mini", type: "button", textContent: "Editar", title: "Cambiar nombre, patrón y selectores sin repetir el asistente" });
+    btnEd.setAttribute("aria-expanded", "false"); btnEd.setAttribute("aria-controls", panelEd.id);
+    btnEd.addEventListener("click", () => {
+      panelEd.hidden = !panelEd.hidden;
+      btnEd.setAttribute("aria-expanded", String(!panelEd.hidden));
+      if (panelEd.hidden) return;
+      panelEd.textContent = "";
+      const campo = (txt, val, ph) => { const i = el("input", { type: "text", value: val || "", placeholder: ph || "", ariaLabel: txt }); return { i, l: el("label", { className: "campo-ed" }, el("span", { textContent: txt }), i) }; };
+      const cNombre = campo("Nombre", f.nombre);
+      const cPatron = campo("Patrón de capítulo (expresión regular sobre la ruta)", f.patron);
+      const cTitulo = campo("Selector CSS del título", f.selectores?.titulo);
+      const cSerie = campo("Selector CSS del enlace a la serie", f.selectores?.serie, "opcional");
+      const cPortada = campo("Selector CSS de la portada (en la página del capítulo)", f.selectores?.portada, "opcional");
+      const cPortadaS = campo("Selector CSS de la portada (en la página de la serie)", f.selectores?.portadaSerie, "opcional");
+      const msg = el("div", { className: "estado-txt" });
+      const guardarEd = el("button", { className: "btn-mini", type: "button", textContent: "Guardar cambios" });
+      guardarEd.addEventListener("click", async () => {
+        const sels = { titulo: cTitulo.i.value.trim(), serie: cSerie.i.value.trim(), portada: cPortada.i.value.trim(), portadaSerie: cPortadaS.i.value.trim() };
+        if (!sels.titulo) { msg.textContent = "El selector del título es obligatorio."; return; }
+        try { new RegExp(cPatron.i.value); } catch (e) { msg.textContent = "El patrón no es una expresión regular válida."; return; }
+        for (const [k, v] of Object.entries(sels)) {
+          if (!v) continue;
+          try { document.createDocumentFragment().querySelector(v); } catch (e) { msg.textContent = `El selector «${v}» no es válido.`; return; }
+        }
+        const x = await enviarMensaje({ type: "ACTUALIZAR_FUENTE", id: f.id, receta: { nombre: cNombre.i.value, patron: cPatron.i.value, selectores: sels } });
+        if (!x?.ok) { msg.textContent = mensajeError(x?.error || "error desconocido"); return; }
+        toast("Página fuente actualizada");
+        cargarFuentes();
+      });
+      panelEd.append(el("p", { className: "ayuda-opciones", textContent: "Ajusta solo lo que falle; los cambios valen desde el siguiente capítulo que abras." }), cNombre.l, cPatron.l, cTitulo.l, cSerie.l, cPortada.l, cPortadaS.l, guardarEd, msg);
+    });
+    cont.append(el("div", { className: "ajuste ajuste-fuente" },
+      el("label", { className: "ajuste-nombre", htmlFor: `fuente_${f.id}` }, f.nombre, el("small", { textContent: f.origen })),
+      el("label", { className: "switch" }, sw, el("span", { className: "switch-track" })),
+      selLista,
+      borrar,
+      btnCap,
+      btnEd,
+      ...(permitir ? [permitir] : []),
+      panelCap,
+      panelEd));
+  }
+}
+
+async function anadirFuente() {
+  const entrada = fuenteUrlEl.value.trim();
+  let u;
+  try { u = new URL(entrada); } catch (e) { u = null; }
+  if (!u || !/^https?:$/.test(u.protocol)) { fuenteStatusEl.textContent = "Pega la dirección completa de un capítulo (https://…)."; return; }
+  if (/(^|\.)animeav1\.com$/i.test(u.hostname)) { fuenteStatusEl.textContent = "animeav1.com ya funciona sin añadirla."; return; }
+  // Primer await de la función: el permiso solo se puede pedir directamente desde un clic
+  let concedido = false;
+  try { concedido = await chrome.permissions.request({ origins: [u.origin + "/*"] }); } catch (e) { concedido = false; }
+  if (!concedido) { fuenteStatusEl.textContent = "Sin permiso para esa web no se puede leer. Inténtalo de nuevo y acepta el aviso de Chrome."; return; }
+  const r = await enviarMensaje({ type: "INICIAR_ASISTENTE_FUENTE", url: entrada });
+  if (!r?.ok) { fuenteStatusEl.textContent = mensajeError(r?.error || "error desconocido"); return; }
+  fuenteUrlEl.value = "";
+  fuenteStatusEl.textContent = "Se ha abierto la web: sigue los pasos del panel que aparece abajo. Al terminar, vuelve a abrir esta ventana.";
+}
+
+$("fuenteAnadir").addEventListener("click", anadirFuente);
+// Vuelve a registrar el script de cada web y lo inyecta en las pestañas abiertas (sin tener que recargarlas)
+$("fuentesReparar").addEventListener("click", async () => {
+  const b = $("fuentesReparar");
+  b.disabled = true;
+  const r = await enviarMensaje({ type: "REPARAR_FUENTES" });
+  b.disabled = false;
+  if (!r?.ok) { fuenteStatusEl.textContent = mensajeError(r?.error || "error desconocido"); return; }
+  fuenteStatusEl.textContent = !r.fuentes ? "Aún no hay ninguna página fuente."
+    : `Hecho: ${r.fuentes} página${r.fuentes === 1 ? "" : "s"} fuente comprobada${r.fuentes === 1 ? "" : "s"}` + (r.reparadas ? `, ${r.reparadas} registrada${r.reparadas === 1 ? "" : "s"} de nuevo` : ", el registro estaba bien") + `, ${r.pestanas} pestaña${r.pestanas === 1 ? "" : "s"} abierta${r.pestanas === 1 ? "" : "s"} activada${r.pestanas === 1 ? "" : "s"}.`;
+});
+
+// Exporta las recetas como texto para pegarlas en la PWA (la lista asignada viaja por nombre: los ids no coinciden entre dispositivos)
+$("fuentesCopiar").addEventListener("click", async () => {
+  const r = await enviarMensaje({ type: "GET_FUENTES" });
+  const fuentes = r?.fuentes || [];
+  if (!fuentes.length) { fuenteStatusEl.textContent = "Aún no hay ninguna página fuente que copiar."; return; }
+  const listas = (await enviarMensaje({ type: "GET_LISTAS" }))?.listas || [];
+  const datos = { app: "AnimeAV1 Tracker", tipo: "fuentes", formato: 1, fuentes: fuentes.map((f) => ({
+    nombre: f.nombre, origen: f.origen, patron: f.patron, capitulo: f.capitulo || null, selectores: f.selectores, ejemplo: f.ejemplo || {},
+    listaNombre: listas.find((l) => l.id === f.listaId)?.name || "",
+  })) };
+  const texto = JSON.stringify(datos);
+  try { await navigator.clipboard.writeText(texto); fuenteStatusEl.textContent = `Copiadas ${fuentes.length} página(s) fuente. En la app: Opciones > Fuentes > Pegar.`; }
+  catch (e) { prompt("Copia este texto y pégalo en la app (Opciones > Fuentes):", texto); }
+});
+fuenteUrlEl.addEventListener("keydown", (e) => { if (e.key === "Enter") anadirFuente(); });
+cargarFuentes();
+
 // --- Preferencias de filtros (se recuerdan entre aperturas) -------------------
 
 function guardarFiltros() {
-  try {
-    localStorage.setItem("filtros", JSON.stringify({ estado: filtroEstado, generos: [...filtroGeneros], orden: ordenEl.value, pendientes: filtroPendientes }));
-  } catch (e) {}
+  guardarJSONLocal("filtros", { estado: filtroEstado, generos: [...filtroGeneros], orden: ordenEl.value, pendientes: filtroPendientes });
 }
 function cargarFiltros() {
-  try {
-    const f = JSON.parse(localStorage.getItem("filtros") || "null");
-    if (f) {
-      filtroEstado = f.estado ?? "-";
-      filtroGeneros = new Set(Array.isArray(f.generos) ? f.generos : (f.genero ? [f.genero] : []));
-      ordenEl.value = f.orden || "";
-      filtroPendientes = !!f.pendientes;
-    }
-  } catch (e) {}
+  const f = leerJSONLocal("filtros");
+  if (f && typeof f === "object") {
+    filtroEstado = f.estado ?? "-";
+    filtroGeneros = new Set(Array.isArray(f.generos) ? f.generos : (f.genero ? [f.genero] : []));
+    ordenEl.value = f.orden || "";
+    filtroPendientes = !!f.pendientes;
+  }
 }
 
 // --- Caché local de portadas -------------------------------------------------
 // La primera vez se descarga y se guarda en la Cache Storage de la extensión
 // (compartida con background.js). Las siguientes veces se lee de ahí, sin red.
 
-const COVER_CACHE = "anime-covers-v3";
+const COVER_CACHE = "anime-covers-v1";
 const portadasEnCache = new Set();
 
 function actualizarContadorPortadas() {
-  const conPortada = todosLosAnimes.filter((a) => a.cover);
+  const conPortada = todosLosAnimes.filter((a) => urlSegura(a.cover));
   const guardadas = conPortada.filter((a) => portadasEnCache.has(a.cover)).length;
   contadorPortadasEl.textContent = `Portadas guardadas en este dispositivo: ${guardadas} de ${conPortada.length}`;
 }
@@ -361,161 +604,81 @@ function aplicarPreferenciaPortadas() {
   actualizarContadorPortadas();
 }
 
-// --- Portadas rápidas (lista principal y posicionador) ---------------------------
-// En la PWA el Service Worker sirve de la caché local cualquier <img> cuya URL esté
-// guardada. Por eso aquí se descarga UNA sola vez (con límite de descargas
-// simultáneas), se guarda en caché y se predecodifica para que, al pintarla, aparezca
-// al instante. Mientras llega se muestra un esqueleto animado.
-const portadaMem = new Set();    // urls ya descargadas y listas para pintar
-const portadaPend = new Map();   // url -> Promise en curso (evita descargas duplicadas)
-const portadaImgs = new Map();   // referencias a imágenes predecodificadas (máx. 80)
-let portadaSlots = 4;
+// --- Portadas rápidas (lista principal y posicionador) -------------------------------------------
+// Antes cada portada se pedía a la red dos veces (el <img> y la copia a caché) y
+// la caché solo servía de marcador. Ahora: caché → blob en memoria → <img>, con
+// esqueleto animado mientras llega, y se precargan las siguientes comparaciones.
+const portadaMem = new Map();   // url -> objectURL (ya lista para pintar)
+const portadaPend = new Map();  // url -> Promise en curso (evita descargas duplicadas)
+// Cada entrada de portadaMem es un objectURL: si no se revoca, el blob sigue
+// retenido. Además una sesión larga (posicionador) llega a acumular cientos de
+// portadas, así que el mapa se acota y se van revocando las más antiguas.
+const PORTADAS_MEM_MAX = 200;
+function liberarPortadasMem() {
+  portadaMem.forEach((obj) => URL.revokeObjectURL(obj));
+  portadaMem.clear();
+}
+function recordarPortada(url, obj) {
+  portadaMem.set(url, obj);
+  // La más antigua es la que ya está pintada: revocar su objectURL no la rompe,
+  // pero si vuelve a hacer falta se volverá a descargar.
+  while (portadaMem.size > PORTADAS_MEM_MAX) {
+    const [vieja] = portadaMem.keys();
+    URL.revokeObjectURL(portadaMem.get(vieja));
+    portadaMem.delete(vieja);
+  }
+}
+let portadaSlots = 6;
 const portadaCola = [];
 function portadaSlot() {
   return new Promise((res) => { if (portadaSlots > 0) { portadaSlots--; res(); } else portadaCola.push(res); });
 }
 function portadaLiberar() { const n = portadaCola.shift(); if (n) n(); else portadaSlots++; }
 
-// Las portadas de Manwhaweb (img1mw.xyz, img2mw.xyz, …) bloquean la carga desde otros
-// dominios según el Referer. Por eso: 1) se piden sin Referer, 2) si falla se prueban
-// proxies de imágenes y 3) no se guardan en la caché local (la respuesta opaca podría ser
-// un error 403 y quedaría guardada para siempre). El resto de URLs no cambia.
-function esMW(url) {
-  try { return /(^|\.)img\d+mw\.xyz$/i.test(new URL(url, location.href).hostname); } catch (_) { return false; }
-}
-// animeav1 (y su CDN) también se piden sin Referer: así lo hace la extensión y evita que el
-// anti-hotlink del CDN rechace algunas portadas cuando llegan con el Referer de github.io.
-// Portadas de AnimeFLV (animeflv.net/uploads/…): su servidor comprueba el Referer; la extensión lo pone con una regla, la PWA no puede.
-function esFLV(url) {
-  try { const u = new URL(url, location.href); return /(^|\.)animeflv\.net$/i.test(u.hostname) && u.pathname.startsWith("/uploads/"); } catch (_) { return false; }
-}
-function sinReferer(url) {
-  try { return esMW(url) || esFLV(url) || /(^|\.)animeav1\.com$/i.test(new URL(url, location.href).hostname); } catch (_) { return false; }
-}
-const politicaReferer = (url) => (sinReferer(url) ? "no-referrer" : "strict-origin-when-cross-origin");
-
-// Comprueba que la URL carga como imagen de verdad (pasa por el Service Worker, o sea, por la copia guardada).
-function imagenValida(url) {
-  return new Promise((resolve) => {
-    const im = new Image();
-    const t = setTimeout(() => resolve(false), 10000);
-    im.referrerPolicy = politicaReferer(url);
-    im.onload = () => { clearTimeout(t); resolve(true); };
-    im.onerror = () => { clearTimeout(t); resolve(false); };
-    im.src = url;
-  });
-}
-
-// Borra una portada de todas las cachés de portadas (una copia opaca podía ser un error guardado).
-async function purgarPortada(url) {
-  portadaMem.delete(url); portadasEnCache.delete(url); portadaImgs.delete(url);
-  try {
-    for (const k of await caches.keys()) {
-      if (k.startsWith("anime-covers-")) await (await caches.open(k)).delete(url);
-    }
-  } catch (_) {}
-  try { actualizarContadorPortadas(); } catch (_) {}
-}
-
-function portadaAlternativas(url) {
-  try {
-    const u = new URL(url, location.href);
-    if (!esMW(url) && !esFLV(url)) return [];
-    const sinProtocolo = encodeURIComponent(u.host + u.pathname + u.search);
-    const propio = String(window.PWA_CONFIG?.mwProxy || "").trim().replace(/\/+$/, "");
-    const viaWorker = propio ? [propio + "/?url=" + encodeURIComponent(u.href)] : [];
-    if (esMW(url) && propio) return viaWorker;
-    return [
-      ...viaWorker,
-      "https://images.weserv.nl/?url=" + sinProtocolo,
-      "https://wsrv.nl/?url=" + sinProtocolo,
-      "https://wsrv.nl/?url=" + encodeURIComponent(u.href),
-    ];
-  } catch (_) { return []; }
-}
-// Siguiente intento tras un error de carga; devuelve false si ya no quedan.
-function reintentarPortada(img, original) {
-  // Portadas normales: si falla, puede ser una copia local corrupta. Se borra y se pide de nuevo a la red, sin Referer (una vez).
-  if (!esMW(original)) {
-    const n = Number(img.dataset.portadaCurada || 0);
-    if (n < (esFLV(original) ? 1 : 3)) {
-      img.dataset.portadaCurada = String(n + 1);
-      const espera = [1500, 5000, 12000][n];
-      setTimeout(() => {
-        purgarPortada(original).finally(() => {
-          img.referrerPolicy = politicaReferer(original);
-          // A partir del 2.º reintento se evita también una respuesta de error guardada por el navegador o el CDN.
-          img.src = n >= 1 ? original + (original.includes("?") ? "&" : "?") + "_r=" + Date.now() : original;
-        });
-      }, espera);
-      return true;
-    }
-  }
-  const alts = portadaAlternativas(original);
-  const n = Number(img.dataset.intentoPortada || 0);
-  if (n >= alts.length) return false;
-  img.dataset.intentoPortada = String(n + 1);
-  img.referrerPolicy = "no-referrer";
-  img.src = alts[n];
-  return true;
-}
-
-function predecodificar(url) {
-  return new Promise((resolve) => {
-    const img = new Image();
-    const t = setTimeout(resolve, 8000);
-    const fin = () => { clearTimeout(t); resolve(); };
-    img.onload = fin; img.onerror = fin;
-    img.src = url;
-    portadaImgs.set(url, img);
-    if (portadaImgs.size > 80) portadaImgs.delete(portadaImgs.keys().next().value);
-    if (img.decode) img.decode().then(fin, fin);
-  });
-}
-
-// Guarda la portada en la caché local (respuesta opaca, que el Service Worker sabe servir).
-async function guardarEnCache(url) {
-  if (esMW(url)) return; // ver nota sobre Manwhaweb más arriba
-  const cache = await caches.open(COVER_CACHE);
-  if (!(await cache.match(url))) {
-    await portadaSlot();
-    try {
-      const ctl = new AbortController();
-      const t = setTimeout(() => ctl.abort(), 12000);
-      let res;
-      try { res = await fetch(url, { mode: "no-cors", credentials: "omit", referrerPolicy: politicaReferer(url), signal: ctl.signal }); } finally { clearTimeout(t); }
-      if (!res || (!res.ok && res.type !== "opaque")) throw new Error(`HTTP ${res?.status ?? "?"}`);
-      await cache.put(url, res.clone());
-      // Una respuesta opaca puede ser un error (403/429/5xx): se comprueba que carga como imagen o se descarta.
-      if (!(await imagenValida(url))) { await cache.delete(url); throw new Error("la copia guardada no es una imagen válida"); }
-    } finally { portadaLiberar(); }
-  }
-  portadasEnCache.add(url);
-  actualizarContadorPortadas();
-}
-
 function obtenerPortada(url) {
+  url = urlSegura(url);
   if (!url) return Promise.resolve("");
-  if (portadaMem.has(url)) return Promise.resolve(url);
+  if (portadaMem.has(url)) return Promise.resolve(portadaMem.get(url));
   if (portadaPend.has(url)) return portadaPend.get(url);
-  // Con proxy propio, las de Manwhaweb van directas por él (la URL original siempre da 403).
-  if (esMW(url) && window.PWA_CONFIG?.mwProxy) return Promise.resolve(portadaAlternativas(url)[0]);
   const p = (async () => {
-    // Una sola petición por portada: primero se descarga y guarda (con límite de descargas simultáneas)
-    // y solo después se pinta, desde la copia local. Si no se puede guardar, se pinta igualmente desde la red.
-    // Antes se pedía 3-4 veces a la vez y el CDN rechazaba algunas.
-    if (guardarPortadasActivado()) {
-      try { await guardarEnCache(url); } catch (e) { console.error("[AnimeAV1 Tracker] No se pudo guardar la portada:", url, e); }
+    try {
+      let res = null, cache = null;
+      if (guardarPortadasActivado()) {
+        try { cache = await caches.open(COVER_CACHE); res = await cache.match(url); } catch (e) { cache = null; }
+        if (res && res.type === "opaque") res = null; // las opacas no se pueden leer: se vuelven a bajar
+      }
+      // Servidores de otras webs: no se espera a descargarla antes de mostrarla (con CORS/Referer en contra la
+      // descarga tardaba hasta 12 s). Se muestra directamente y la caché se rellena en segundo plano.
+      let otraWeb = false;
+      try { otraWeb = !/(^|\.)animeav1\.com$/i.test(new URL(url).hostname); } catch (e) {}
+      if (!res && otraWeb) { if (cache) asegurarEnCache(url); return url; }
+      if (!res) {
+        await portadaSlot();
+        try {
+          const ctl = new AbortController();
+          const t = setTimeout(() => ctl.abort(), 12000);
+          try { res = await fetch(url, { credentials: "omit", referrerPolicy: "no-referrer", signal: ctl.signal }); } finally { clearTimeout(t); }
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          if (cache) cache.put(url, res.clone()).then(() => { portadasEnCache.add(url); actualizarContadorPortadas(); }).catch(() => {});
+        } finally { portadaLiberar(); }
+      }
+      const blob = await res.blob();
+      if (!blob.size) throw new Error("portada vacía");
+      const obj = URL.createObjectURL(blob);
+      recordarPortada(url, obj);
+      return obj;
+    } catch (e) {
+      return url; // sin permiso/CORS o sin red: que el <img> lo intente directamente
+    } finally {
+      portadaPend.delete(url);
     }
-    predecodificar(url).then(() => portadaMem.add(url));
-    return url;
-  })().finally(() => portadaPend.delete(url));
+  })();
   portadaPend.set(url, p);
   return p;
 }
 
 function precalentarPortadas(animes) {
-  (animes || []).forEach((a) => { if (a?.cover) obtenerPortada(a.cover); });
+  (animes || []).forEach((a) => { if (urlSegura(a?.cover)) obtenerPortada(a.cover); });
 }
 
 function observadorPortadas(raiz) {
@@ -524,36 +687,102 @@ function observadorPortadas(raiz) {
   }, { root: raiz, rootMargin: "240px" });
 }
 
+// Portadas de otras webs que no cargan: normalmente el servidor de imágenes exige el Referer de la web.
+// Se avisa arriba con un botón (el permiso solo se puede pedir desde un clic).
+const avisoImgEl = $("avisoImagenes");
+const imgFallidas = new Map(); // idFuente|host -> { f, host }
+function avisoPortadaFallida(url) {
+  let host;
+  try { host = new URL(url).hostname.toLowerCase(); } catch (e) { return; }
+  const f = fuentesCache.find((x) => todosLosAnimes.some((a) => a.cover === url && [a.url, a.lastEpisodeUrl].some((u) => u && String(u).startsWith(x.origen + "/"))));
+  if (!f || (f.hostsImg || []).includes(host)) return;
+  imgFallidas.set(f.id + "|" + host, { f, host });
+  clearTimeout(avisoPortadaFallida.t);
+  avisoPortadaFallida.t = setTimeout(pintarAvisoImagenes, 600);
+}
+function pintarAvisoImagenes() {
+  avisoImgEl.textContent = "";
+  if (!imgFallidas.size) { avisoImgEl.hidden = true; return; }
+  const nombres = [...new Set([...imgFallidas.values()].map((x) => x.f.nombre))].join(", ");
+  const b = el("button", { className: "btn-mini", type: "button", textContent: "Permitir imágenes" });
+  b.addEventListener("click", async () => {
+    const pares = [...imgFallidas.values()];
+    const hosts = [...new Set(pares.map((x) => x.host))];
+    let ok = false;
+    try { ok = await chrome.permissions.request({ origins: hosts.map((h) => `https://${h}/*`) }); } catch (e) {} // primer await del clic
+    if (!ok) { toast("Sin ese permiso estas portadas no se verán"); return; }
+    for (const f of new Set(pares.map((x) => x.f))) {
+      const x = await enviarMensaje({ type: "ACTIVAR_REFERER", id: f.id, hosts: pares.filter((y) => y.f === f).map((y) => y.host) });
+      if (!x?.ok) { toast(mensajeError(x?.error || "error desconocido")); return; }
+    }
+    imgFallidas.clear();
+    avisoImgEl.hidden = true;
+    toast("Imágenes permitidas: recargando portadas…");
+    liberarPortadasMem();
+    await cargarFuentes();
+    render();
+  });
+  avisoImgEl.append(el("span", { textContent: `Algunas portadas de ${nombres} no cargan.` }), b);
+  avisoImgEl.hidden = false;
+}
+
 // Caja con esqueleto → portada con fundido; "Sin portada" si no hay o falla.
 function crearPortada(anime, clase, observador) {
-  const img = el("img", { alt: anime?.title || "", draggable: false, referrerPolicy: "strict-origin-when-cross-origin" });
+  const img = el("img", { alt: anime?.title || "", draggable: false, referrerPolicy: "no-referrer", decoding: "async" });
   const caja = el("div", { className: clase }, img);
-  const url = anime?.cover ? String(anime.cover).replace(/^http:\/\//i, "https://") : "";
+  const url = urlSegura(anime?.cover); // inválida: placeholder, el dato se conserva en la lista
   if (!url) { caja.classList.add("sin"); img.hidden = true; return caja; }
   caja.classList.add("cargando");
   const asignar = (src) => {
-    const original = src || url;
-    img.dataset.intentoPortada = "0";
-    img.onload = () => { caja.classList.remove("cargando"); caja.classList.remove("sin"); img.hidden = false; img.classList.add("cargada"); };
-    img.onerror = () => {
-      if (reintentarPortada(img, original)) return;
-      caja.classList.remove("cargando"); caja.classList.add("sin"); img.hidden = true;
-    };
-    img.referrerPolicy = politicaReferer(original);
-    img.src = original;
+    img.onload = () => { caja.classList.remove("cargando"); img.classList.add("cargada"); };
+    img.onerror = () => { caja.classList.remove("cargando"); caja.classList.add("sin"); img.hidden = true; avisoPortadaFallida(url); };
+    img.src = src || url;
   };
-  const cargar = () => { if (portadaMem.has(url)) asignar(url); else obtenerPortada(url).then(asignar); };
+  const cargar = () => {
+    const lista = portadaMem.get(url);
+    if (lista) asignar(lista); else obtenerPortada(url).then(asignar);
+  };
   if (observador) { caja._cargar = cargar; observador.observe(caja); } else cargar();
   return caja;
 }
+function posicionTitulo(a) { return a?.title || "(sin título)"; }
 
-// Con soloCache=true solo asegura que la portada esté guardada (precarga).
+// Solo asegura que la portada esté en la caché del disco (precarga), sin crear blob.
+async function asegurarEnCache(url) {
+  url = urlSegura(url);
+  if (!url || portadasEnCache.has(url)) return;
+  try {
+    const cache = await caches.open(COVER_CACHE);
+    const previa = await cache.match(url);
+    if (previa && previa.type !== "opaque") { portadasEnCache.add(url); actualizarContadorPortadas(); return; }
+    await portadaSlot();
+    try {
+      const ctl = new AbortController();
+      const t = setTimeout(() => ctl.abort(), 12000);
+      let res;
+      try {
+        res = await fetch(url, { credentials: "omit", referrerPolicy: "no-referrer", signal: ctl.signal });
+      } catch (e) {
+        // Dominio sin permiso CORS: se guarda como respuesta opaca (solo sirve de marcador)
+        res = await fetch(url, { mode: "no-cors", credentials: "omit", referrerPolicy: "no-referrer", signal: ctl.signal });
+      } finally { clearTimeout(t); }
+      if (!res || (!res.ok && res.type !== "opaque")) throw new Error(`HTTP ${res?.status ?? "?"}`);
+      await cache.put(url, res.clone());
+    } finally { portadaLiberar(); }
+    portadasEnCache.add(url);
+    actualizarContadorPortadas();
+  } catch (e) {
+    console.error("[AnimeAV1 Tracker] No se pudo cachear la portada:", url, e);
+  }
+}
+
+// Devuelve una URL usable en <img> (normalmente un blob ya descargado).
+// Con soloCache=true solo asegura que esté guardada en disco (para la precarga).
 async function cargarPortada(url, soloCache = false) {
-  if (!url) return url;
+  if (!urlSegura(url)) return "";
+  url = urlSegura(url);
   if (soloCache) {
-    if (guardarPortadasActivado() && !portadasEnCache.has(url)) {
-      try { await guardarEnCache(url); } catch (e) { console.error("[AnimeAV1 Tracker] No se pudo guardar la portada:", url, e); }
-    }
+    if (guardarPortadasActivado()) await asegurarEnCache(url);
     return url;
   }
   return obtenerPortada(url);
@@ -566,7 +795,8 @@ const observador = new IntersectionObserver(
       if (!e.isIntersecting) return;
       const img = e.target;
       observador.unobserve(img);
-      if (portadaMem.has(img.dataset.src)) img.src = img.dataset.src; else cargarPortada(img.dataset.src).then((src) => { img.src = src; });
+      const lista = portadaMem.get(img.dataset.src);
+      if (lista) img.src = lista; else cargarPortada(img.dataset.src).then((src) => { if (src) img.src = src; else img.dispatchEvent(new Event("error")); });
     });
   },
   { root: listaEl, rootMargin: "300px" }
@@ -734,17 +964,17 @@ function analizarComparacion(mias, suyas) {
 
 function miniaturaComparacion(u) {
   const cont = el("div", { className: "comp-mini" });
-  const src = /^https?:/i.test(u || "") ? (portadaAlternativas(u)[0] || u) : "";
+  const src = urlSegura(u);
   if (src) {
-    const img = el("img", { src, alt: "", loading: "lazy", referrerPolicy: "no-referrer" });
-    img.addEventListener("error", () => img.remove());
+    const img = el("img", { src, alt: "", loading: "lazy", decoding: "async", referrerPolicy: "no-referrer" });
+    img.addEventListener("error", () => { img.remove(); cont.classList.add("sin"); });
     cont.append(img);
-  }
+  } else cont.classList.add("sin");
   return cont;
 }
 function filaComparacion(x) {
   const props = { className: "comp-fila" };
-  if (/^https?:/i.test(x.url || "")) Object.assign(props, { href: x.url, target: "_blank", rel: "noopener noreferrer" });
+  if (urlSegura(x.url)) Object.assign(props, { href: urlSegura(x.url), target: "_blank", rel: "noopener noreferrer" });
   return el(props.href ? "a" : "div", props,
     miniaturaComparacion(x.portada),
     el("div", { className: "comp-texto" },
@@ -833,20 +1063,20 @@ function inicializarToolbar() {
   ]);
   cargarFiltros();
   ordenEl.addEventListener("change", () => { guardarFiltros(); render(); });
-  filtroGeneroEl.addEventListener("click", () => { panelGenerosEl.hidden = !panelGenerosEl.hidden; renderPanelGeneros(); });
-  busquedaEl.addEventListener("input", render);
+  filtroGeneroEl.addEventListener("click", () => { panelGenerosEl.hidden = !panelGenerosEl.hidden; renderPanelGeneros(); if (!panelGenerosEl.hidden) panelGenerosEl.querySelector(".generos-busqueda")?.focus({ preventScroll: true }); });
+  let tmrBusqueda = null;
+  busquedaEl.addEventListener("input", () => { clearTimeout(tmrBusqueda); tmrBusqueda = setTimeout(() => render({ desdeBusqueda: true }), 120); });
+  busquedaEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { clearTimeout(tmrBusqueda); render({ desdeBusqueda: true }); }
+    if (e.key === "Escape" && busquedaEl.value) { e.preventDefault(); busquedaEl.value = ""; clearTimeout(tmrBusqueda); render({ desdeBusqueda: true }); }
+  });
 }
 
 function renderChips() {
-  const elementos = elementosPrincipales();
   const conteo = {};
-  // Un grupo cuenta como un solo elemento por estado: si tiene varias series en el mismo estado,
-  // solo suma una vez a ese chip.
-  ESTADOS.forEach(e => {
-    conteo[e.value] = elementos.filter(a => a.isGroup ? miembrosDeGrupo(a).some(m => m.status === e.value) : a.status === e.value).length;
-  });
+  todosLosAnimes.forEach((a) => { conteo[a.status] = (conteo[a.status] || 0) + 1; });
   chipsEl.innerHTML = "";
-  [{ value: "", label: "Todos", n: elementos.length }, ...ESTADOS.map((e) => ({ ...e, n: conteo[e.value] || 0 }))].forEach((e) => {
+  [{ value: "", label: "Todos", n: todosLosAnimes.length }, ...ESTADOS.map((e) => ({ ...e, n: conteo[e.value] || 0 }))].forEach((e) => {
     const chip = el("button", { className: "chip", type: "button" }, e.value ? el("span", { className: "punto" }) : null, e.label, el("span", { className: "n", textContent: e.n }));
     if (e.value) chip.dataset.estado = e.value;
     chip.setAttribute("aria-pressed", String(filtroEstado === e.value));
@@ -880,10 +1110,12 @@ function contarGeneros(items) {
   return cuenta;
 }
 
+let textoBusquedaGeneros = "";
 function renderPanelGeneros() {
   filtroGeneroEl.textContent = filtroGeneros.size ? `Géneros (${filtroGeneros.size})` : "Géneros";
   filtroGeneroEl.setAttribute("aria-pressed", String(filtroGeneros.size > 0));
   filtroGeneroEl.setAttribute("aria-expanded", String(!panelGenerosEl.hidden));
+  if (panelGenerosEl.hidden) return; // no repintar un panel oculto: se pinta al abrirlo
   panelGenerosEl.innerHTML = "";
 
   // El selector muestra solo géneros relevantes para los resultados actuales,
@@ -906,7 +1138,8 @@ function renderPanelGeneros() {
     className: "generos-busqueda",
     type: "search",
     placeholder: "Buscar género…",
-    ariaLabel: "Buscar género"
+    ariaLabel: "Buscar género",
+    value: textoBusquedaGeneros
   });
 
   const lista = el("div", { className: "generos-lista" });
@@ -923,6 +1156,7 @@ function renderPanelGeneros() {
     visibles.forEach((g) => {
       const cantidad = cuenta(g);
       const cb = el("input", { type: "checkbox", checked: filtroGeneros.has(g) });
+      cb.dataset.genero = g;
       const fila = el("label", { className: "genero-opcion" },
         cb,
         el("span", { className: "nombre", textContent: g === SIN ? "Sin género" : g }),
@@ -943,7 +1177,7 @@ function renderPanelGeneros() {
     });
   }
 
-  busqueda.addEventListener("input", pintarOpciones);
+  busqueda.addEventListener("input", () => { textoBusquedaGeneros = busqueda.value; pintarOpciones(); });
   pintarOpciones();
 
   const pie = el("div", { className: "generos-pie" });
@@ -959,8 +1193,8 @@ function renderPanelGeneros() {
 // --- ¿Existe el capítulo siguiente? ------------------------------------------------
 // El botón ⏭ solo se muestra si la ficha de la serie lista ese capítulo. Si no se puede
 // comprobar (sin conexión, la ficha no lista capítulos), se muestra como antes.
-let epsCache = {}; // slug -> { max: número | null, ts }
-try { epsCache = JSON.parse(localStorage.getItem("epsDisponibles") || "{}") || {}; } catch (e) {}
+let epsCache = leerJSONLocal("epsDisponibles", {}) || {}; // slug -> { max: número | null, ts }
+if (typeof epsCache !== "object" || Array.isArray(epsCache)) epsCache = {};
 const botonesSiguiente = new Map(); // slug -> Set(funciones que redibujan el botón de esa serie)
 const colaCaps = [];
 const enCaps = new Set();
@@ -990,7 +1224,7 @@ function siguienteConsultaCaps() {
     enviarMensaje({ type: "GET_CAPITULOS", slug })
       .then((r) => {
         epsCache[slug] = { max: r?.ok && Number.isFinite(r.max) ? r.max : null, emision: r?.ok ? (r.emision || null) : null, ts: Date.now() };
-        try { localStorage.setItem("epsDisponibles", JSON.stringify(epsCache)); } catch (e) {}
+        guardarJSONLocal("epsDisponibles", epsCache);
         (botonesSiguiente.get(slug) || []).forEach((redibujar) => redibujar());
         volverAFiltrarPendientes();
       })
@@ -1053,114 +1287,6 @@ if (ES_EXTENSION) { // la fuente de verdad es el segundo plano (el popup no pued
     if (r?.ok && !!r.activo !== !!ajustes.avisosCaps) { ajustes.avisosCaps = !!r.activo; guardarAjustes(); render(); }
   }).catch(() => {});
 }
-// --- Notificaciones push con la app cerrada ---------------------------------------------------------
-// Las envía el Worker (tarea programada) cuando sale un capítulo nuevo de una serie en «Viendo». Aquí solo se activan y se
-// le pasa al Worker qué series sigues y por qué capítulo vas (no puede leer tu Google Sheet). El seguimiento queda ligado a
-// la lista que estaba activa al activarlo: al cambiar de lista no se mezclan las series (ni se vacía el seguimiento).
-function seriesParaPush() {
-  const porSlug = new Map();
-  for (const a of todosLosAnimes) {
-    if (a.status !== "-") continue;
-    const inf = infoUltimo(a.lastEpisodeUrl);
-    if (!inf || !/^[a-z0-9-]{1,80}$/.test(inf.slug)) continue;
-    const previa = porSlug.get(inf.slug);
-    if (!previa || inf.n > previa.visto) porSlug.set(inf.slug, { slug: inf.slug, titulo: String(a.title || inf.slug).slice(0, 80), visto: inf.n });
-  }
-  return [...porSlug.values()].slice(0, 200);
-}
-async function listaActivaInfo() {
-  try { const r = await enviarMensaje({ type: "GET_LISTAS" }); const l = r?.listas?.find((x) => x.activa); return l ? { id: l.id, name: l.name || "" } : null; } catch (e) { return null; }
-}
-let tmrPush = null;
-function sincronizarPush({ inmediato = false, forzar = false } = {}) {
-  const lid = localStorage.getItem("pushListaId");
-  if (!lid || !todosLosAnimes.length) return; // sin seguimiento activado o con la lista aún sin cargar (no se pisa lo ya enviado)
-  clearTimeout(tmrPush);
-  const ejecutar = async () => {
-    const act = await listaActivaInfo();
-    if (!act || act.id !== lid) return;
-    const series = seriesParaPush();
-    const hash = JSON.stringify(series);
-    const reciente = Date.now() - Number(localStorage.getItem("pushSyncTs") || 0) < 5 * 24 * 3600 * 1000;
-    if (!forzar && reciente && hash === localStorage.getItem("pushSyncHash")) return;
-    const r = await enviarMensaje({ type: "PUSH_SINCRONIZAR", series }).catch(() => null);
-    if (r?.ok && r.enviado) { localStorage.setItem("pushSyncHash", hash); localStorage.setItem("pushSyncTs", String(Date.now())); }
-  };
-  if (inmediato) ejecutar(); else tmrPush = setTimeout(ejecutar, 3000);
-}
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") sincronizarPush({ inmediato: true }); });
-
-function mensajePush(err) {
-  const e = String(err || "");
-  if (e === "PUSH_PERMISO_DENEGADO") return "Has bloqueado las notificaciones: permítelas en los ajustes del navegador para este sitio.";
-  if (e === "PUSH_NO_SOPORTADO") return "Este navegador no admite notificaciones push.";
-  if (e === "PUSH_SIN_SUSCRIPCION") return "Este dispositivo no está suscrito: desactiva y vuelve a activar las notificaciones.";
-  if (/failed to fetch|networkerror|load failed/i.test(e)) return "No se pudo conectar con el Worker.";
-  if (/^PUSH_HTTP_404$/.test(e)) return "El Worker no tiene las notificaciones: vuelve a pegar worker-completo.js y pulsa Deploy.";
-  return e || "No se pudo completar la operación.";
-}
-async function refrescarPush() {
-  const r = await enviarMensaje({ type: "PUSH_ESTADO" }).catch(() => null);
-  const interruptor = $("ajPush"), texto = $("ajPushEstado"), acciones = $("ajPushAcciones"), lista = $("ajPushLista");
-  if (!r?.ok || !r.soportado) {
-    interruptor.checked = false; interruptor.disabled = true; acciones.hidden = true;
-    texto.textContent = "Este navegador no admite notificaciones push (en iPhone, solo con la app añadida a la pantalla de inicio).";
-    return;
-  }
-  interruptor.disabled = false;
-  interruptor.checked = !!r.activo;
-  acciones.hidden = !r.activo;
-  if (r.activo) {
-    const nombre = localStorage.getItem("pushListaNombre");
-    const act = await listaActivaInfo();
-    texto.textContent = `Activas en este dispositivo${nombre ? ` · se sigue la lista «${nombre}»` : ""}.`;
-    lista.hidden = !(act && act.id !== localStorage.getItem("pushListaId"));
-  } else {
-    texto.textContent = r.permiso === "denied" ? "Bloqueadas en el navegador: permítelas en los ajustes del sitio y vuelve a activarlas." : "Desactivadas.";
-  }
-}
-$("ajPush").addEventListener("change", async (e) => {
-  const interruptor = e.target, quiere = interruptor.checked;
-  interruptor.disabled = true;
-  try {
-    if (quiere) {
-      const act = await listaActivaInfo();
-      if (!act) throw new Error("Abre primero una lista: se avisará de sus series en «Viendo».");
-      const series = seriesParaPush();
-      const r = await enviarMensaje({ type: "PUSH_ACTIVAR", series });
-      if (!r?.ok) throw new Error(mensajePush(r?.error));
-      localStorage.setItem("pushListaId", act.id);
-      localStorage.setItem("pushListaNombre", act.name);
-      localStorage.setItem("pushSyncHash", JSON.stringify(series));
-      localStorage.setItem("pushSyncTs", String(Date.now()));
-      toast("Notificaciones activadas. Prueba a enviarte una para comprobarlo.");
-    } else {
-      await enviarMensaje({ type: "PUSH_DESACTIVAR" });
-      ["pushListaId", "pushListaNombre", "pushSyncHash", "pushSyncTs"].forEach((k) => localStorage.removeItem(k));
-      toast("Notificaciones desactivadas");
-    }
-  } catch (err) { toast(err.message || mensajePush("")); }
-  finally { interruptor.disabled = false; refrescarPush(); }
-});
-$("ajPushPrueba").addEventListener("click", async (e) => {
-  const b = e.currentTarget;
-  b.disabled = true;
-  const r = await enviarMensaje({ type: "PUSH_PRUEBA" }).catch(() => null);
-  b.disabled = false;
-  toast(r?.ok ? "Notificación enviada: debería llegar en unos segundos" : mensajePush(r?.error));
-  if (r && !r.ok) sincronizarPush({ inmediato: true, forzar: true }); // si el Worker había perdido este dispositivo, se vuelve a registrar
-});
-$("ajPushLista").addEventListener("click", async () => {
-  const act = await listaActivaInfo();
-  if (!act) return;
-  localStorage.setItem("pushListaId", act.id);
-  localStorage.setItem("pushListaNombre", act.name);
-  sincronizarPush({ inmediato: true, forzar: true });
-  toast(`Ahora se avisa de las series de «${act.name || "esta lista"}»`);
-  setTimeout(refrescarPush, 400);
-});
-refrescarPush();
-
 function actualizarBotonPendientes() {
   filtroPendientesEl.hidden = filtroEstado !== "-";
   filtroPendientesEl.setAttribute("aria-pressed", String(filtroPendientes));
@@ -1210,6 +1336,34 @@ function urlCapituloSiguiente(urlStr, ref) {
     return u.href;
   } catch (e) { return ""; }
 }
+// Dibuja la dirección con cada número como botón; el elegido queda marcado
+function pintarUrlConNumeros(cont, urlStr, ref, alElegir, claseBoton) {
+  cont.textContent = "";
+  let u;
+  try { u = new URL(urlStr); } catch (e) { cont.textContent = "(no hay una dirección de ejemplo)"; return; }
+  const mismo = (a, b) => !!a && !!b && a.seg === b.seg && a.q === b.q && a.num === b.num;
+  const trozos = (texto, hacerRef) => {
+    const total = (texto.match(/\d+/g) || []).length;
+    let ultimo = 0, j = 0, m;
+    const re = /\d+/g;
+    while ((m = re.exec(texto))) {
+      if (m.index > ultimo) cont.append(texto.slice(ultimo, m.index));
+      const r = hacerRef(j - total);
+      const b = document.createElement("button");
+      b.type = "button"; b.textContent = m[0]; b.className = claseBoton;
+      b.setAttribute("aria-pressed", String(mismo(r, ref)));
+      b.addEventListener("click", () => { alElegir(r); pintarUrlConNumeros(cont, urlStr, r, alElegir, claseBoton); });
+      cont.append(b);
+      ultimo = m.index + m[0].length; j++;
+    }
+    if (ultimo < texto.length) cont.append(texto.slice(ultimo));
+  };
+  cont.append(u.origin);
+  u.pathname.split("/").forEach((seg, i) => { if (i > 0) cont.append("/"); trozos(seg, (num) => ({ seg: i, num })); });
+  let primero = true;
+  for (const [k, v] of u.searchParams) { cont.append(primero ? "?" : "&", k + "="); primero = false; trozos(v, (num) => ({ q: k, num })); }
+}
+
 // Otras webs (páginas fuente): se suma 1 al último número de la dirección del capítulo y se comprueba con el
 // patrón de la fuente (así /serie/1/ -> /serie/2/ y /leer/x-12 -> /leer/x-13, pero no se inventa nada raro)
 let fuentesCache = [];
@@ -1225,8 +1379,8 @@ function siguienteCapitulo(u) { return fuenteDe(u) ? urlSiguienteFuente(u) : (ur
 
 // ¿Existe ya el capítulo siguiente en esa otra web? Lo comprueba background (CAP_EXISTE) y se recuerda:
 // existe -> 30 días; no existe -> 30 min; no se sabe -> 10 min. Si no está confirmado, el botón no se muestra.
-let sigCache = {};
-try { sigCache = JSON.parse(localStorage.getItem("sigFuente2") || "{}") || {}; } catch (e) { sigCache = {}; }
+let sigCache = leerJSONLocal("sigFuente2", {}) || {};
+if (typeof sigCache !== "object" || Array.isArray(sigCache)) sigCache = {};
 const enSig = new Set();
 function sigFuenteInfo(sig) {
   const c = sigCache[sig];
@@ -1251,7 +1405,7 @@ function consultarSigFuente({ sig, serie, patron }) {
       sigCache[sig] = { e: r?.ok && typeof r.existe === "boolean" ? r.existe : null, ts: Date.now() };
       const claves = Object.keys(sigCache);
       if (claves.length > 600) claves.sort((a, b) => sigCache[a].ts - sigCache[b].ts).slice(0, claves.length - 500).forEach((k) => delete sigCache[k]);
-      try { localStorage.setItem("sigFuente2", JSON.stringify(sigCache)); } catch (e) {}
+      guardarJSONLocal("sigFuente2", sigCache);
       (botonesSiguiente.get(sig) || []).forEach((redibujar) => redibujar());
     })
     .catch(() => {})
@@ -1264,34 +1418,18 @@ function urlSiguienteCap(u) {
   return m ? `${m[1]}/${m[2] ? parseInt(m[2], 10) + 1 : 1}` : ""; // sin número (ficha de la serie): el siguiente es el 1
 }
 
-
 function esGrupo(a) { return !!a?.isGroup; }
-function miembrosDeGrupo(grupo) {
-  return todosLosAnimes.filter(a => !esGrupo(a) && String(a.group || "").trim() === String(grupo.title || "").trim());
-}
-function grupoCoincideFiltro(grupo) {
-  const miembros = miembrosDeGrupo(grupo);
-  if (!filtroEstado) return true;
-  return miembros.some(a => a.status === filtroEstado);
-}
-function grupoTienePendiente(grupo) {
-  return miembrosDeGrupo(grupo).some(tieneCapituloPendiente);
-}
+function miembrosDeGrupo(grupo) { return todosLosAnimes.filter(a => !esGrupo(a) && String(a.group || "").trim() === String(grupo.title || "").trim()); }
+function grupoCoincideFiltro(grupo) { const miembros = miembrosDeGrupo(grupo); if (!filtroEstado) return true; return miembros.some(a => a.status === filtroEstado); }
+function grupoTienePendiente(grupo) { return miembrosDeGrupo(grupo).some(tieneCapituloPendiente); }
 function elementosPrincipales() {
   const norm = (v) => String(v || "").trim();
-  // Grupos con el mismo nombre (creados a la vez en dos dispositivos): se muestra solo uno
   const vistos = new Set();
-  const grupos = todosLosAnimes.filter(esGrupo).filter(g => {
-    const k = norm(g.title).toLowerCase();
-    if (vistos.has(k)) return false;
-    vistos.add(k); return true;
-  });
+  const grupos = todosLosAnimes.filter(esGrupo).filter(g => { const k = norm(g.title).toLowerCase(); if (vistos.has(k)) return false; vistos.add(k); return true; });
   const nombres = new Set(grupos.map(g => norm(g.title)));
-  // Una serie cuyo grupo ya no existe (renombrado/borrado en otro dispositivo) se muestra suelta en vez de desaparecer
   const sueltos = todosLosAnimes.filter(a => !esGrupo(a) && (!norm(a.group) || !nombres.has(norm(a.group))));
   return [...grupos, ...sueltos];
 }
-
 function pintarBarraAgrupar() {
   const barra = $("barraMover");
   if (!modoAgrupar) { barra.hidden = true; return; }
@@ -1300,179 +1438,104 @@ function pintarBarraAgrupar() {
   const texto = el("span", { className: "grupo-barra-texto", textContent: n < 2 ? `${n} seleccionada${n === 1 ? "" : "s"} · elige al menos 2` : `${n} series seleccionadas` });
   const agrupar = el("button", { className: "btn-mini btn-agrupar-ok", type: "button", textContent: "Agrupar", disabled: n < 2 });
   agrupar.addEventListener("click", crearGrupoDesdeSeleccion);
-  const limpiar = el("button", { className: "btn-mini", type: "button", textContent: "Limpiar", disabled: n === 0,
-    onclick: () => { seleccionAgrupar.clear(); pintarBarraAgrupar(); render(); } });
-  barra.append(texto, agrupar, limpiar);
-  barra.hidden = false;
+  const limpiar = el("button", { className: "btn-mini", type: "button", textContent: "Limpiar", disabled: n === 0, onclick: () => { seleccionAgrupar.clear(); pintarBarraAgrupar(); render(); } });
+  barra.append(texto, agrupar, limpiar); barra.hidden = false;
 }
-
 async function crearGrupoDesdeSeleccion() {
-  const filas = [...seleccionAgrupar];
-  if (filas.length < 2) return;
-  const nombre = prompt("Nombre del grupo:", "");
-  if (!nombre || !nombre.trim()) return;
+  const filas = [...seleccionAgrupar]; if (filas.length < 2) return;
+  const nombre = prompt("Nombre del grupo:", ""); if (!nombre || !nombre.trim()) return;
   const res = await enviarMensaje({ type: "CREATE_GROUP", name: nombre.trim(), rows: filas });
   if (!res?.ok) { toast(mensajeError(res?.error || "No se pudo crear el grupo")); return; }
-  seleccionAgrupar.clear();
-  modoAgrupar = false;
-  $("btnAgrupar").setAttribute("aria-pressed", "false");
-  await cargar();
-  toast(`Grupo «${nombre.trim()}» creado`);
+  seleccionAgrupar.clear(); modoAgrupar = false; $("btnAgrupar").setAttribute("aria-pressed", "false"); await cargar(); toast(`Grupo «${nombre.trim()}» creado`);
 }
-
 function renderGrupoItem(grupo) {
   const card = el("div", { className: "card card-grupo" });
   card.dataset.estado = "";
+  card.dataset.row = grupo.row;
 
-  // Un grupo puede no tener todavía su portada propia en la fila de la hoja
-  // (por ejemplo después de una sincronización antigua). Si algún miembro
-  // tiene portada, la usamos como respaldo. Después se carga con el mismo
-  // pipeline de portadas que utilizan las series normales.
-  const miembroConPortada = miembrosDeGrupo(grupo).find(a => a?.cover);
-  const coverGrupo = String(grupo.cover || miembroConPortada?.cover || "").trim();
+  // La portada del grupo puede haberse creado antes de que existiera el
+  // registro del grupo en la nube/hoja. En ese caso la portada propia puede
+  // estar vacía aunque sus miembros sí tengan portada. Usamos la del primer
+  // miembro como respaldo, igual que hace la creación del grupo.
+  const miembroConPortada = miembrosDeGrupo(grupo).find(a => urlSegura(a?.cover));
+  const coverGrupo = urlSegura(grupo.cover) || urlSegura(miembroConPortada?.cover);
+  const animePortada = coverGrupo ? { ...grupo, cover: coverGrupo } : grupo;
+
   const portada = coverGrupo
-    ? crearPortada({ ...grupo, cover: coverGrupo }, "portada portada-grupo", null)
+    ? crearPortada(animePortada, "portada portada-grupo", null)
     : el("div", { className: "portada" }, el("div", { className: "sin-portada", textContent: "Grupo" }));
-  const score = el("input", { className: "nota", type: "number", inputMode: "decimal", step: "0.1", min: "0.1", max: "10",
-    value: textoNotaVisible(grupo), placeholder: "-", title: "Nota propia del grupo" });
-  aplicarColorNota(score);
-  score.addEventListener("input", () => aplicarColorNota(score));
-  score.addEventListener("change", () => {
-    let v = String(score.value || "").replace(",", ".").trim();
-    if (v !== "") {
-      const n = parseFloat(v);
-      v = Number.isFinite(n) && n > 0 ? String(Math.min(10, n)) : "";
-      score.value = v;
-    }
-    grupo.score = v;
-    aplicarColorNota(score);
-    guardar({ type: "UPDATE_ANIME", row: grupo.row, campo: "score", valor: v }, score);
-  });
+
+  const imgGrupo = portada.querySelector("img");
+  if (imgGrupo) {
+    imgGrupo.classList.add("cover");
+    if (!imgGrupo.classList.contains("cargada")) imgGrupo.addEventListener("load", () => imgGrupo.classList.add("lista"), { once: true });
+    if (imgGrupo.complete && imgGrupo.naturalWidth) imgGrupo.classList.add("lista");
+  }
+
+  const score = el("input", { className: "nota", type: "number", inputMode: "decimal", step: "0.1", min: "0.1", max: "10", value: textoNotaVisible(grupo), placeholder: "-", title: "Nota propia del grupo", ariaLabel: `Nota del grupo ${grupo.title || ""}` });
+  score.dataset.foco = "nota";
+  aplicarColorNota(score); score.addEventListener("input", () => aplicarColorNota(score)); score.addEventListener("change", () => { let v = String(score.value || "").replace(",", ".").trim(); if (v !== "") { const n = parseFloat(v); v = Number.isFinite(n) && n > 0 ? String(Math.min(10, n)) : ""; score.value = v; } grupo.score = v; aplicarColorNota(score); guardar({ type: "UPDATE_ANIME", row: grupo.row, campo: "score", valor: v, identidad: identidadDe(grupo) }, score); });
   portada.append(score);
-
   const info = el("div", { className: "info" });
-  const btn = el("button", { className: "titulo titulo-grupo", type: "button", textContent: grupo.title, title: "Abrir grupo" });
-  const miembros = miembrosDeGrupo(grupo);
-  btn.addEventListener("click", () => abrirDialogoGrupo(grupo));
-  const meta = el("div", { className: "grupo-meta", textContent: `${miembros.length} ${miembros.length === 1 ? "serie" : "series"}` });
-  info.append(btn, meta);
+  const btn = el("button", { className: "titulo titulo-grupo", type: "button", textContent: grupo.title, title: "Abrir grupo", ariaLabel: `Abrir grupo ${grupo.title || ""}` }); btn.dataset.foco = "titulo"; btn.addEventListener("click", () => abrirDialogoGrupo(grupo));
+  const miembros = miembrosDeGrupo(grupo); info.append(btn, el("div", { className: "grupo-meta", textContent: `${miembros.length} ${miembros.length === 1 ? "serie" : "series"}` }));
   if (grupo.genre) info.append(el("button", { className: "genero", type: "button", textContent: parseGeneros(grupo.genre).join(" · ") || "Sin género", title: grupo.genre }));
-  card.append(portada, info);
-  return card;
+  card.append(portada, info); return card;
 }
-
 function abrirDialogoGrupo(grupo) {
-  const miembros = miembrosDeGrupo(grupo);
-  dlgGrupoEl.innerHTML = "";
-  const titulo = el("h2", { textContent: grupo.title });
-  const contador = el("span", { className: "grupo-contador", textContent: `${miembros.length} ${miembros.length === 1 ? "serie" : "series"}` });
-  const cabecera = el("div", { className: "grupo-cabecera" }, titulo, contador);
-  const sub = el("p", { className: "ayuda-opciones", textContent: "La nota del grupo es independiente de las notas de cada serie." });
-  const lista = el("div", { className: "grupo-miembros" });
-  miembros.forEach(a => lista.append(renderItem(a)));
-  // El observador de portadas solo vigila #lista; el diálogo queda fuera, así que sus portadas se cargan aquí.
-  lista.querySelectorAll("img.cover[data-src]").forEach((img) => {
-    observador.unobserve(img);
-    const src = img.dataset.src;
-    if (portadaMem.has(src)) img.src = src; else cargarPortada(src).then((r) => { img.src = r; });
-  });
-  if (!miembros.length) lista.append(el("p", { className: "vacio-listas", textContent: "El grupo está vacío." }));
-
+  const miembros = miembrosDeGrupo(grupo); dlgGrupoEl.innerHTML = "";
+  const titulo = el("h2", { textContent: grupo.title }); const contador = el("span", { className: "grupo-contador", textContent: `${miembros.length} ${miembros.length === 1 ? "serie" : "series"}` });
+  const lista = el("div", { className: "grupo-miembros" }); miembros.forEach(a => lista.append(renderItem(a, true))); if (!miembros.length) lista.append(el("p", { className: "vacio-listas", textContent: "El grupo está vacío." }));
   const nombre = el("input", { type: "text", value: grupo.title, placeholder: "Nombre del grupo", ariaLabel: "Nombre del grupo" });
   const nota = el("input", { type: "number", step: "0.1", min: "0.1", max: "10", value: textoNotaVisible(grupo), placeholder: "-", ariaLabel: "Nota del grupo" });
   const genero = el("input", { type: "text", value: grupo.genre || "", placeholder: "Géneros", ariaLabel: "Géneros del grupo" });
   const portada = el("input", { type: "url", value: grupo.cover || "", placeholder: "URL de portada", ariaLabel: "Portada del grupo" });
   const guardarGrupo = el("button", { className: "btn", type: "button", textContent: "Guardar cambios" });
-  guardarGrupo.addEventListener("click", async () => {
-    let n = String(nota.value || "").replace(",", ".").trim();
-    if (n) {
-      const x = parseFloat(n);
-      n = Number.isFinite(x) && x > 0 ? String(Math.min(10, x)) : "";
-    }
-    const r = await enviarMensaje({ type: "UPDATE_GROUP", row: grupo.row, cambios: { title: nombre.value.trim(), score: n, genre: genero.value.trim(), cover: portada.value.trim() } });
-    if (!r?.ok) { toast(mensajeError(r?.error || "No se pudo guardar el grupo")); return; }
-    dlgGrupoEl.close();
-    await cargar();
-    toast("Grupo guardado");
-  });
-
-  const editarContenido = el("button", { className: "btn-mini", type: "button", textContent: "Añadir / quitar series…" });
-  editarContenido.addEventListener("click", () => editarMiembrosGrupo(grupo));
-  const desagrupar = el("button", { className: "btn-mini peligro", type: "button", textContent: "Deshacer grupo" });
-  desagrupar.addEventListener("click", async () => {
-    if (!confirm(`¿Deshacer «${grupo.title}»? Las ${miembros.length} series volverán a aparecer sueltas.`)) return;
-    const r = await enviarMensaje({ type: "UNGROUP", row: grupo.row });
-    if (!r?.ok) { toast(mensajeError(r?.error || "No se pudo deshacer el grupo")); return; }
-    dlgGrupoEl.close();
-    await cargar();
-    toast("Grupo deshecho");
-  });
-
-  const campo = (clase, etiqueta, input) => el("label", { className: `campo-ed ${clase}` }, etiqueta, input);
-  const campos = el("div", { className: "grupo-campos" },
-    campo("ancho", "Nombre", nombre),
-    campo("", "Nota", nota),
-    campo("", "Géneros", genero),
-    campo("ancho", "Portada (URL)", portada)
-  );
-  const pie = el("div", { className: "grupo-pie" }, desagrupar,
-    el("span", { className: "grupo-pie-espacio" }),
-    editarContenido, el("button", { className: "btn-mini", type: "button", textContent: "Cerrar", onclick: () => dlgGrupoEl.close() }), guardarGrupo);
-  dlgGrupoEl.append(cabecera, sub, campos,
-    el("div", { className: "grupo-seccion" }, el("h3", { textContent: "Series del grupo" })),
-    lista, pie);
+  guardarGrupo.addEventListener("click", async () => { let n = String(nota.value || "").replace(",", ".").trim(); if (n) { const x = parseFloat(n); n = Number.isFinite(x) && x > 0 ? String(Math.min(10, x)) : ""; } const r = await enviarMensaje({ type: "UPDATE_GROUP", row: grupo.row, cambios: { title: nombre.value.trim(), score: n, genre: genero.value.trim(), cover: portada.value.trim() } }); if (!r?.ok) { toast(mensajeError(r?.error || "No se pudo guardar el grupo")); return; } dlgGrupoEl.close(); await cargar(); toast("Grupo guardado"); });
+  const editarContenido = el("button", { className: "btn-mini", type: "button", textContent: "Añadir / quitar series…" }); editarContenido.addEventListener("click", () => editarMiembrosGrupo(grupo));
+  const desagrupar = el("button", { className: "btn-mini peligro", type: "button", textContent: "Deshacer grupo" }); desagrupar.addEventListener("click", async () => { if (!confirm(`¿Deshacer «${grupo.title}»? Las ${miembros.length} series volverán a aparecer sueltas.`)) return; const r = await enviarMensaje({ type: "UNGROUP", row: grupo.row }); if (!r?.ok) { toast(mensajeError(r?.error || "No se pudo deshacer el grupo")); return; } dlgGrupoEl.close(); await cargar(); toast("Grupo deshecho"); });
+  const campo = (clase, etiqueta, input) => el("label", { className: `campo-ed ${clase}`, textContent: etiqueta }, input);
+  dlgGrupoEl.append(el("div", { className: "grupo-cabecera" }, titulo, contador), el("p", { className: "ayuda-opciones", textContent: "La nota del grupo es independiente de las notas de cada serie." }), el("div", { className: "grupo-campos" }, campo("ancho", "Nombre", nombre), campo("", "Nota", nota), campo("", "Géneros", genero), campo("ancho", "Portada (URL)", portada)), el("div", { className: "grupo-seccion" }, el("h3", { textContent: "Series del grupo" })), lista, el("div", { className: "grupo-pie" }, desagrupar, el("span", { className: "grupo-pie-espacio" }), editarContenido, el("button", { className: "btn-mini", type: "button", textContent: "Cerrar", onclick: () => dlgGrupoEl.close() }), guardarGrupo));
   dlgGrupoEl.showModal();
-  if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); // sin foco automático en el campo «Nombre»
 }
-
 function editarMiembrosGrupo(grupo) {
-  const disponibles = todosLosAnimes.filter(a => !esGrupo(a));
-  dlgGrupoEl.innerHTML = "";
-  const checks = new Map();
-  const filasEl = new Map();
-  const lista = el("div", { className: "grupo-seleccion" });
-  const contador = el("span", { className: "grupo-contador" });
-  const actualizarContador = () => {
-    const n = [...checks.values()].filter(cb => cb.checked).length;
-    contador.textContent = `${n} ${n === 1 ? "marcada" : "marcadas"}`;
-  };
-  disponibles.forEach(a => {
-    const cb = el("input", { type: "checkbox", checked: String(a.group || "") === String(grupo.title || "") });
-    cb.addEventListener("change", () => { fila.classList.toggle("marcada", cb.checked); actualizarContador(); });
-    checks.set(a.row, cb);
-    const mini = el("span", { className: "grupo-mini" });
-    if (a.cover) mini.style.backgroundImage = `url("${String(a.cover).replace(/^http:\/\//i, "https://").replace(/"/g, "%22")}")`;
-    const fila = el("label", { className: "grupo-fila" + (cb.checked ? " marcada" : "") }, cb, mini, el("span", { className: "grupo-fila-titulo", textContent: a.title }));
-    filasEl.set(a.row, { fila, texto: normalizar(a.title) });
-    lista.append(fila);
-  });
-  const buscador = el("input", { type: "search", className: "grupo-buscar", placeholder: "Buscar serie…", ariaLabel: "Buscar serie" });
-  buscador.addEventListener("input", () => {
-    const q = normalizar(buscador.value.trim());
-    filasEl.forEach(({ fila, texto }) => { fila.hidden = !!q && !texto.includes(q); });
-  });
-  actualizarContador();
-  const guardarMiembros = el("button", { className: "btn", type: "button", textContent: "Guardar contenido" });
-  guardarMiembros.addEventListener("click", async () => {
-    const filas = [...checks.entries()].filter(([,cb]) => cb.checked).map(([row]) => row);
-    if (!filas.length) {
-      if (!confirm("El grupo quedará vacío y se eliminará. ¿Continuar?")) return;
-    }
-    const r = await enviarMensaje({ type: "SET_GROUP_MEMBERS", row: grupo.row, filas });
-    if (!r?.ok) { toast(mensajeError(r?.error || "No se pudo actualizar el grupo")); return; }
-    dlgGrupoEl.close();
-    await cargar();
-    toast("Contenido del grupo actualizado");
-  });
-  dlgGrupoEl.append(
-    el("div", { className: "grupo-cabecera" }, el("h2", { textContent: `Editar «${grupo.title}»` }), contador),
-    el("p", { className: "ayuda-opciones", textContent: "Marca las series que deben pertenecer al grupo. Las que desmarques vuelven a la lista principal." }),
-    buscador, lista,
-    el("div", { className: "grupo-pie" }, el("span", { className: "grupo-pie-espacio" }),
-      el("button", { className: "btn-mini", type: "button", textContent: "Cancelar", onclick: () => abrirDialogoGrupo(grupo) }), guardarMiembros));
+  const disponibles = todosLosAnimes.filter(a => !esGrupo(a)); dlgGrupoEl.innerHTML = ""; const checks = new Map(); const filasEl = new Map(); const lista = el("div", { className: "grupo-seleccion" }); const contador = el("span", { className: "grupo-contador" });
+  const actualizarContador = () => { const n = [...checks.values()].filter(cb => cb.checked).length; contador.textContent = `${n} ${n === 1 ? "marcada" : "marcadas"}`; };
+  disponibles.forEach(a => { const cb = el("input", { type: "checkbox", checked: String(a.group || "") === String(grupo.title || "") }); const fila = el("label", { className: "grupo-fila" + (cb.checked ? " marcada" : "") }); cb.addEventListener("change", () => { fila.classList.toggle("marcada", cb.checked); actualizarContador(); }); const mini = el("span", { className: "grupo-mini" }); if (urlSegura(a.cover)) mini.style.backgroundImage = `url("${urlSegura(a.cover).replace(/^http:\/\//i, "https://").replace(/["\\]/g, (c) => encodeURIComponent(c))}")`; fila.append(cb, mini, el("span", { className: "grupo-fila-titulo", textContent: a.title })); checks.set(a.row, cb); filasEl.set(a.row, { fila, texto: normalizar(a.title) }); lista.append(fila); });
+  const buscador = el("input", { type: "search", className: "grupo-buscar", placeholder: "Buscar serie…", ariaLabel: "Buscar serie" }); buscador.addEventListener("input", () => { const q = normalizar(buscador.value.trim()); filasEl.forEach(({ fila, texto }) => { fila.hidden = !!q && !texto.includes(q); }); }); actualizarContador();
+  const guardarMiembros = el("button", { className: "btn", type: "button", textContent: "Guardar contenido" }); guardarMiembros.addEventListener("click", async () => { const filas = [...checks.entries()].filter(([,cb]) => cb.checked).map(([row]) => row); if (!filas.length && !confirm("El grupo quedará vacío y se eliminará. ¿Continuar?")) return; const r = await enviarMensaje({ type: "SET_GROUP_MEMBERS", row: grupo.row, filas }); if (!r?.ok) { toast(mensajeError(r?.error || "No se pudo actualizar el grupo")); return; } dlgGrupoEl.close(); await cargar(); toast("Contenido del grupo actualizado"); });
+  dlgGrupoEl.append(el("div", { className: "grupo-cabecera" }, el("h2", { textContent: `Editar «${grupo.title}»` }), contador), el("p", { className: "ayuda-opciones", textContent: "Marca las series que deben pertenecer al grupo. Las que desmarques vuelven a la lista principal." }), buscador, lista, el("div", { className: "grupo-pie" }, el("span", { className: "grupo-pie-espacio" }), el("button", { className: "btn-mini", type: "button", textContent: "Cancelar", onclick: () => abrirDialogoGrupo(grupo) }), guardarMiembros));
 }
 
-function render() {
+// Foco antes de repintar, para devolverlo al control equivalente después
+// (repintar destruye las cards y con ellas el foco y el scroll).
+function capturarFoco() {
+  const a = document.activeElement;
+  if (!a || a === document.body) return null;
+  const card = a.closest?.("#lista .card");
+  if (card && a.dataset?.foco) return { tipo: "card", row: card.dataset.row, foco: a.dataset.foco, sel: a.selectionStart ?? null };
+  if (a.closest?.("#chips")) return { tipo: "chip", estado: a.dataset?.estado ?? "" };
+  if (a.closest?.("#panelGeneros")) {
+    if (a.dataset?.genero !== undefined) return { tipo: "genero", genero: a.dataset.genero };
+    if (a.classList?.contains("generos-busqueda")) return { tipo: "generos-busqueda", sel: a.selectionStart ?? null };
+  }
+  return null;
+}
+function restaurarFoco(info) {
+  if (!info) return;
+  let destino = null;
+  if (info.tipo === "card") destino = listaEl.querySelector(`.card[data-row="${CSS.escape(String(info.row))}"] [data-foco="${info.foco}"]`);
+  else if (info.tipo === "chip") destino = [...chipsEl.querySelectorAll(".chip")].find((c) => (c.dataset.estado ?? "") === info.estado);
+  else if (info.tipo === "genero") destino = [...panelGenerosEl.querySelectorAll("input[data-genero]")].find((c) => c.dataset.genero === info.genero);
+  else if (info.tipo === "generos-busqueda") destino = panelGenerosEl.querySelector(".generos-busqueda");
+  if (!destino) return;
+  destino.focus({ preventScroll: true });
+  if (info.sel !== null && info.sel !== undefined && destino.setSelectionRange) { try { destino.setSelectionRange(info.sel, info.sel); } catch (e) {} }
+}
+
+function render(opciones = {}) {
+  const focoPrevio = capturarFoco();
+  const scrollPrevio = listaEl.scrollTop;
   botonesSiguiente.clear(); // las cards se recrean: se vuelven a registrar al dibujarlas
   actualizarBotonPendientes();
   // Con los avisos activados en la PWA hay que conocer los capítulos de todas las series en «Viendo» (en la extensión lo hace el segundo plano)
@@ -1514,6 +1577,10 @@ function render() {
   listaEl.innerHTML = "";
 
   vacioEl.hidden = lista.length > 0;
+  // Al buscar se vuelve arriba (si no, el scroll anterior puede dejar los
+  // resultados fuera de pantalla); en el resto de repintados se conserva.
+  listaEl.scrollTop = opciones.desdeBusqueda ? 0 : scrollPrevio;
+  restaurarFoco(focoPrevio);
   if (lista.length === 0) {
     vacioEl.innerHTML = "";
     if (todosLosAnimes.length === 0) {
@@ -1529,6 +1596,8 @@ function render() {
     return;
   }
   lista.forEach((anime) => listaEl.append(esGrupo(anime) ? renderGrupoItem(anime) : renderItem(anime)));
+  listaEl.scrollTop = opciones.desdeBusqueda ? 0 : scrollPrevio;
+  restaurarFoco(focoPrevio);
 }
 
 // --- Tarjeta de cada anime --------------------------------------------------
@@ -1552,7 +1621,9 @@ function flashGuardado(elemento) {
 async function guardar(msg, ...elementos) {
   const res = await enviarMensaje(msg);
   if (res?.ok) elementos.forEach(flashGuardado);
-  else toast(res?.error === "SINCRONIZANDO" ? "Sincronizando con la hoja… repite el cambio en un momento" : "No se pudo guardar el cambio");
+  else if (res?.error === "SINCRONIZANDO") toast("Sincronizando con la hoja… repite el cambio en un momento");
+  else if (/FILA_CAMBIADA|URL_INVALIDA|SIN_ESPACIO_LOCAL|DATOS_LOCALES_CORRUPTOS|LISTAS_CORRUPTAS/.test(String(res?.error || ""))) toast(mensajeError(res.error));
+  else toast("No se pudo guardar el cambio");
   if (res?.ok) guardarListaCache();
   return !!res?.ok;
 }
@@ -1574,28 +1645,38 @@ function campoEdicion(etiqueta, valor, placeholder, onChange) {
   return { input, campo: el("label", { textContent: etiqueta }, input) };
 }
 
-function renderItem(anime) {
+function renderItem(anime, cargarPortadaInmediata = false) {
   const card = el("div", { className: "card" });
   card.dataset.estado = anime.status || "";
+  card.dataset.row = anime.row;
 
-  // Portada con nota y acceso al último capítulo
+  // Portada con nota y acceso al último capítulo. Una URL de portada no
+  // http/https no se carga (placeholder), pero el dato se conserva.
   const portada = el("div", { className: "portada" });
   let img = null;
-  if (anime.cover) {
-    img = el("img", { className: "cover", alt: "", draggable: false, referrerPolicy: "strict-origin-when-cross-origin" });
-    const portadaSrc = String(anime.cover).replace(/^http:\/\//i, "https://");
-    img.dataset.src = portadaSrc;
-    img.addEventListener("load", () => img.classList.add("lista"));
-    img.addEventListener("error", () => { reintentarPortada(img, portadaSrc); });
-    img.referrerPolicy = politicaReferer(portadaSrc);
+  const coverSegura = urlSegura(anime.cover);
+  if (coverSegura) {
+    img = el("img", { className: "cover", alt: "", draggable: false, referrerPolicy: "no-referrer", decoding: "async" });
+    img.dataset.src = coverSegura;
+    let placeholder = null;
+    img.addEventListener("load", () => { img.classList.add("lista"); img.style.display = ""; placeholder?.remove(); placeholder = null; });
+    img.addEventListener("error", () => {
+      avisoPortadaFallida(coverSegura);
+      img.style.display = "none";
+      if (!placeholder) { placeholder = el("div", { className: "sin-portada", textContent: "Sin portada" }); portada.prepend(placeholder); }
+    });
     portada.append(img);
-    if (portadaMem.has(portadaSrc)) img.src = portadaSrc; else observador.observe(img);
+    const enMemoria = portadaMem.get(coverSegura);
+    if (enMemoria) img.src = enMemoria;
+    else if (cargarPortadaInmediata) cargarPortada(coverSegura).then((src) => { if (src) img.src = src; else img.dispatchEvent(new Event("error")); });
+    else observador.observe(img);
   } else {
     portada.append(el("div", { className: "sin-portada", textContent: "Sin portada" }));
   }
 
   // El 0 significa "sin valorar": se muestra como "-" (placeholder), nunca como nota.
-  const inputScore = el("input", { className: "nota", type: "number", inputMode: "decimal", step: "0.1", min: "0.1", max: "10", value: textoNotaVisible(anime), placeholder: "-", title: "Nota (0.1-10). Vacío o 0 = sin valorar", ariaLabel: "Nota (0.1-10), vacío o 0 significa sin valorar" });
+  const inputScore = el("input", { className: "nota", type: "number", inputMode: "decimal", step: "0.1", min: "0.1", max: "10", value: textoNotaVisible(anime), placeholder: "-", title: "Nota (0.1-10). Vacío o 0 = sin valorar", ariaLabel: `Nota de ${anime.title || "la serie"} (0.1-10), vacío o 0 significa sin valorar` });
+  inputScore.dataset.foco = "nota";
   aplicarColorNota(inputScore);
   inputScore.addEventListener("input", () => aplicarColorNota(inputScore));
   inputScore.addEventListener("change", () => {
@@ -1609,19 +1690,19 @@ function renderItem(anime) {
     }
     anime.score = valor;
     aplicarColorNota(inputScore);
-    guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "score", valor }, inputScore);
+    guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "score", valor, identidad: identidadDe(anime) }, inputScore);
   });
 
-  const btnUltimoCap = el("a", { className: "btn-ultimo-cap", target: "_blank", title: "Ir al último capítulo visto", ariaLabel: "Último capítulo visto", textContent: "▶" });
+  const btnUltimoCap = el("a", { className: "btn-ultimo-cap", target: "_blank", rel: "noopener noreferrer", title: "Ir al último capítulo visto", ariaLabel: `Último capítulo visto de ${anime.title || "la serie"}`, textContent: "▶" });
   // «Viendo»: abre el capítulo siguiente al último registrado y lo marca como el último visto
-  const btnSiguienteCap = el("a", { className: "btn-ultimo-cap btn-siguiente", target: "_blank", rel: "noopener", title: "Abrir el siguiente capítulo", ariaLabel: "Siguiente capítulo", textContent: "⏭\uFE0E" });
+  const btnSiguienteCap = el("a", { className: "btn-ultimo-cap btn-siguiente", target: "_blank", rel: "noopener noreferrer", title: "Abrir el siguiente capítulo", ariaLabel: `Siguiente capítulo de ${anime.title || "la serie"}`, textContent: "⏭\uFE0E" });
   btnSiguienteCap.addEventListener("click", (e) => {
-    const sig = siguienteCapitulo(anime.lastEpisodeUrl);
+    const sig = urlSegura(siguienteCapitulo(anime.lastEpisodeUrl));
     e.preventDefault(); // se abre a mano: así el enlace no cambia mientras se procesa el clic
     if (!sig) return;
     window.open(sig, "_blank", "noopener");
     anime.lastEpisodeUrl = sig;
-    enviarMensaje({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor: sig })
+    enviarMensaje({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor: sig, identidad: identidadDe(anime) })
       .then((r) => { if (!r?.ok) toast(mensajeError(r?.error || "error desconocido")); });
     actualizarBotonUltimoCap();
   });
@@ -1630,19 +1711,19 @@ function renderItem(anime) {
   chipVisto.style.display = "none";
   chipVisto.addEventListener("click", () => { selectEstado.value = "✔"; selectEstado.dispatchEvent(new Event("change")); });
   function actualizarBotonUltimoCap() {
-    const visible = anime.status === "📉" && anime.lastEpisodeUrl;
-    if (visible) btnUltimoCap.href = anime.lastEpisodeUrl; else btnUltimoCap.removeAttribute("href");
+    const visible = anime.status === "📉" && urlSegura(anime.lastEpisodeUrl);
+    if (visible) btnUltimoCap.href = urlSegura(anime.lastEpisodeUrl); else btnUltimoCap.removeAttribute("href");
     btnUltimoCap.style.display = visible ? "flex" : "none";
     let sig = anime.status === "-" ? siguienteCapitulo(anime.lastEpisodeUrl) : "";
     const fuenteWeb = sig ? fuenteDe(anime.lastEpisodeUrl) : null;
     const inf = sig && !fuenteWeb ? slugYNumero(sig) : null;
-    if (fuenteWeb) { // otra web: solo se muestra si está confirmado que existe el capítulo siguiente
+    if (fuenteWeb) { // otra web: solo se muestra si existe el capítulo siguiente
       const clave = sig;
       const { existe, fresco } = sigFuenteInfo(clave);
       if (!botonesSiguiente.has(clave)) botonesSiguiente.set(clave, new Set());
       botonesSiguiente.get(clave).add(actualizarBotonUltimoCap);
       if (!fresco) solicitarSigFuente(clave, anime.url, fuenteWeb.patron);
-      if (existe !== true) sig = "";
+      if (existe !== true) sig = ""; // en otras webs solo se muestra si está confirmado que existe
     } else if (inf) {
       const { max, fresco } = capsInfo(inf.slug, inf.n);
       if (Number.isFinite(max) && inf.n > max) sig = ""; // la ficha no lista ese capítulo: no hay siguiente
@@ -1650,7 +1731,7 @@ function renderItem(anime) {
       botonesSiguiente.get(inf.slug).add(actualizarBotonUltimoCap);
       if (!fresco) solicitarCapitulos(inf.slug);
     }
-    if (sig) btnSiguienteCap.href = sig; else btnSiguienteCap.removeAttribute("href");
+    if (urlSegura(sig)) btnSiguienteCap.href = urlSegura(sig); else { sig = ""; btnSiguienteCap.removeAttribute("href"); }
     btnSiguienteCap.style.display = sig ? "flex" : "none";
     // ¿Terminada y vista hasta el último capítulo publicado? (los datos llegan de GET_CAPITULOS y esta función se vuelve a llamar)
     const infV = anime.status === "-" ? infoUltimo(anime.lastEpisodeUrl) : null;
@@ -1662,21 +1743,26 @@ function renderItem(anime) {
 
   // Info
   const info = el("div", { className: "info" });
-  const link = el("a", { className: "titulo", href: anime.url || "#", target: "_blank", textContent: anime.title || "(sin título)", title: anime.title || "" });
+  const link = el("a", { className: "titulo", target: "_blank", rel: "noopener noreferrer", textContent: anime.title || "(sin título)", title: urlSegura(anime.url) ? (anime.title || "") : "Enlace no válido (solo se enlazan direcciones http/https); corrígelo en el modo edición" });
+  if (urlSegura(anime.url)) link.href = urlSegura(anime.url);
+  link.dataset.foco = "titulo";
 
   const selectEstado = crearSelect(ESTADOS, anime.status, false);
   selectEstado.className = "estado";
-  selectEstado.title = selectEstado.ariaLabel = "Estado";
+  selectEstado.title = "Estado";
+  selectEstado.ariaLabel = `Estado de ${anime.title || "la serie"}`;
+  selectEstado.dataset.foco = "estado";
   selectEstado.addEventListener("change", async () => {
     anime.status = selectEstado.value;
     card.dataset.estado = selectEstado.value;
     actualizarBotonUltimoCap();
-    if (await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "status", valor: selectEstado.value }, selectEstado)) render();
+    if (await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "status", valor: selectEstado.value, identidad: identidadDe(anime) }, selectEstado)) render();
   });
 
   const gsAnime = parseGeneros(anime.genre);
   const selectGenero = el("button", { className: "genero", type: "button", textContent: gsAnime.join(" · ") || "Sin género", title: gsAnime.join(", ") || "Añadir géneros" });
-  selectGenero.ariaLabel = "Géneros";
+  selectGenero.ariaLabel = `Géneros de ${anime.title || "la serie"}`;
+  selectGenero.dataset.foco = "genero";
   selectGenero.addEventListener("click", () => abrirDialogoGeneros(anime));
 
   info.append(link, selectEstado, selectGenero, chipVisto);
@@ -1685,26 +1771,27 @@ function renderItem(anime) {
   if (modoEdicion) {
     const cover = campoEdicion("Portada (URL)", anime.cover, "https://…", async (input) => {
       anime.cover = input.value.trim();
-      if (!(await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "cover", valor: anime.cover }, input)) || !anime.cover) return;
-      if (img) cargarPortada(anime.cover).then((src) => { img.src = src; });
+      if (!(await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "cover", valor: anime.cover, identidad: identidadDe(anime) }, input)) || !anime.cover) return;
+      if (img && urlSegura(anime.cover)) cargarPortada(anime.cover).then((src) => { if (src) img.src = src; });
       else render();
     });
     const titulo = campoEdicion("Título", anime.title);
     const enlace = campoEdicion("Enlace", anime.url, "https://animeav1.com/media/…");
     // Título y enlace se guardan juntos (viven en la misma celda del Sheet)
     async function guardarTituloEnlace() {
+      const identidad = identidadDe(anime); // la de antes del cambio, para verificar la fila
       anime.title = titulo.input.value.trim();
       anime.url = enlace.input.value.trim();
       link.textContent = anime.title || "(sin título)";
-      link.href = anime.url || "#";
-      await guardar({ type: "UPDATE_TITLE_URL", row: anime.row, title: anime.title, url: anime.url }, titulo.input, enlace.input);
+      if (urlSegura(anime.url)) link.href = urlSegura(anime.url); else link.removeAttribute("href");
+      await guardar({ type: "UPDATE_TITLE_URL", row: anime.row, title: anime.title, url: anime.url, identidad }, titulo.input, enlace.input);
     }
     titulo.input.addEventListener("change", guardarTituloEnlace);
     enlace.input.addEventListener("change", guardarTituloEnlace);
 
     const ultimo = campoEdicion("Último capítulo (URL)", anime.lastEpisodeUrl, "Enlace al último capítulo", async (input) => {
       anime.lastEpisodeUrl = input.value.trim();
-      if (await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor: anime.lastEpisodeUrl }, input)) actualizarBotonUltimoCap();
+      if (await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor: anime.lastEpisodeUrl, identidad: identidadDe(anime) }, input)) actualizarBotonUltimoCap();
     });
     info.append(el("div", { className: "edicion" }, cover.campo, titulo.campo, enlace.campo, ultimo.campo));
     // Mover a otra lista (copia con todos sus datos al destino y la quita de esta)
@@ -1740,30 +1827,18 @@ function renderItem(anime) {
     }
   }
 
+  card.append(portada, info);
   if (modoAgrupar && !esGrupo(anime)) {
-    // Toda la tarjeta es el área de selección: una capa transparente la cubre y recoge el toque
-    // (así la nota, el estado y los enlaces no se tocan sin querer). La marca ✓ va en la esquina
-    // inferior de la portada, lejos de la nota (arriba a la izquierda).
     card.classList.add("agrupable");
     const marca = el("span", { className: "grupo-marca", textContent: "✓", ariaHidden: "true" });
     portada.append(marca);
     const capa = el("button", { className: "grupo-capa", type: "button", title: `Seleccionar «${anime.title}»` });
-    capa.setAttribute("role", "checkbox");
-    capa.setAttribute("aria-label", `Seleccionar ${anime.title} para agrupar`);
-    const pintar = () => {
-      const sel = seleccionAgrupar.has(anime.row);
-      card.classList.toggle("agrupada", sel);
-      capa.setAttribute("aria-checked", String(sel));
-    };
-    capa.addEventListener("click", () => {
-      if (seleccionAgrupar.has(anime.row)) seleccionAgrupar.delete(anime.row); else seleccionAgrupar.add(anime.row);
-      pintar();
-      pintarBarraAgrupar();
-    });
-    pintar();
-    card.append(capa);
+    capa.setAttribute("role", "checkbox"); capa.setAttribute("aria-label", `Seleccionar ${anime.title} para agrupar`);
+    const pintar = () => { const sel = seleccionAgrupar.has(anime.row); card.classList.toggle("agrupada", sel); capa.setAttribute("aria-checked", String(sel)); };
+    capa.addEventListener("click", () => { if (seleccionAgrupar.has(anime.row)) seleccionAgrupar.delete(anime.row); else seleccionAgrupar.add(anime.row); pintar(); pintarBarraAgrupar(); });
+    pintar(); portada.append(capa);
   }
-  card.append(portada, info);
+
   return card;
 }
 
@@ -1777,7 +1852,7 @@ async function cambiarGeneroEnHoja(fn) {
     if (nue.join("|") !== ant.join("|")) cambios.push({ a, valor: nue.join(", ") });
   });
   if (cambios.length) {
-    const res = await enviarMensaje({ type: "UPDATE_GENRES_BULK", cambios: cambios.map((c) => ({ row: c.a.row, valor: c.valor })) });
+    const res = await enviarMensaje({ type: "UPDATE_GENRES_BULK", cambios: cambios.map((c) => ({ row: c.a.row, valor: c.valor, identidad: identidadDe(c.a) })) });
     if (!res?.ok) { toast("No se pudo guardar el cambio"); return false; }
     cambios.forEach((c) => { c.a.genre = c.valor; });
   }
@@ -1840,7 +1915,7 @@ function abrirDialogoGeneros(anime) {
         el("button", { className: "btn", type: "button", textContent: "Guardar", onclick: async () => {
           const valor = catalogo.filter((g) => sel.has(g)).join(", ");
           if (valor !== anime.genre) {
-            if (!(await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "genre", valor }))) return;
+            if (!(await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "genre", valor, identidad: identidadDe(anime) }))) return;
             anime.genre = valor;
           }
           dlgGenerosEl.close(); render();
@@ -1867,6 +1942,8 @@ function notaNumero(a) {
   const n = parseFloat(String(a?.score ?? "").replace(",", "."));
   return Number.isFinite(n) ? (n <= 0 ? null : Math.min(10, Math.max(0, n))) : null;
 }
+// La escala real es 0.1-10 (el 0 es "sin valorar"), así que el suelo también
+// es 0.1. Con Math.max(0, ...) una nota de 0.04 se redondeaba a un 0 imposible.
 function notaRedondeada(n) { return Math.round(Math.min(10, Math.max(0.1, n)) * 10) / 10; }
 function mediana(nums) {
   const a = nums.slice().sort((x,y) => x-y);
@@ -1874,8 +1951,6 @@ function mediana(nums) {
   const m = Math.floor(a.length / 2);
   return a.length % 2 ? a[m] : (a[m-1] + a[m]) / 2;
 }
-function posicionTitulo(a) { return a?.title || "(sin título)"; }
-
 let posObservadores = [];
 function limpiarObservadoresPos() { posObservadores.forEach((o) => o.disconnect()); posObservadores = []; }
 function nuevoObservadorPos(raiz) { const o = observadorPortadas(raiz); posObservadores.push(o); return o; }
@@ -1885,11 +1960,6 @@ function pantallaNueva() {
   dlgPosicionarEl.innerHTML = "";
 }
 dlgPosicionarEl.addEventListener("close", () => { dlgPosicionarEl.onkeydown = null; limpiarObservadoresPos(); });
-
-function elementosPosicionables() {
-  if (ajustes.tratarGruposComoUno) return elementosPrincipales();
-  return todosLosAnimes.filter(a => a && !a.isGroup && a.row != null && a.title);
-}
 
 function abrirPosicionador() {
   const validas = todosLosAnimes.filter(a => a && a.row != null && a.title);
@@ -1919,25 +1989,13 @@ function renderPosicionInicio() {
   const orden = el("select", { className: "pos-filtro", ariaLabel: "Ordenar series" });
   [["", "Orden recomendado"],["title-asc", "Nombre: A → Z"],["title-desc", "Nombre: Z → A"],["score-desc", "Nota: mayor a menor"],["score-asc", "Nota: menor a mayor"],["unrated", "Sin valorar primero"]].forEach(([value,label]) => orden.append(el("option", { value, textContent: label })));
   orden.value = posicionFiltros.orden;
-  const tratarGrupos = el("label", { className: "marcar-mover" },
-    el("input", { type: "checkbox", checked: !!ajustes.tratarGruposComoUno }),
-    "Tratar grupos como un solo elemento"
-  );
-  tratarGrupos.firstChild.addEventListener("change", () => {
-    ajustes.tratarGruposComoUno = tratarGrupos.firstChild.checked;
-    localStorage.setItem("ajustes", JSON.stringify(ajustes));
-    posicionState.validas = elementosPosicionables();
-    renderPosicionInicio();
-  });
   const lista = el("div", { className: "pos-selector-grid" });
   const mensaje = el("div", { className: "pos-lista-vacia", hidden: true });
   const cuenta = el("span", {});
   let obsLista = null;
   function obtenerLista() {
     const q = normalizar(posicionFiltros.q);
-    let arr = validas.filter(a => (!q || normalizar(a.title).includes(q))
-      && (!posicionFiltros.estado || (a.isGroup ? miembrosDeGrupo(a).some(m => m.status === posicionFiltros.estado) : a.status === posicionFiltros.estado))
-      && (!posicionFiltros.genero || parseGeneros(a.genre).includes(posicionFiltros.genero)));
+    let arr = validas.filter(a => (!q || normalizar(a.title).includes(q)) && (!posicionFiltros.estado || a.status === posicionFiltros.estado) && (!posicionFiltros.genero || parseGeneros(a.genre).includes(posicionFiltros.genero)));
     const nota = a => notaNumero(a);
     arr.sort((a,b) => {
       if (posicionFiltros.orden === "title-asc") return posicionTitulo(a).localeCompare(posicionTitulo(b), "es");
@@ -1984,7 +2042,6 @@ function renderPosicionInicio() {
   dlgPosicionarEl.append(
     el("div", { className: "pos-head" }, el("div", { className: "pos-mark", textContent: "⚖" }), el("div", {}, el("h2", { textContent: "Posicionar serie" }), el("p", { textContent: "Elige una serie y compárala con otras para calcular su nota." })), el("button", { className: "btn-mini", type: "button", textContent: "Separar notas iguales", title: "Ordenar series que tienen la misma nota", onclick: abrirSeparadorEmpates })),
     el("div", { className: "pos-selector-toolbar" }, buscador, estado, genero, orden),
-    tratarGrupos,
     lista, mensaje,
     el("div", { className: "pos-help" }, el("strong", { textContent: `${sinNota.length} sin valorar` }), " · ", cuenta, " · Pulsa una tarjeta (o Enter en el buscador) para comenzar. También puedes recolocar una serie ya valorada."),
     el("div", { className: "pos-actions" }, cerrar)
@@ -2061,6 +2118,17 @@ function elegirRivalPara(s, lo, hi, saltados = s.saltados) {
   return null;
 }
 
+function precalentarSiguientes(s) {
+  const r = s.rivalIdx;
+  if (r == null || !s.rival) return;
+  const sig = [
+    elegirRivalPara(s, s.lo, r - 1),                               // si el candidato gusta más
+    elegirRivalPara(s, r + 1, s.hi),                               // si gusta menos
+    elegirRivalPara(s, s.lo, s.hi, [...s.saltados, s.rival.row])   // si se salta este rival
+  ];
+  precalentarPortadas(sig.filter(Boolean).map(x => x.item));
+}
+
 // Nota estimada con lo que ya se sabe: el candidato está por debajo de grupos[lo-1]
 // y por encima de grupos[hi+1]. El valor se calcula con la misma función que decide
 // la nota final, para que lo que se muestra en vivo y lo que se guarda coincidan
@@ -2071,17 +2139,6 @@ function estimacionActual(s) {
   const sup = s.lo > 0 ? s.grupos[s.lo - 1].score : 10;
   const inf = s.hi + 1 < s.grupos.length ? s.grupos[s.hi + 1].score : 0.1;
   return { sup, inf, nota: calcularNotaPosicion(s) };
-}
-
-function precalentarSiguientes(s) {
-  const r = s.rivalIdx;
-  if (r == null || !s.rival) return;
-  const sig = [
-    elegirRivalPara(s, s.lo, r - 1),                               // si el candidato gusta más
-    elegirRivalPara(s, r + 1, s.hi),                               // si gusta menos
-    elegirRivalPara(s, s.lo, s.hi, [...s.saltados, s.rival.row])   // si se salta este rival
-  ];
-  precalentarPortadas(sig.filter(Boolean).map(x => x.item));
 }
 
 function calcularNotaPosicion(s) {
@@ -2128,18 +2185,8 @@ function posicionTerminada(s) {
   return s.lo > s.hi;
 }
 
-// Foto del estado de la búsqueda antes de cada respuesta, para poder deshacer.
-function instantaneaPos(s) {
-  return { lo: s.lo, hi: s.hi, igualGrupo: s.igualGrupo, saltados: s.saltados.slice(), comparaciones: s.comparaciones };
-}
-
-function deshacerPosicionamiento() {
-  const s = posicionState;
-  if (!s?.historial?.length) return;
-  Object.assign(s, s.historial.pop(), { rival: null });
-  mostrarComparacion();
-}
-
+// Pantalla de comparación común al posicionador y al separador de empates.
+// Las portadas son clicables, hay atajos de teclado y se puede deshacer.
 function pantallaComparacion(o) {
   pantallaNueva();
   const tit = (d) => posicionTitulo(d.anime);
@@ -2192,14 +2239,6 @@ function pantallaComparacion(o) {
   dlgPosicionarEl.focus({ preventScroll: true });
 }
 
-function saltarRivalPosicion() {
-  const s = posicionState; if (!s?.rival) return;
-  s.historial.push(instantaneaPos(s));
-  if (!s.saltados.includes(s.rival.row)) s.saltados.push(s.rival.row);  // no repetir el mismo rival
-  s.rival = null;
-  mostrarComparacion();
-}
-
 function mostrarComparacion() {
   const s = posicionState;
   const r = s.igualGrupo != null ? null : elegirRivalPara(s, s.lo, s.hi);
@@ -2241,6 +2280,10 @@ function mostrarComparacion() {
   });
 }
 
+function instantaneaPos(s) {
+  return { lo: s.lo, hi: s.hi, igualGrupo: s.igualGrupo, saltados: s.saltados.slice(), comparaciones: s.comparaciones };
+}
+
 async function responderPosicionamiento(tipo) {
   const s = posicionState; if (!s?.rival) return;
   const grupoIdx = s.rivalIdx;
@@ -2260,6 +2303,20 @@ async function responderPosicionamiento(tipo) {
   s.rival = null;
   if (posicionTerminada(s)) await finalizarPosicionamiento();
   else mostrarComparacion();
+}
+
+function saltarRivalPosicion() {
+  const s = posicionState; if (!s?.rival) return;
+  s.historial.push(instantaneaPos(s));
+  if (!s.saltados.includes(s.rival.row)) s.saltados.push(s.rival.row);  // no repetir el mismo rival
+  s.rival = null;
+  mostrarComparacion();
+}
+
+function deshacerPosicionamiento() {
+  const s = posicionState; if (!s?.historial?.length) return;
+  Object.assign(s, s.historial.pop(), { rival: null });
+  mostrarComparacion();
 }
 
 function sFinalizarPosicionamientoSinComparar() {
@@ -2304,7 +2361,7 @@ async function finalizarPosicionamiento() {
     if (volverAElegir) abrirPosicionador(); else dlgPosicionarEl.close();
     render();
     toast("Posicionamiento guardado localmente");
-    guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "score", valor: anime.score })
+    guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "score", valor: anime.score, identidad: identidadDe(anime) })
       .then(ok => toast(ok ? "Posicionamiento sincronizado" : "No se pudo sincronizar con Google Sheets"))
       .catch(() => toast("No se pudo sincronizar el posicionamiento"));
   };
@@ -2341,10 +2398,11 @@ async function finalizarPosicionamiento() {
   dlgPosicionarEl.focus({ preventScroll: true });
 }
 
+
 // --- Separador de empates ------------------------------------------------------
 // Ordena únicamente las series que comparten una misma décima. La nota sigue
 // siendo una nota decimal real: al terminar, las series se reparten entre las
-// décimas libres que hay entre las notas vecinas, sin cruzar a otras series.
+// décimas libres del hueco que dejan sus vecinas, sin cruzar a otras series.
 let empateState = null;
 
 // Series que participan en "Separar notas iguales": se excluyen las marcadas como
@@ -2400,7 +2458,10 @@ function mostrarSelectorEmpate(grupos) {
 
 function iniciarSeparacionEmpate(score) {
   const validas = seriesParaSeparar();
-  const grupo = validas.filter(a => { const n = notaNumero(a); return n != null && notaRedondeada(n) === score; });
+  const grupo = validas.filter(a => {
+    const n = notaNumero(a);
+    return n != null && notaRedondeada(n) === score;
+  });
   if (grupo.length < 2) return;
   empateState = {
     score,
@@ -2415,6 +2476,9 @@ function iniciarSeparacionEmpate(score) {
   prepararMergeEmpate();
 }
 
+// Union-find con compresión de caminos: sirve para agrupar las series que el
+// usuario ha marcado como "me gustan igual", de forma que acaben con la misma
+// nota sin importar cuántas comparaciones intermedias se hayan hecho.
 function empateRaiz(s, row) {
   while (s.padre.get(row) !== row) {
     s.padre.set(row, s.padre.get(s.padre.get(row)));
@@ -2475,26 +2539,19 @@ function siguienteMergeEmpate() {
   mostrarComparacionEmpate(a, b);
 }
 
-// Foto del estado del merge antes de cada respuesta, para poder deshacer.
 function instantaneaEmpate(s) {
   const c = (x) => (x ? x.slice() : x);
   return {
     runs: s.runs.map(c), nextRuns: s.nextRuns.map(c), runIndex: s.runIndex,
-    currentLeft: c(s.currentLeft),
-    currentRight: c(s.currentRight),
-    merged: c(s.merged),
-    leftIndex: s.leftIndex, rightIndex: s.rightIndex,
-    comparaciones: s.comparaciones, padre: new Map(s.padre)
+    currentLeft: c(s.currentLeft), currentRight: c(s.currentRight), merged: c(s.merged),
+    leftIndex: s.leftIndex, rightIndex: s.rightIndex, comparaciones: s.comparaciones,
+    padre: new Map(s.padre)
   };
 }
 
 function deshacerEmpate() {
-  const s = empateState;
-  if (!s?.historial?.length) return;
+  const s = empateState; if (!s?.historial?.length) return;
   Object.assign(s, s.historial.pop());
-  // siguienteMergeEmpate() en vez de mostrarComparacionEmpate() directamente: la
-  // primera vuelve a interpretar el estado restaurado y cierra el reparto si ya no
-  // quedan comparaciones; la segunda da por hecho que currentLeft/Right existen.
   siguienteMergeEmpate();
 }
 
@@ -2552,11 +2609,17 @@ function agruparEscalonesEmpate(s) {
   return escalones;
 }
 
-// Reparte las décimas para N escalones SIN salir del hueco que dejan las
-// series vecinas: la nota inmediatamente inferior y la inmediatamente superior
-// al empate (de otras series) son un muro que no se cruza. Si caben, se elige
-// el bloque consecutivo más centrado en la nota original; si no caben, se
-// reparten por todo el hueco y algunos escalones seguirán empatados.
+// Reparte las décimas para N escalones SIN cruzar a las series vecinas: la nota
+// inmediatamente inferior y la inmediatamente superior al empate son el orden
+// que ya respeta el resto de la lista. Lo que sí se permite es COMPARTIR su nota
+// (repetir puntuación), porque repetir no contradice ese orden; solo lo
+// contradica pasarse. Por eso el hueco va de la vecina inferior a la vecina
+// superior, ambas incluidas, en vez de dejar fuera la décima pegada a cada una.
+// Así el hueco siempre contiene la nota original, y con 2+ escalones siempre hay
+// algún cambio: "Sin cambios de nota" solo puede significar "todas iguales".
+// Si caben, se elige el bloque consecutivo más centrado en la nota original; si
+// no caben, se reparten por todo el hueco y algunos escalones seguirán empatados
+// (repetir nota es normal: también lo hace el separador de empates).
 // Devuelve las notas en décimas, del mejor escalón al peor.
 function calcularRepartoEmpate(s, nEscalones) {
   const filasGrupo = new Set(s.items.map(a => a.row));
@@ -2636,7 +2699,7 @@ function finalizarSeparacionEmpate() {
     dlgPosicionarEl.close();
     render();
     toast(`${aCambiar.length} series ordenadas por nota`);
-    Promise.all(aCambiar.map(c => guardar({ type: "UPDATE_ANIME", row: c.anime.row, campo: "score", valor: c.anime.score })))
+    Promise.all(aCambiar.map(c => guardar({ type: "UPDATE_ANIME", row: c.anime.row, campo: "score", valor: c.anime.score, identidad: identidadDe(c.anime) })))
       .then(resultados => { if (resultados.some(ok => !ok)) toast("Algunas notas no pudieron sincronizarse con Google Sheets"); })
       .catch(() => toast("No se pudo sincronizar alguna nota"));
   });
@@ -2657,84 +2720,19 @@ function finalizarSeparacionEmpate() {
 
 // --- Cabecera: modo edición y herramientas -------------------------------------
 
+const btnAgruparEl = $("btnAgrupar");
+if (btnAgruparEl) btnAgruparEl.addEventListener("click", (e) => {
+  modoAgrupar = !modoAgrupar; seleccionAgrupar.clear(); e.currentTarget.setAttribute("aria-pressed", String(modoAgrupar));
+  if (modoAgrupar) { modoEdicion = false; $("btnEdicion").setAttribute("aria-pressed", "false"); toast("Selecciona las series que quieras agrupar"); } else toast("Selección de grupos cerrada");
+  pintarBarraAgrupar(); render();
+});
+
 $("btnEdicion").addEventListener("click", (e) => {
   modoEdicion = !modoEdicion;
   e.currentTarget.setAttribute("aria-pressed", String(modoEdicion));
   toast(modoEdicion ? "Modo edición activado" : "Modo edición desactivado");
   pintarBarraMover();
   render();
-});
-
-$("btnAgrupar").addEventListener("click", (e) => {
-  modoAgrupar = !modoAgrupar;
-  seleccionAgrupar.clear();
-  e.currentTarget.setAttribute("aria-pressed", String(modoAgrupar));
-  if (modoAgrupar) {
-    modoEdicion = false;
-    $("btnEdicion").setAttribute("aria-pressed", "false");
-    toast("Selecciona las series que quieras agrupar");
-  } else {
-    toast("Selección de grupos cerrada");
-  }
-  pintarBarraAgrupar();
-  render();
-});
-
-// --- Otras páginas fuente (BETA): las recetas se crean en la extensión y se pegan aquí ------------
-const fuentesStatusEl = $("fuentesStatus");
-async function cargarFuentes() {
-  const r = await enviarMensaje({ type: "GET_FUENTES" });
-  const nuevas = r?.fuentes || [];
-  const clave = (a) => JSON.stringify(a.map((x) => [x.origen, x.patron, x.activa, x.capitulo]));
-  const cambio = clave(nuevas) !== clave(fuentesCache);
-  fuentesCache = nuevas;
-  if (cambio && todosLosAnimes.length) render(); // el botón ⏭ de las series de otras webs depende de estas fuentes
-  const listas = (await enviarMensaje({ type: "GET_LISTAS" }))?.listas || [];
-  const cont = $("fuentesLista");
-  cont.innerHTML = "";
-  if (!nuevas.length) cont.append(el("p", { className: "ayuda-opciones", textContent: "Aún no hay ninguna página fuente en esta app." }));
-  for (const f of nuevas) {
-    const selLista = el("select", { ariaLabel: `Lista para ${f.nombre}`, title: "Lista donde se registran las series de esta web" });
-    selLista.append(el("option", { value: "", textContent: "Lista abierta" }));
-    for (const l of listas) selLista.append(el("option", { value: l.id, textContent: l.name }));
-    if (f.listaId && !listas.some((l) => l.id === f.listaId)) selLista.append(el("option", { value: f.listaId, textContent: "(lista borrada)" }));
-    selLista.value = f.listaId || "";
-    selLista.addEventListener("change", async () => {
-      const x = await enviarMensaje({ type: "ACTUALIZAR_FUENTE", id: f.id, lista: selLista.value });
-      if (!x?.ok) { selLista.value = f.listaId || ""; toast(mensajeError(x?.error || "error desconocido")); } else { f.listaId = selLista.value; toast("Lista asignada"); }
-    });
-    const sw = el("input", { type: "checkbox", id: `fuente_${f.id}` });
-    sw.checked = f.activa !== false;
-    sw.addEventListener("change", async () => {
-      const x = await enviarMensaje({ type: "ACTUALIZAR_FUENTE", id: f.id, activa: sw.checked });
-      if (!x?.ok) { sw.checked = !sw.checked; toast(mensajeError(x?.error || "error desconocido")); } else cargarFuentes();
-    });
-    const borrar = el("button", { className: "btn-mini peligro", type: "button", textContent: "Borrar" });
-    borrar.addEventListener("click", async () => {
-      if (!confirm(`¿Quitar la página fuente «${f.nombre}»? Las series ya registradas se quedan en tu lista.`)) return;
-      const x = await enviarMensaje({ type: "BORRAR_FUENTE", id: f.id });
-      if (!x?.ok) { toast(mensajeError(x?.error || "error desconocido")); return; }
-      cargarFuentes();
-    });
-    cont.append(el("div", { className: "ajuste ajuste-fuente" },
-      el("label", { className: "ajuste-nombre", htmlFor: `fuente_${f.id}` }, f.nombre, el("small", { textContent: f.origen })),
-      el("label", { className: "switch" }, sw, el("span", { className: "switch-track" })),
-      selLista, borrar));
-  }
-}
-$("fuentesPortapapeles").addEventListener("click", async () => {
-  try { $("fuentesPegar").value = await navigator.clipboard.readText(); } catch (e) { fuentesStatusEl.textContent = "No se pudo leer el portapapeles: pega el texto a mano en el cuadro."; return; }
-  $("fuentesImportar").click();
-});
-$("fuentesImportar").addEventListener("click", async () => {
-  const texto = $("fuentesPegar").value.trim();
-  if (!texto) { fuentesStatusEl.textContent = "Pega primero lo copiado en la extensión."; return; }
-  const r = await enviarMensaje({ type: "IMPORTAR_FUENTES", texto });
-  if (!r?.ok) { fuentesStatusEl.textContent = mensajeError(r?.error || "error desconocido"); return; }
-  $("fuentesPegar").value = "";
-  fuentesStatusEl.textContent = `Importada${r.total === 1 ? "" : "s"} ${r.total} página${r.total === 1 ? "" : "s"} fuente. Si alguna debe ir a otra lista, elígela abajo.`;
-  toast("Páginas fuente importadas");
-  cargarFuentes();
 });
 
 // --- Opciones: pestañas y buscador de ajustes ------------------------------------------------
@@ -2782,7 +2780,7 @@ $("opcionesBuscar").addEventListener("keydown", (e) => { if (e.key === "Escape" 
 seleccionarPestanaOpciones(pestanaOpciones, false);
 
 function setHerramientas(abierto, pestana) {
-  if (abierto) cargarFuentes();
+  if (abierto) cargarFuentes(); // las portadas de las series pueden haber cambiado desde la última vez
   if (abierto) { if (pestana) seleccionarPestanaOpciones(pestana); if ($("opcionesBuscar").value) { $("opcionesBuscar").value = ""; filtrarOpciones(); } }
   $("herramientas").hidden = !abierto;
   $("btnHerramientas").setAttribute("aria-expanded", String(abierto));
@@ -2861,12 +2859,100 @@ function preguntarMismaSerie({ nuevaFila, candidatos }) {
   });
 }
 
+// --- «+» con enlaces de otras webs (páginas fuente) -----------------------------------------
+// Se descarga la página (el popup tiene permiso para esa web), se lee con los selectores de la receta y se registra
+// igual que si se abriera el capítulo. Si la web se dibuja con JavaScript no hay nada que leer en el HTML: se abre
+// la página y fuente.js la registra sola (con la portada ya dibujada).
+const slugTitulo = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+function leerPaginaFuente(f, url, html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const sel = f.selectores || {};
+  const q = (s) => { try { return s ? doc.querySelector(s) : null; } catch (e) { return null; } };
+  const abs = (u, base) => urlSegura((() => { try { return new URL(u, base).href; } catch (e) { return ""; } })());
+  const imagen = (el, base) => {
+    if (!el) return "";
+    const im = el.tagName === "IMG" ? el : (el.querySelector && el.querySelector("img"));
+    if (!im) return "";
+    let s = im.getAttribute("src") || im.getAttribute("data-src") || im.getAttribute("data-lazy-src") || "";
+    if (!s || s.startsWith("data:")) s = (im.getAttribute("srcset") || "").split(",")[0].trim().split(" ")[0];
+    return s ? abs(s, base) : "";
+  };
+  const titulo = (q(sel.titulo)?.textContent || "").replace(/\s+/g, " ").trim();
+  const enlace = q(sel.serie)?.closest?.("a");
+  let serieUrl = enlace && enlace.getAttribute("href") ? abs(enlace.getAttribute("href"), url) : "";
+  if (!serieUrl) {
+    const segs = new URL(url).pathname.split("/").filter(Boolean);
+    serieUrl = segs.length >= 2 && /^\d+$/.test(segs[segs.length - 1]) ? `${new URL(url).origin}/${segs.slice(0, -1).join("/")}/` : url;
+  }
+  const og = doc.querySelector('meta[property="og:image"]')?.content || "";
+  return { titulo, serieUrl: serieUrl.split("#")[0], cover: imagen(q(sel.portada), url), og: og ? abs(og, url) : "", doc };
+}
+async function agregarDesdeFuente(f, url) {
+  let u;
+  try { u = new URL(url); } catch (e) { agregarStatusEl.textContent = "Esa dirección no es válida."; return; }
+  let esCap = false;
+  try { esCap = new RegExp(f.patron).test(u.pathname); } catch (e) {}
+  agregarBtnEl.disabled = true;
+  agregarStatusEl.textContent = "Leyendo la página…";
+  let datos = null;
+  try {
+    const r = await fetch(url, { credentials: "include" });
+    if (r.ok) datos = leerPaginaFuente(f, url, await r.text());
+  } catch (e) {}
+  if (!datos || !datos.titulo) {
+    agregarBtnEl.disabled = false;
+    if (esCap && urlSegura(url)) {
+      window.open(urlSegura(url), "_blank", "noopener");
+      agregarStatusEl.textContent = `«${f.nombre}» se dibuja con JavaScript y no se puede leer desde aquí. Se ha abierto la página: el capítulo se registrará solo al cargarse.`;
+    } else {
+      agregarStatusEl.textContent = `No se encontró el título en esa página. Pega la dirección de un capítulo de «${f.nombre}».`;
+    }
+    return;
+  }
+  // Portada: la de esta página; si no, la de la página de la serie (selector guardado) y, por último, og:image
+  let cover = datos.cover;
+  if (!cover && datos.serieUrl && datos.serieUrl !== url && datos.serieUrl.startsWith(f.origen + "/")) {
+    agregarStatusEl.textContent = "Buscando la portada…";
+    try {
+      const r = await fetch(datos.serieUrl, { credentials: "include" });
+      if (r.ok) {
+        const d2 = leerPaginaFuente({ ...f, selectores: { ...f.selectores, portada: f.selectores?.portadaSerie || "" } }, datos.serieUrl, await r.text());
+        cover = d2.cover || d2.og;
+      }
+    } catch (e) {}
+  }
+  if (!cover) cover = datos.og;
+  const base = { type: "EPISODIO_DETECTADO", slug: slugTitulo(datos.titulo), episodeUrl: esCap ? url.split("#")[0] : "", title: datos.titulo, url: datos.serieUrl, score: "", description: "", cover, listaId: f.listaId || undefined };
+  agregarStatusEl.textContent = "Añadiendo…";
+  let res = await enviarMensaje(base);
+  let vinculada = false, titulo = datos.titulo;
+  if (res?.ok && res.pregunta) {
+    agregarStatusEl.textContent = "Esperando tu respuesta…";
+    const r = await preguntarMismaSerie(res.pregunta);
+    if (!r) { agregarBtnEl.disabled = false; agregarStatusEl.textContent = "No se ha añadido nada. Vuelve a pegar el enlace cuando quieras decidir."; return; }
+    res = await enviarMensaje({ type: "RESOLVER_SECUELA", decision: r.decision, slug: res.pregunta.slug, existingUrl: r.candidato?.url || "", existingTitle: r.candidato?.title || "", nuevaFila: res.pregunta.nuevaFila, listaId: f.listaId || undefined });
+    vinculada = r.decision === "misma";
+    titulo = (vinculada ? r.candidato?.title : res.pregunta?.nuevaFila?.title) || titulo;
+  }
+  agregarBtnEl.disabled = false;
+  if (!res || !res.ok) { agregarStatusEl.textContent = mensajeError(res?.error || "error desconocido"); return; }
+  const destino = f.listaId ? (listasCache.find((l) => l.id === f.listaId)?.name || "") : "";
+  agregarStatusEl.textContent = (vinculada ? `Marcada como viendo: ${titulo}` : `Añadido: ${titulo}`) + (destino ? ` (en «${destino}»)` : "");
+  agregarUrlEl.value = "";
+  toast(vinculada ? "Serie actualizada" : "Serie añadida");
+  cargar();
+}
+
 async function agregarAnime() {
   const url = agregarUrlEl.value.trim();
   if (!url) { agregarStatusEl.textContent = "Pega primero el enlace."; return; }
+  const fuente = fuenteDe(url); // enlace de una página fuente añadida en Opciones
+  if (fuente) { await agregarDesdeFuente(fuente, url); return; }
   agregarBtnEl.disabled = true;
   agregarStatusEl.textContent = "Buscando título y portada…";
   let res = await enviarMensaje({ type: "REGISTER_ANIME", url });
+  let titulo = res?.title || "";
+  let vinculada = !!res?.actualizada;
 
   if (res?.ok && res.pregunta) {
     agregarStatusEl.textContent = "Esperando tu respuesta…";
@@ -2882,42 +2968,19 @@ async function agregarAnime() {
       slug: res.pregunta.slug,
       existingUrl: r.candidato?.url || "",
       existingTitle: r.candidato?.title || "",
-      nuevaFila: res.pregunta.nuevaFila,
-      listaId: res.pregunta.listaId || undefined
+      nuevaFila: res.pregunta.nuevaFila
     });
+    vinculada = r.decision === "misma";
+    titulo = (vinculada ? r.candidato?.title : res.pregunta?.nuevaFila?.title) || titulo;
   }
 
   agregarBtnEl.disabled = false;
   if (!res || !res.ok) { agregarStatusEl.textContent = mensajeError(res?.error || "error desconocido"); return; }
-  agregarStatusEl.textContent = (res.vinculada ? `Marcada como viendo: ${res.title}` : `Añadido: ${res.title}`) + (res.listaNombre ? ` (en «${res.listaNombre}»)` : "");
+  agregarStatusEl.textContent = vinculada ? `Marcada como viendo: ${titulo}` : `Añadido: ${titulo}`;
   agregarUrlEl.value = "";
-  toast(res.vinculada ? "Serie actualizada" : "Anime añadido");
+  toast(vinculada ? "Serie actualizada" : "Anime añadido");
   cargar();
 }
-// --- Compartir desde Android: «Compartir → AnimeAV1 Tracker» en un capítulo de animeav1.com ---------
-// El manifest registra la app como destino de «Compartir» (share_target) y Android la abre con
-// ?title=...&text=...&url=...; el enlace puede venir en cualquiera de los tres. Se registra igual que
-// al pegarlo en «Añadir»: serie nueva, o «viendo» + último capítulo si ya estaba (con la pregunta
-// «¿Es la misma serie?» si parece otra temporada).
-async function procesarCompartido() {
-  let p;
-  try { p = new URL(location.href).searchParams; } catch (e) { return; }
-  const textos = ["url", "text", "title"].map((k) => p.get(k) || "");
-  if (!textos.some(Boolean)) return;
-  try { history.replaceState(null, "", location.pathname); } catch (e) {} // recargar no debe volver a registrarlo
-  const todo = textos.join(" ");
-  let enlace = todo.match(/https?:\/\/(?:www\.)?animeav1\.com\/media\/[^\s"'<>]+/i)?.[0];
-  if (!enlace) { // enlace de una página fuente añadida en Opciones (beta)
-    const fuentes = (await enviarMensaje({ type: "GET_FUENTES" }))?.fuentes || [];
-    enlace = (todo.match(/https?:\/\/[^\s"'<>]+/gi) || []).find((u) => fuentes.some((f) => f.activa !== false && u.startsWith(f.origen + "/")));
-  }
-  if (!enlace) { toast("Ese enlace no es de animeav1.com ni de una página fuente añadida"); return; }
-  if (!configActual) { toast("Primero conecta una hoja o crea una lista local"); return; }
-  setAgregarPanel(true);
-  agregarUrlEl.value = enlace;
-  await agregarAnime();
-}
-
 agregarBtnEl.addEventListener("click", agregarAnime);
 agregarUrlEl.addEventListener("keydown", (e) => { if (e.key === "Enter") agregarAnime(); });
 
@@ -2942,9 +3005,9 @@ $("btnListas").addEventListener("click", () => setListasPanel(listasPanelEl.hidd
 const tituloListaEl = $("tituloLista");
 const atajosListasEl = $("atajosListas");
 function listasFijadas() {
-  try { const a = JSON.parse(localStorage.getItem("listasFijadas") || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; }
+  const a = leerJSONLocal("listasFijadas", []); return Array.isArray(a) ? a : [];
 }
-function guardarListasFijadas(a) { try { localStorage.setItem("listasFijadas", JSON.stringify(a)); } catch (e) {} }
+function guardarListasFijadas(a) { guardarJSONLocal("listasFijadas", a); }
 function alternarListaFijada(id) {
   const a = listasFijadas(), i = a.indexOf(id);
   if (i >= 0) a.splice(i, 1); else a.push(id);
@@ -2952,7 +3015,7 @@ function alternarListaFijada(id) {
 }
 // Orden de las listas (solo en este dispositivo): se cambia con ▲▼ en Listas y vale para el selector de la cabecera
 function ordenListasGuardado() {
-  try { const a = JSON.parse(localStorage.getItem("ordenListas") || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; }
+  const a = leerJSONLocal("ordenListas", []); return Array.isArray(a) ? a : [];
 }
 function ordenarListas(listas) {
   const o = ordenListasGuardado();
@@ -2964,7 +3027,7 @@ function moverOrdenLista(listas, id, d) {
   const i = ids.indexOf(id), j = i + d;
   if (i < 0 || j < 0 || j >= ids.length) return;
   [ids[i], ids[j]] = [ids[j], ids[i]];
-  try { localStorage.setItem("ordenListas", JSON.stringify(ids)); } catch (e) {}
+  guardarJSONLocal("ordenListas", ids);
 }
 let listasCache = []; // listas guardadas (para «Mover a…» en el modo edición)
 async function refrescarCabeceraListas() {
@@ -3243,10 +3306,14 @@ async function cargarListasPanel() {
       if (l.rol === "propietario") {
         nubeBtn = el("button", { className: "btn-mini", type: "button", textContent: "Compartir", title: "Dar acceso a otras cuentas de Google" });
         cajaCompartir = el("div", { className: "nube-compartir", hidden: true });
-        nubeBtn.addEventListener("click", () => { if (cajaCompartir.hidden) abrirCompartir(l, cajaCompartir); else cajaCompartir.hidden = true; });
+        cajaCompartir.id = `compartir-${l.id}`;
+        nubeBtn.setAttribute("aria-expanded", "false"); nubeBtn.setAttribute("aria-controls", cajaCompartir.id);
+        nubeBtn.addEventListener("click", () => { if (cajaCompartir.hidden) abrirCompartir(l, cajaCompartir); else cajaCompartir.hidden = true; nubeBtn.setAttribute("aria-expanded", String(!cajaCompartir.hidden)); });
         enlaceBtn = el("button", { className: "btn-mini", type: "button", textContent: "🌐 Enlace público", title: "Generar un enlace de solo lectura para enseñar la lista sin que el otro tenga cuenta" });
         cajaEnlace = el("div", { className: "nube-compartir", hidden: true });
-        enlaceBtn.addEventListener("click", () => { if (cajaEnlace.hidden) abrirEnlacePublico(l, cajaEnlace); else cajaEnlace.hidden = true; });
+        cajaEnlace.id = `enlace-${l.id}`;
+        enlaceBtn.setAttribute("aria-expanded", "false"); enlaceBtn.setAttribute("aria-controls", cajaEnlace.id);
+        enlaceBtn.addEventListener("click", () => { if (cajaEnlace.hidden) abrirEnlacePublico(l, cajaEnlace); else cajaEnlace.hidden = true; enlaceBtn.setAttribute("aria-expanded", String(!cajaEnlace.hidden)); });
       }
     } else {
       nubeBtn = el("button", { className: "btn-mini", type: "button", textContent: "A la nube", title: "Subir una copia de esta lista a la nube (la original no cambia)" });
@@ -3270,7 +3337,9 @@ async function cargarListasPanel() {
     } else if (l.tipo === "nube" ? l.rol !== "lectura" : l.tipo !== "local") {
       const vb = el("button", { className: "btn-mini", type: "button", textContent: "🔗 Vincular…", title: l.tipo === "nube" ? "Vincular con una hoja de Google" : "Vincular con una lista de la nube" });
       cajaVinculo = el("div", { className: "nube-compartir", hidden: true });
-      vb.addEventListener("click", () => { if (cajaVinculo.hidden) abrirVincular(l, listas, cajaVinculo); else cajaVinculo.hidden = true; });
+      cajaVinculo.id = `vinculo-${l.id}`;
+      vb.setAttribute("aria-expanded", "false"); vb.setAttribute("aria-controls", cajaVinculo.id);
+      vb.addEventListener("click", () => { if (cajaVinculo.hidden) abrirVincular(l, listas, cajaVinculo); else cajaVinculo.hidden = true; vb.setAttribute("aria-expanded", String(!cajaVinculo.hidden)); });
       vinculoBtns = [vb];
     }
     const etiquetaVinculo = par ? el("span", { className: "etiqueta-local etiqueta-vinculo", textContent: "🔗 " + par.name, title: `Vinculada con «${par.name}»` }) : null;
@@ -3280,9 +3349,11 @@ async function cargarListasPanel() {
     fijarBtn.addEventListener("click", () => { alternarListaFijada(l.id); cargarListasPanel(); });
     const menu = el("div", { className: "lista-menu", hidden: !menusListaAbiertos.has(l.id) },
       subir, bajar, renombrarBtn, fijarBtn, nubeBtn, enlaceBtn, ...vinculoBtns, (l.tipo === "local" || l.tipo === "nube" || l.activa) ? exportarBtn : null);
-    const engranaje = el("button", { className: "icon-btn btn-engranaje", type: "button", title: "Más opciones de la lista", ariaLabel: "Más opciones de la lista" });
+    menu.id = `menu-lista-${l.id}`;
+    const engranaje = el("button", { className: "icon-btn btn-engranaje", type: "button", title: "Más opciones de la lista", ariaLabel: `Más opciones de la lista ${l.name}` });
     engranaje.innerHTML = SVG_ENGRANAJE;
     engranaje.setAttribute("aria-expanded", String(!menu.hidden));
+    engranaje.setAttribute("aria-controls", menu.id);
     engranaje.addEventListener("click", () => {
       menu.hidden = !menu.hidden;
       if (menu.hidden) menusListaAbiertos.delete(l.id); else menusListaAbiertos.add(l.id);
@@ -3331,6 +3402,8 @@ const nubeNombreEl = $("nubeNombre");
 const nubeStatusEl = $("nubeStatus");
 const nubeListasEl = $("nubeListas");
 
+const LOGO_GOOGLE = '<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.9 6.1C12.4 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.1-10.1 7.1-17.5z"/><path fill="#FBBC05" d="M10.5 28.7A14.5 14.5 0 0 1 9.5 24c0-1.6.3-3.2.8-4.7l-7.9-6.1A24 24 0 0 0 0 24c0 3.9.9 7.5 2.6 10.8l7.9-6.1z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.5-5.8c-2.1 1.4-4.9 2.3-8.4 2.3-6.3 0-11.6-4.1-13.5-9.8l-7.9 6.1C6.5 42.6 14.6 48 24 48z"/></svg>';
+
 // Aviso sobre la última sincronización al abrir una lista de la nube (la lista se muestra igualmente)
 // Resultado de la sincronización que se lanzó al abrir la lista (la lista ya se ha enseñado con lo guardado):
 // si llegaron cambios de otros dispositivos se repinta, y si falló se avisa.
@@ -3338,7 +3411,7 @@ async function esperarSyncNube(id) {
   const r = await enviarMensaje({ type: "NUBE_ESPERAR_SYNC", id });
   if (!r?.ok || !r.nube) return;
   avisoNube(r.nube);
-  if (r.nube.ok && r.nube.cambios > 0 && configActual?.listaId === id) cargar({ sinSync: true });
+  if (r.nube.ok && r.nube.cambios > 0 && configActual?.listaId === id) cargar({ sinSync: true }).then(() => avisoNube(r.nube));
 }
 
 // Cambios de otros dispositivos: se miran al volver a la ventana y cada 30 s mientras está a la vista
@@ -3352,13 +3425,20 @@ async function refrescarNubeSiToca(alVolver) {
   ultimoRefrescoNube = Date.now();
   const id = configActual.listaId;
   const r = await enviarMensaje({ type: "NUBE_SINCRONIZAR", id });
-  if (r?.ok && r.cambios > 0 && configActual?.listaId === id) cargar({ sinSync: true });
+  if (r?.ok && r.cambios > 0 && configActual?.listaId === id) await cargar({ sinSync: true });
+  if (r?.ok && r.conflictos?.length) avisoNube({ ok: true, conflictos: r.conflictos.length, conflictosTotal: r.conflictosTotal });
 }
 document.addEventListener("visibilitychange", () => refrescarNubeSiToca(true));
 window.addEventListener("focus", () => refrescarNubeSiToca(true));
 setInterval(() => refrescarNubeSiToca(false), 30000);
 
 function avisoNube(n) {
+  if (n?.ok && (n.conflictosTotal || n.conflictos) > 0) {
+    const total = n.conflictosTotal || n.conflictos;
+    mostrarSync(`Conflicto de sincronización: ${total} cambio${total === 1 ? "" : "s"} no se aplicó porque había una versión más reciente en la nube. Tu versión quedó guardada en los datos de la lista y se muestra la de la nube.`,
+      { texto: "Entendido", accion: () => mostrarSync("") });
+    return;
+  }
   if (!n || n.ok) return;
   const e = String(n.error || "");
   if (/NUBE_SESION_CADUCADA/.test(e)) {
@@ -3387,13 +3467,23 @@ async function cargarNubePanel() {
   const est = await enviarMensaje({ type: "NUBE_ESTADO" });
   if (!est?.sesion) {
     nubeAccionesEl.hidden = true;
-    const cont = el("div", { className: "nube-boton-google" });
-    nubeSesionEl.append(el("p", { className: "nube-ayuda", textContent: "Inicia sesión con Google para usar las listas en la nube." }), cont);
-    window.PWA_NUBE.renderBoton(
-      cont,
-      () => { toast("Sesión iniciada"); cargarNubePanel(); cargarListasPanel(); },
-      (e) => { nubeStatusEl.textContent = mensajeError(e?.message || e); }
-    );
+    const btn = el("button", { className: "btn-google", type: "button" });
+    btn.innerHTML = LOGO_GOOGLE + "<span>Continuar con Google</span>";
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      nubeStatusEl.textContent = "Abriendo Google…";
+      const r = await enviarMensaje({ type: "NUBE_LOGIN" });
+      btn.disabled = false;
+      if (!r?.ok) { nubeStatusEl.textContent = mensajeError(r?.error || "error desconocido"); return; }
+      nubeStatusEl.textContent = "";
+      toast("Sesión iniciada");
+      cargarNubePanel(); cargarListasPanel();
+    });
+    const detalles = el("details", { className: "nube-ayuda" },
+      el("summary", { textContent: "¿Google da un error al iniciar sesión?" }),
+      el("p", { textContent: "En Google Cloud Console → Credenciales → tu cliente OAuth de tipo «Aplicación web», añade esta dirección en «URI de redireccionamiento autorizados» (solo hace falta una vez):" }),
+      el("code", { className: "nube-uri", textContent: est?.redirectUri || "" }));
+    nubeSesionEl.append(el("p", { className: "nube-ayuda", textContent: "Inicia sesión con Google para usar las listas en la nube." }), btn, detalles);
     return;
   }
   const salir = el("button", { className: "btn-mini", type: "button", textContent: "Cerrar sesión" });
@@ -3520,7 +3610,7 @@ async function subirListaANube(l, btn) {
   if (!confirm(`¿Subir una copia de «${l.name}» a la nube? La lista original no se modifica. Después podrás usarla desde otros dispositivos y compartirla.`)) return;
   btn.disabled = true;
   toast("Subiendo…");
-  const r = await enviarMensaje({ type: "NUBE_SUBIR", id: l.id });
+  const r = await enviarMensaje({ type: "NUBE_SUBIR", id: l.id, listaId: l.id });
   btn.disabled = false;
   if (!r?.ok) { errorNube(r); return; }
   toast(r.error
@@ -3622,7 +3712,8 @@ async function abrirEnlacePublico(l, caja) {
     caja.append(crear);
     return;
   }
-  const url = r.enlace.url;
+  const url = urlSegura(r.enlace.url);
+  if (!url) { estado.textContent = "El servidor devolvió un enlace no válido; desactívalo y crea uno nuevo."; return; }
   const campo = el("input", { type: "text", readOnly: true, value: url, ariaLabel: "Enlace público de la lista" });
   campo.addEventListener("focus", () => campo.select());
   const copiar = el("button", { className: "btn-mini", type: "button", textContent: "Copiar" });
@@ -3666,33 +3757,14 @@ async function abrirEnlacePublico(l, caja) {
 // --- Configuración: qué Google Sheet se usa -----------------------------------
 
 let configActual = null; // { url, titulo, hoja } o null si aún no se ha elegido hoja
+
 // Listas que no usan Google Sheets (locales y de la nube): las series se guardan en el dispositivo
 const esListaSinSheet = () => configActual?.tipo === "local" || configActual?.tipo === "nube";
-let clientIdActual = ""; // Client ID de OAuth ya guardado en este dispositivo (si lo hay)
 
 function mensajeError(error) {
   const c = String(error);
-  if (c.includes("SIN_RESPUESTA")) return "No se pudo comunicar con la aplicación.";
-  if (c.includes("CONFIGURA_CLIENT_ID_WEB")) return "Falta configurar el Client ID OAuth de tipo Aplicación web en config.js.";
-  if (c.includes("GOOGLE_GIS_NO_CARGA")) return "No se pudo cargar el inicio de sesión de Google. Comprueba tu conexión.";
-  if (c.includes("origin_mismatch") || c.includes("redirect_uri_mismatch")) return "Google ha rechazado este dominio. Añade la URL de esta PWA en los orígenes autorizados del cliente OAuth.";
-  if (c.includes("ENLACE_INVALIDO")) return "Ese enlace no parece de Google Sheets (debe contener «/spreadsheets/d/…»).";
-  if (c.includes("HOJA_NO_ENCONTRADA")) return "No se encuentra esa hoja. Revisa el enlace.";
-  if (c.includes("SIN_PERMISO")) return "Tu cuenta de Google no tiene acceso a esa hoja. Comprueba que está compartida contigo con permiso de edición.";
-  if (c.includes("Error de Sheets API (400)")) return "Google Sheets ha rechazado los datos del grupo. Revisa la hoja y vuelve a intentarlo.";
-  if (c.includes("TOKEN_INVALIDO")) return "La sesión de Google ha caducado. Inténtalo de nuevo.";
-  if (c.includes("NECESITA_INICIO_SESION")) return "Toca el botón para iniciar sesión con Google.";
-  if (c.includes("access_denied")) return "Has cancelado el inicio de sesión de Google.";
-  if (c.includes("ENLACE_ANIME_INVALIDO")) return "Pega un enlace de AnimeAV1 a la ficha de la serie o a uno de sus episodios (animeav1.com/media/…).";
-  if (c.includes("FUENTES_INVALIDAS")) return "Eso no parece lo copiado en la extensión (Opciones > Fuentes > «Copiar páginas fuente para la PWA»).";
-  if (c.includes("SIN_TITULO_FUENTE")) return "No se encontró el título en esa página. Puede que la web se dibuje con JavaScript (la app solo lee el HTML) o que haya que ajustar la página fuente en la extensión.";
-  if (c.includes("FUENTE_NO_ENCONTRADA")) return "Esa página fuente ya no existe.";
-  if (c.includes("NO_SE_PUDO_LEER_LA_PAGINA")) return "No se pudo abrir esa página. Comprueba el enlace o tu conexión.";
-  if (c.includes("SIN_TITULO")) return "No se encontró el título en esa página. ¿Es el enlace correcto?";
-  if (c.includes("FILA_NO_ENCONTRADA")) return "No se encontró la serie registrada. Puede que se haya movido o borrado en la hoja.";
-  if (c.includes("YA_EXISTE")) return "Ese anime ya está en tu lista.";
-  if (c.includes("FILA_CAMBIADA")) return "La fila de la hoja ya no es esa serie (se editó fuera). Recarga la lista y vuelve a intentarlo.";
-  if (c.includes("FALTA_NOMBRE")) return "Ponle un nombre a la lista.";
+  if (c.includes("SIN_RESPUESTA")) return "No se pudo comunicar con la extensión.";
+  if (c.includes("Authorization page could not be loaded") || c.includes("redirect_uri_mismatch")) return "Google ha rechazado el inicio de sesión. Añade la dirección de redireccionamiento que aparece en «¿Google da un error…?» al cliente OAuth web.";
   if (c.includes("YA_VINCULADA")) return "Una de las dos listas ya está vinculada con otra. Desvincúlala primero.";
   if (c.includes("VINCULO_INVALIDO")) return "Solo se puede vincular una hoja de Google con una lista de la nube.";
   if (c.includes("NUBE_LISTA_NO_EXISTE")) return "Esa lista ya no existe en la nube (la borraron o dejó de estar compartida contigo). Puedes quitarla de este dispositivo.";
@@ -3701,7 +3773,28 @@ function mensajeError(error) {
   if (c.includes("SOLO_LECTURA")) return "Esta lista está compartida contigo como solo lectura.";
   if (c.includes("LISTA_YA_EN_DISPOSITIVO")) return "Esa lista ya está en este dispositivo.";
   if (c.includes("YA_ESTA_EN_LA_NUBE")) return "Esa lista ya está en la nube.";
+  if (c.includes("access_denied")) return "Has cancelado el inicio de sesión de Google.";
+  if (c.includes("ENLACE_INVALIDO")) return "Ese enlace no parece de Google Sheets (debe contener «/spreadsheets/d/…»).";
+  if (c.includes("HOJA_NO_ENCONTRADA")) return "No se encuentra esa hoja. Revisa el enlace.";
+  if (c.includes("SIN_PERMISO")) return "Tu cuenta de Google no tiene acceso a esa hoja. Comprueba que está compartida contigo con permiso de edición.";
+  if (c.includes("TOKEN_INVALIDO")) return "La sesión de Google ha caducado. Inténtalo de nuevo.";
+  if (c.includes("No se obtuvo token") || c.includes("The user did not approve")) return "No se pudo iniciar sesión con Google.";
+  if (c.includes("ENLACE_ANIME_INVALIDO")) return "Pega un enlace de AnimeAV1 a la ficha de la serie o a uno de sus episodios (animeav1.com/media/…).";
+  if (c.includes("NO_SE_PUDO_LEER_LA_PAGINA")) return "No se pudo abrir esa página. Comprueba el enlace o tu conexión.";
+  if (c.includes("SIN_TITULO")) return "No se encontró el título en esa página. ¿Es el enlace correcto?";
+  if (c.includes("FILA_NO_ENCONTRADA")) return "No se encontró la serie registrada. Puede que se haya movido o borrado en la hoja.";
+  if (c.includes("YA_EXISTE")) return "Ese anime ya está en tu lista.";
+  if (c.includes("FILA_CAMBIADA")) return "La fila ya no es esa serie (se movió o se editó fuera). Recarga la lista y vuelve a intentarlo.";
+  if (c.includes("SIN_ESPACIO_LOCAL")) return "No queda espacio en el dispositivo para guardar. Borra copias de portadas en Opciones > Datos.";
+  if (c.includes("DATOS_LOCALES_CORRUPTOS")) return "Los datos guardados de esta lista están dañados y no se han sobrescrito (hay una copia de respaldo). Exporta/recupera antes de seguir.";
+  if (c.includes("LISTAS_CORRUPTAS") || c.includes("FUENTES_CORRUPTAS")) return "La configuración guardada está dañada y no se ha sobrescrito (hay una copia de respaldo).";
+  if (c.includes("FALTA_NOMBRE")) return "Ponle un nombre a la lista.";
   if (c.includes("LISTA_NO_ENCONTRADA")) return "Esa lista ya no existe.";
+  if (c.includes("SIN_PERMISO")) return "Falta el permiso de Chrome para esa web.";
+  if (c.includes("PATRON_INVALIDO")) return "El patrón no es una expresión regular válida.";
+  if (c.includes("FALTA_TITULO_FUENTE")) return "El selector del título es obligatorio.";
+  if (c.includes("YA_SOPORTADA")) return "animeav1.com ya funciona sin añadirla.";
+  if (c.includes("URL_INVALIDA")) return "Esa dirección no es válida.";
   if (c.includes("FALTA_TITULO")) return "Escribe el título de la serie.";
   if (c.includes("NO_ES_LISTA_LOCAL")) return "Esto solo está disponible en listas locales.";
   if (c.includes("JSON_INVALIDO")) return "Ese archivo no parece una lista exportada de AnimeAV1 Tracker (.json).";
@@ -3710,7 +3803,6 @@ function mensajeError(error) {
 
 function crearFormConfigBase({ bienvenida }) {
   const input = el("input", { type: "url", placeholder: "https://docs.google.com/spreadsheets/d/…", value: esListaSinSheet() ? "" : (configActual?.url || ""), ariaLabel: "Enlace de tu Google Sheet" });
-  const clientIdInput = el("input", { type: "text", placeholder: "Client ID de OAuth (…apps.googleusercontent.com)", value: clientIdActual || "", ariaLabel: "Client ID de OAuth de Google" });
   const estado = el("div", { className: "estado-txt" });
   const btn = el("button", { className: "btn", type: "button", textContent: bienvenida ? "Conectar y empezar" : "Guardar hoja" });
   if (esListaSinSheet()) estado.textContent = `${configActual.tipo === "nube" ? "Lista en la nube" : "Lista local"} en uso: ${configActual.titulo} (sin Google Sheets). Pega un enlace aquí si prefieres conectar una hoja.`;
@@ -3718,30 +3810,27 @@ function crearFormConfigBase({ bienvenida }) {
 
   async function guardarConfig() {
     const url = input.value.trim();
-    const clientId = clientIdInput.value.trim();
-    if (!clientId) { estado.textContent = "Pega el Client ID de OAuth (tipo Aplicación web)."; return; }
     if (!url) { estado.textContent = "Pega primero el enlace de tu Google Sheet."; return; }
     btn.disabled = true;
     estado.textContent = "Comprobando acceso…";
-    const res = await enviarMensaje({ type: "SAVE_CONFIG", url, clientId });
+    const res = await enviarMensaje({ type: "SAVE_CONFIG", url });
     btn.disabled = false;
     if (!res?.ok) { estado.textContent = mensajeError(res?.error || "Error desconocido"); return; }
     configActual = { url, titulo: res.titulo, hoja: res.hoja };
-    clientIdActual = clientId;
     estado.textContent = `Conectada: ${res.titulo} (pestaña «${res.hoja}»)` + (res.encabezadosCreados ? " · encabezados creados" : "");
     toast("Hoja conectada");
     if (!bienvenida) setHerramientas(false);
     cargar();
   }
   btn.addEventListener("click", guardarConfig);
-  [input, clientIdInput].forEach((i) => i.addEventListener("keydown", (e) => { if (e.key === "Enter") guardarConfig(); }));
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") guardarConfig(); });
 
   return el("div", { className: "config" },
     el("h2", { textContent: bienvenida ? "Conecta tu Google Sheet" : "Hoja de Google Sheets" }),
     el("p", { textContent: bienvenida
-      ? "Usa una hoja tuya (vacía o una copia de la plantilla), comprueba que tu cuenta de Google puede editarla y pega aquí su enlace, junto con el Client ID de OAuth (Aplicación web) de tu proyecto de Google Cloud."
-      : "Cambia aquí la hoja o el Client ID de OAuth. Se guardan solo en este dispositivo." }),
-    clientIdInput, input, btn, estado);
+      ? "Usa una hoja tuya (vacía o una copia de la plantilla), comprueba que tu cuenta de Google puede editarla y pega aquí su enlace."
+      : "Cambia aquí la hoja. Se guarda en la extensión." }),
+    input, btn, estado);
 }
 
 // Primera vez: además de conectar una hoja, se puede empezar con una lista local (sin Google)
@@ -3770,7 +3859,7 @@ function crearBotonCuenta() {
   const btn = el("button", { className: "btn", type: "button", textContent: "Cambiar de cuenta de Google" });
   btn.addEventListener("click", async () => {
     btn.disabled = true;
-    estado.textContent = "";
+    estado.textContent = "Cambiando cuenta…";
     const r = await enviarMensaje({ type: "CAMBIAR_CUENTA" });
     btn.disabled = false;
     if (!r?.ok) { estado.textContent = mensajeError(r?.error || "error desconocido"); return; }
@@ -3790,6 +3879,7 @@ if (guardarPortadasEl) {
   guardarPortadasEl.addEventListener("change", async () => {
     const activado = guardarPortadasEl.checked;
     try { localStorage.setItem("guardarPortadas", String(activado)); } catch (e) {}
+    enviarMensaje({ type: "SET_COVER_STORAGE", enabled: activado });
     aplicarPreferenciaPortadas();
     toast(activado ? "Guardado de portadas activado" : "Guardado de portadas desactivado");
   });
@@ -3802,8 +3892,7 @@ if (borrarPortadasBtn) {
       const cache = await caches.open(COVER_CACHE);
       await cache.keys().then(keys => Promise.all(keys.map(k => cache.delete(k))));
       portadasEnCache.clear();
-      portadaMem.clear();
-      portadaImgs.clear();
+      liberarPortadasMem();
       actualizarContadorPortadas();
       precargarStatusEl.textContent = "Se han borrado las copias locales de las portadas.";
       toast("Portadas locales borradas");
@@ -3822,7 +3911,7 @@ precargarBtn.addEventListener("click", async () => {
     return;
   }
   precargarBtn.disabled = true;
-  const pendientes = todosLosAnimes.filter((a) => a.cover);
+  const pendientes = todosLosAnimes.filter((a) => urlSegura(a.cover));
   const total = pendientes.length;
   const CONCURRENCIA = 8;
   let hechas = 0;
@@ -3877,39 +3966,44 @@ migrateFlvBtn.addEventListener("click", async () => {
 
 // --- Carga inicial -----------------------------------------------------------
 
-// --- Caché de la lista: la app se abre al instante y se actualiza después ---------
+// --- Caché de la lista: el popup se abre al instante y se actualiza después ------
 const syncEl = $("sync");
-// La clave identifica la hoja activa: si cambia (otra hoja u otra hoja de cálculo),
-// la lista cacheada deja de servir y se vuelve a pedir a Google Sheets.
-// Mismo criterio que en la extensión. Ojo: configActual solo tiene {url, titulo, hoja}.
-function claveListaActual() {
-  return configActual ? `${configActual.url}|${configActual.hoja || ""}` : "";
-}
+function claveListaActual() { return configActual ? `${configActual.url}|${configActual.hoja || ""}` : ""; }
 
-function leerListaCache() {
+async function leerListaCache() {
   try {
-    const c = JSON.parse(localStorage.getItem("listaCache") || "null");
-    if (c && c.clave === claveListaActual() && Array.isArray(c.lista) && c.lista.length) return c;
+    const { listaCache } = await chrome.storage.local.get("listaCache");
+    if (listaCache && listaCache.clave === claveListaActual() && Array.isArray(listaCache.lista) && listaCache.lista.length) return listaCache;
   } catch (e) {}
   return null;
 }
 
 let guardarCacheTimer = null;
+let ultimoAvisoCuotaCache = 0;
 function guardarListaCache() {
   clearTimeout(guardarCacheTimer);
   guardarCacheTimer = setTimeout(() => {
     if (!configActual || !todosLosAnimes.length) return;
-    try { localStorage.setItem("listaCache", JSON.stringify({ clave: claveListaActual(), ts: Date.now(), lista: todosLosAnimes })); } catch (e) {}
+    chrome.storage.local.set({ listaCache: { clave: claveListaActual(), ts: Date.now(), lista: todosLosAnimes } })
+      .catch((e) => {
+        console.error("[AnimeAV1 Tracker] No se pudo guardar la copia local de la lista:", e);
+        if (/quota/i.test(String(e?.message || e)) && Date.now() - ultimoAvisoCuotaCache > 60000) {
+          ultimoAvisoCuotaCache = Date.now();
+          toast("Sin espacio para la copia local de la lista; la lista sigue guardada en su sitio");
+        }
+      });
   }, 400);
 }
 
+// `boton`: true = «Reintentar»; { texto, accion } = botón propio; vacío = indicador de carga
 function mostrarSync(texto, boton) {
   if (!syncEl) return;
   syncEl.innerHTML = "";
   if (!texto) { syncEl.hidden = true; return; }
-  if (!boton) syncEl.append(el("div", { className: "spinner mini" }));
+  const b = boton === true ? { texto: "Reintentar", accion: cargar } : (boton && typeof boton === "object" ? boton : null);
+  if (!b) syncEl.append(el("div", { className: "spinner mini" }));
   syncEl.append(el("span", { textContent: texto }));
-  if (boton) syncEl.append(el("button", { className: "btn-mini", type: "button", textContent: boton.texto, onclick: boton.accion }));
+  if (b) syncEl.append(el("button", { className: "btn-mini", type: "button", textContent: b.texto, onclick: b.accion }));
   syncEl.hidden = false;
 }
 
@@ -3925,7 +4019,7 @@ async function cargar(opciones = {}) {
   refrescarCabeceraListas();
   cargarCatalogo(configActual?.listaId);
   filtrosEl.hidden = !configActual;
-  const cache = configActual ? leerListaCache() : null;
+  const cache = configActual ? await leerListaCache() : null;
   if (cache) {
     // Se pinta ya la última lista conocida; mientras tanto se pide la de la hoja.
     cargandoEl.hidden = true;
@@ -3956,17 +4050,7 @@ async function cargar(opciones = {}) {
     // Sin conexión o sesión caducada: se sigue mostrando la lista guardada.
     const error = String(res?.error || "");
     const sesion = /NECESITA_INICIO_SESION|TOKEN_INVALIDO|NO_SE_OBTUVO_TOKEN|access_denied|interaction_required/.test(error);
-    if (sesion) {
-      mostrarSync("Sesión de Google caducada: mostrando la última lista guardada.", {
-        texto: "Iniciar sesión",
-        accion: async () => {
-          const r = await enviarMensaje({ type: "LOGIN" });
-          if (r?.ok) cargar(); else toast(mensajeError(r?.error || "error desconocido"));
-        }
-      });
-    } else {
-      mostrarSync("No se pudo actualizar: mostrando la última lista guardada.", { texto: "Reintentar", accion: cargar });
-    }
+    mostrarSync(sesion ? "Sesión de Google caducada: mostrando la última lista guardada." : "No se pudo actualizar: mostrando la última lista guardada.", true);
     return;
   }
 
@@ -4001,8 +4085,6 @@ async function cargar(opciones = {}) {
   const igual = cache && JSON.stringify(cache.lista) === JSON.stringify(res.lista);
   todosLosAnimes = res.lista;
   sincronizarCatalogo();
-  lanzarCompararPendiente();
-  sincronizarPush();
   await inicializarContadorPortadas();
   if (!igual) {
     const scroll = listaEl.scrollTop;
@@ -4012,14 +4094,55 @@ async function cargar(opciones = {}) {
   guardarListaCache();
 }
 
+// Si el último intento de registrar un capítulo falló, se explica aquí el motivo (el icono lleva un «!» rojo)
+const avisoFalloEl = $("avisoFallo");
+async function revisarFallo() {
+  const r = await enviarMensaje({ type: "GET_FALLO" });
+  const f = r?.ok ? r.fallo : null;
+  avisoFalloEl.textContent = "";
+  if (!f) { avisoFalloEl.hidden = true; return; }
+  const e = String(f.error || "");
+  const sesion = /NECESITA_INICIO_SESION|TOKEN_INVALIDO|No se obtuvo token|did not approve|access_denied|interaction_required/.test(e);
+  let motivo;
+  if (sesion) motivo = "la sesión de Google ha caducado";
+  else if (e.includes("SIN_CONFIG")) motivo = "no hay ninguna lista elegida";
+  else if (e.includes("LISTA_NO_ENCONTRADA")) motivo = "la lista asignada a esa web ya no existe (cámbiala en Opciones > Fuentes)";
+  else motivo = mensajeError(e);
+  const min = Math.max(0, Math.round((Date.now() - f.ts) / 60000));
+  const hace = min < 1 ? "hace un momento" : min < 60 ? `hace ${min} min` : min < 1440 ? `hace ${Math.round(min / 60)} h` : `hace ${Math.round(min / 1440)} d`;
+  avisoFalloEl.append(el("span", { textContent: `No se pudo registrar${f.titulo ? ` «${f.titulo}»` : " un capítulo"} (${hace}): ${motivo}.` }));
+  if (sesion) {
+    const login = el("button", { className: "btn-mini", type: "button", textContent: "Iniciar sesión" });
+    login.addEventListener("click", async () => {
+      login.disabled = true;
+      const x = await enviarMensaje({ type: "LOGIN" });
+      login.disabled = false;
+      if (x?.ok) { await enviarMensaje({ type: "CLEAR_FALLO" }); avisoFalloEl.hidden = true; toast("Sesión iniciada: abre el capítulo otra vez para registrarlo"); cargar(); }
+      else toast(mensajeError(x?.error || "error desconocido"));
+    });
+    avisoFalloEl.append(login);
+  }
+  const descartar = el("button", { className: "btn-mini", type: "button", textContent: "Descartar" });
+  descartar.addEventListener("click", async () => { await enviarMensaje({ type: "CLEAR_FALLO" }); avisoFalloEl.hidden = true; });
+  avisoFalloEl.append(descartar);
+  avisoFalloEl.hidden = false;
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || document.querySelector("dialog[open]")) return; // los diálogos ya se cierran solos
+  if (!panelGenerosEl.hidden) { panelGenerosEl.hidden = true; renderPanelGeneros(); filtroGeneroEl.focus(); }
+  else if (!agregarPanelEl.hidden) { setAgregarPanel(false); $("btnAgregar").focus(); }
+  else if (!listasPanelEl.hidden) { setListasPanel(false); $("btnListas").focus(); }
+  else if (!$("herramientas").hidden) { setHerramientas(false); $("btnHerramientas").focus(); }
+});
+
 inicializarToolbar();
+revisarFallo();
 (async () => {
   // El formulario de "Herramientas" necesita conocer la hoja actual antes de crearse
   configActual = (await enviarMensaje({ type: "GET_CONFIG" }))?.config || null;
-  clientIdActual = (await enviarMensaje({ type: "GET_CLIENT_ID" }))?.clientId || "";
   $("configTools").append(crearFormConfig({ bienvenida: false }), crearBotonCuenta());
-  cargarFuentes();
-  cargar().then(procesarCompartido);
+  cargar();
 })();
 
 // Salvaguarda: en algunas ventanas recién creadas Chrome no recalcula bien

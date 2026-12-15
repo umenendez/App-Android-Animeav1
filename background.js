@@ -13,6 +13,26 @@ let LISTA_LOCAL_ID = null; // id de la lista activa si es una lista local (sin G
 const ESTADO_VIENDO = "-";
 const COVER_CACHE = "anime-covers-v1";
 
+// Solo se enlazan/descargan URLs http/https. Un dato guardado con otro esquema
+// (javascript:, data:, file:…) no se enlaza ni se descarga, pero tampoco se
+// borra: queda tal cual en la lista/hoja para que el usuario lo corrija.
+function urlSegura(u) {
+  try {
+    const x = new URL(String(u ?? "").trim());
+    return x.protocol === "http:" || x.protocol === "https:" ? x.href : "";
+  } catch (e) { return ""; }
+}
+// Celda de portada para Sheets: fórmula IMAGE con las comillas escapadas
+// (duplicadas, como exige Sheets) si la URL es segura; si no lo es, el texto
+// tal cual, sin fórmula, para no perder el dato ni ejecutar nada en la hoja.
+function celdaPortada(valor) {
+  const v = String(valor ?? "");
+  const segura = urlSegura(v);
+  return segura
+    ? { userEnteredValue: { formulaValue: `=IMAGE("${segura.replace(/"/g, '""')}",1)` } }
+    : { userEnteredValue: { stringValue: v } };
+}
+
 // --- Listas en la nube (Cloudflare D1) ---------------------------------------------
 // NUBE_WORKER_URL: el Worker (worker-completo.js). NUBE_CLIENT_ID: el OAuth Client ID de tipo
 // «Aplicación web» que ya usa el Worker como GOOGLE_CLIENT_ID (el mismo de la PWA). Solo se usa para
@@ -76,7 +96,7 @@ function manejarMensaje(message, sender, sendResponse) {
     return true;
   }
   if (message.type === "GET_FUENTES") {
-    chrome.storage.local.get("fuentes").then(({ fuentes }) => sendResponse({ ok: true, fuentes: fuentes || [] }));
+    getFuentesGuardadas().then((fuentes) => sendResponse({ ok: true, fuentes })).catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
     return true;
   }
   if (message.type === "ACTUALIZAR_FUENTE") {
@@ -202,6 +222,30 @@ function manejarMensaje(message, sender, sendResponse) {
       });
     return true;
   }
+  if (message.type === "CREATE_GROUP") {
+    crearGrupo(message.name, message.rows, message.datos || {})
+      .then((grupo) => sendResponse({ ok: true, grupo }))
+      .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+    return true;
+  }
+  if (message.type === "UPDATE_GROUP") {
+    actualizarGrupo(message.row, message.cambios || {})
+      .then(() => sendResponse({ ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+    return true;
+  }
+  if (message.type === "SET_GROUP_MEMBERS") {
+    establecerMiembrosGrupo(message.row, message.filas || [])
+      .then(() => sendResponse({ ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+    return true;
+  }
+  if (message.type === "UNGROUP") {
+    desagruparGrupo(message.row)
+      .then(() => sendResponse({ ok: true }))
+      .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+    return true;
+  }
   if (message.type === "UPDATE_GENRES_BULK") {
     actualizarGenerosLote(message.cambios)
       .then(() => sendResponse({ ok: true }))
@@ -306,13 +350,13 @@ function manejarMensaje(message, sender, sendResponse) {
     return true;
   }
   if (message.type === "UPDATE_ANIME") {
-    actualizarCampo(message.row, message.campo, message.valor)
+    actualizarCampo(message.row, message.campo, message.valor, message.identidad)
       .then(() => sendResponse({ ok: true }))
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
   if (message.type === "UPDATE_TITLE_URL") {
-    actualizarTituloUrl(message.row, message.title, message.url)
+    actualizarTituloUrl(message.row, message.title, message.url, message.identidad)
       .then(() => sendResponse({ ok: true }))
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
@@ -398,7 +442,29 @@ function liberarBloqueo(tipo) {
   avanzarBloqueo();
 }
 
+// Mensajes que pueden mandar los scripts de contenido (animeav1.com y páginas
+// fuente). El resto solo se acepta desde páginas de la propia extensión
+// (popup): un script de contenido comprometido no puede tocar la
+// configuración, las listas ni la sesión de la nube.
+const MENSAJES_CONTENIDO = new Set(["EPISODIO_DETECTADO", "RESOLVER_SECUELA", "PORTADA_SERIE", "COMPROBAR_FINAL", "MARCAR_VISTO", "DESCARTAR_FINAL", "REFRESCAR_VIENDO", "ENLACES_CAP", "GET_LISTAS", "GUARDAR_FUENTE", "CANCELAR_ASISTENTE_FUENTE"]);
+function mensajePermitido(message, sender) {
+  if (!message || typeof message.type !== "string") return false;
+  if (sender?.id !== chrome.runtime.id) return false;
+  const deExtension = String(sender?.url || "").startsWith(`chrome-extension://${chrome.runtime.id}/`);
+  if (deExtension) return true;
+  if (!MENSAJES_CONTENIDO.has(message.type)) return false;
+  // Desde una página, el capítulo registrado tiene que ser de esa misma página
+  let origen = "";
+  try { origen = new URL(sender.url).origin; } catch (e) { return false; }
+  const mismoOrigen = (u) => { try { return new URL(u).origin === origen; } catch (e) { return false; } };
+  if (message.type === "EPISODIO_DETECTADO" && message.episodeUrl && !mismoOrigen(message.episodeUrl)) return false;
+  if (message.type === "RESOLVER_SECUELA" && message.nuevaFila?.episodeUrl && !mismoOrigen(message.nuevaFila.episodeUrl)) return false;
+  if (message.type === "ENLACES_CAP" && message.origen !== origen) return false;
+  return true;
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!mensajePermitido(message, sender)) { sendResponse({ ok: false, error: "MENSAJE_NO_PERMITIDO" }); return false; }
   if (SIN_LISTA.has(message?.type)) return manejarMensaje(message, sender, sendResponse);
   (async () => {
     const { listaActivaId, listas = [] } = await chrome.storage.local.get(["listaActivaId", "listas"]);
@@ -434,6 +500,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // de ahí en vez de volver a pedirla por red.
 
 async function precachearImagen(url) {
+  url = urlSegura(url);
   if (!url) return;
   try {
     const { guardarPortadas = true } = await chrome.storage.local.get({ guardarPortadas: true });
@@ -493,13 +560,47 @@ function resetConfig(conservarIndice) {
 // Cada lista conserva su propio enlace, spreadsheetId y pestaña. La hoja activa
 // sigue usando la misma configuración que ya utilizaba la extensión.
 
+// Si un dato guardado está corrupto no se sustituye por uno vacío (el siguiente
+// guardado borraría lo que hubiera): se deja una copia en "<clave>:corrupto"
+// para poder recuperarla a mano y se lanza un error visible.
+async function respaldarCorrupto(clave, valor) {
+  try {
+    const previa = (await chrome.storage.local.get(clave + ":corrupto"))[clave + ":corrupto"];
+    if (JSON.stringify(previa?.datos) !== JSON.stringify(valor)) {
+      await chrome.storage.local.set({ [clave + ":corrupto"]: { ts: Date.now(), datos: valor } });
+    }
+  } catch (e) { console.error("[AnimeAV1 Tracker] No se pudo respaldar el dato corrupto", clave, e); }
+  console.error("[AnimeAV1 Tracker] Dato local corrupto en", clave, valor);
+}
+// Guardar en chrome.storage.local traduciendo el fallo de cuota a un error que
+// el popup sabe explicar (antes el guardado fallaba en silencio o con un
+// mensaje críptico y el cambio se perdía sin avisar).
+async function guardarEnStorage(obj) {
+  try { await chrome.storage.local.set(obj); }
+  catch (e) {
+    console.error("[AnimeAV1 Tracker] No se pudo guardar en el dispositivo:", e);
+    throw new Error(/quota/i.test(String(e?.message || e)) ? "SIN_ESPACIO_LOCAL" : String(e?.message || e));
+  }
+}
+
 async function getListasGuardadas() {
-  const { listas = [] } = await chrome.storage.local.get("listas");
-  return Array.isArray(listas) ? listas : [];
+  const { listas } = await chrome.storage.local.get("listas");
+  if (listas === undefined) return [];
+  if (!Array.isArray(listas)) { await respaldarCorrupto("listas", listas); throw new Error("LISTAS_CORRUPTAS"); }
+  return listas;
 }
 
 async function setListasGuardadas(listas) {
-  await chrome.storage.local.set({ listas });
+  if (!Array.isArray(listas)) throw new Error("LISTAS_CORRUPTAS");
+  await guardarEnStorage({ listas });
+}
+
+// Recetas de páginas fuente: mismo criterio (corrupto != vacío)
+async function getFuentesGuardadas() {
+  const { fuentes } = await chrome.storage.local.get("fuentes");
+  if (fuentes === undefined) return [];
+  if (!Array.isArray(fuentes)) { await respaldarCorrupto("fuentes", fuentes); throw new Error("FUENTES_CORRUPTAS"); }
+  return fuentes;
 }
 
 function nuevoIdLista() {
@@ -878,12 +979,23 @@ async function esListaLocal() {
 async function leerDatosLocal(id = LISTA_LOCAL_ID) {
   const k = claveDatosLocal(id);
   const d = (await chrome.storage.local.get(k))[k];
-  return d && Array.isArray(d.items) ? d : { items: [], siguiente: 2 };
+  if (d === undefined) return { items: [], siguiente: 2 }; // lista nueva: aún no hay nada guardado
+  if (!d || typeof d !== "object" || !Array.isArray(d.items) || d.items.some((it) => !it || typeof it !== "object")) {
+    // Corrupto: respaldo y error. Devolver una lista vacía haría que el
+    // siguiente guardado sobrescribiera los datos reales con nada.
+    await respaldarCorrupto(k, d);
+    throw new Error("DATOS_LOCALES_CORRUPTOS");
+  }
+  if (!Number.isInteger(d.siguiente) || d.siguiente < 2) {
+    d.siguiente = d.items.reduce((m, it) => Math.max(m, Number(it.row) || 1), 1) + 1; // se repara en memoria
+  }
+  return d;
 }
 
 // Sin gancho de la nube: lo usa la propia sincronización (y el alta de listas) para guardar tal cual
 async function guardarDatosCrudo(datos, id = LISTA_LOCAL_ID) {
-  await chrome.storage.local.set({ [claveDatosLocal(id)]: datos });
+  if (!datos || !Array.isArray(datos.items)) throw new Error("DATOS_LOCALES_CORRUPTOS"); // nunca sobrescribir con algo inválido
+  await guardarEnStorage({ [claveDatosLocal(id)]: datos });
 }
 
 async function guardarDatosLocal(datos, id = LISTA_LOCAL_ID) {
@@ -922,6 +1034,9 @@ function itemLocal(x, row) {
     status: String(x.status ?? "").trim(),
     cover: String(x.cover ?? "").trim(),
     lastEpisodeUrl: String(x.lastEpisodeUrl ?? "").trim(),
+    group: String(x.group ?? "").trim(),
+    isGroup: !!x.isGroup,
+    ...(x.groupId ? { groupId: String(x.groupId) } : {}),
   };
 }
 
@@ -1024,6 +1139,139 @@ function buscarItemLocal(items, url, titulo) {
   return tit ? items.find((i) => i.title.trim().toLowerCase() === tit) || null : null;
 }
 
+function idGrupoNuevo() {
+  return "g" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+}
+
+async function crearGrupo(nombre, filas, datos = {}) {
+  const n = String(nombre || "").trim();
+  const rows = [...new Set((filas || []).map(Number).filter(x => Number.isInteger(x) && x >= 2))];
+  if (!n) throw new Error("FALTA_NOMBRE_GRUPO");
+  if (rows.length < 2) throw new Error("GRUPO_REQUIERE_DOS");
+  if (await esListaLocal()) {
+    return enColaLocal(async () => {
+      const d = await leerDatosLocal();
+      const miembros = d.items.filter(it => rows.includes(Number(it.row)));
+      if (miembros.length !== rows.length) throw new Error("FILA_NO_ENCONTRADA");
+      if (miembros.some(it => it.isGroup)) throw new Error("NO_SE_PUEDE_AGRUPAR_GRUPO");
+      if (d.items.some(it => it.isGroup && String(it.title || "").trim().toLowerCase() === n.toLowerCase())) throw new Error("NOMBRE_GRUPO_EXISTE");
+      const gid = idGrupoNuevo();
+      const genero = String(datos.genre || miembros.flatMap(x => String(x.genre || "").split(",").map(s => s.trim()).filter(Boolean)).filter(Boolean).join(", ")).trim();
+      const grupo = { row: d.siguiente++, genre: genero, score: notaLocal(datos.score), title: n, url: `group:${gid}`, status: "", cover: String(datos.cover || miembros.find(x => x.cover)?.cover || "").trim(), lastEpisodeUrl: "", group: n, isGroup: true, groupId: gid };
+      miembros.forEach(it => { it.group = n; });
+      d.items.push(grupo);
+      await guardarDatosLocal(d);
+      if (grupo.cover) precachearImagen(grupo.cover);
+      return grupo;
+    });
+  }
+  return conToken(async (token) => {
+    const sheetName = await getSheetName(token);
+    const lista = await obtenerListaCompleta({ sinSync: true });
+    const miembros = lista.filter(it => rows.includes(Number(it.row)));
+    if (miembros.length !== rows.length) throw new Error("FILA_NO_ENCONTRADA");
+    if (miembros.some(it => it.isGroup)) throw new Error("NO_SE_PUEDE_AGRUPAR_GRUPO");
+    if (lista.some(it => it.isGroup && String(it.title || "").trim().toLowerCase() === n.toLowerCase())) throw new Error("NOMBRE_GRUPO_EXISTE");
+    const fila = await siguienteFilaLibre(token, sheetName);
+    const groupId = idGrupoNuevo();
+    const num = parseFloat(String(datos.score ?? "").replace(",", "."));
+    const genero = String(datos.genre || miembros.flatMap(x => String(x.genre || "").split(",").map(s => s.trim()).filter(Boolean)).filter(Boolean).join(", ")).trim();
+    const cover = String(datos.cover || miembros.find(x => x.cover)?.cover || "").trim();
+    const valores = new Array(12).fill(null).map(() => ({}));
+    valores[0] = genero ? { userEnteredValue: { stringValue: genero } } : {};
+    valores[2] = Number.isFinite(num) && num > 0 ? { userEnteredValue: { numberValue: num }, userEnteredFormat: { numberFormat: { type: "NUMBER", pattern: "0.0" } } } : {};
+    valores[3] = { userEnteredValue: { stringValue: n } };
+    valores[5] = { userEnteredValue: { stringValue: "" } };
+    if (cover) valores[9] = celdaPortada(cover);
+    valores[11] = { userEnteredValue: { stringValue: n } };
+    const requests = [{ updateCells: { range: { sheetId: GID, startRowIndex: fila - 1, endRowIndex: fila, startColumnIndex: 0, endColumnIndex: 12 }, rows: [{ values: valores }], fields: "userEnteredValue,textFormatRuns,userEnteredFormat.numberFormat" } }];
+    for (const row of rows) requests.push({ updateCells: { range: { sheetId: GID, startRowIndex: row - 1, endRowIndex: row, startColumnIndex: 11, endColumnIndex: 12 }, rows: [{ values: [{ userEnteredValue: { stringValue: n } }] }], fields: "userEnteredValue" } });
+    await sheetsFetch(":batchUpdate", token, { method: "POST", body: JSON.stringify({ requests }) });
+    if (cover) precachearImagen(cover);
+    return { row: fila, title: n, url: `group:${groupId}`, status: "", genre: genero, score: Number.isFinite(num) && num > 0 ? num.toFixed(1) : "", cover, lastEpisodeUrl: "", group: n, isGroup: true, groupId };
+  });
+}
+
+async function actualizarGrupo(row, cambios = {}) {
+  const lista = await obtenerListaCompleta({ sinSync: true });
+  const grupo = lista.find(a => Number(a.row) === Number(row) && a.isGroup);
+  if (!grupo) throw new Error("GRUPO_NO_ENCONTRADO");
+  const nombreAnterior = String(grupo.title || "").trim();
+  const nombreNuevo = cambios.title !== undefined ? String(cambios.title || "").trim() : nombreAnterior;
+  if (!nombreNuevo) throw new Error("FALTA_NOMBRE_GRUPO");
+  if (nombreNuevo.toLowerCase() !== nombreAnterior.toLowerCase() && lista.some(a => a.isGroup && Number(a.row) !== Number(row) && String(a.title || "").trim().toLowerCase() === nombreNuevo.toLowerCase())) throw new Error("NOMBRE_GRUPO_EXISTE");
+  if (await esListaLocal()) {
+    return enColaLocal(async () => {
+      const d = await leerDatosLocal();
+      const g = d.items.find(a => Number(a.row) === Number(row) && a.isGroup);
+      if (!g) throw new Error("GRUPO_NO_ENCONTRADO");
+      if (cambios.title !== undefined) g.title = g.group = nombreNuevo;
+      if (cambios.score !== undefined) g.score = notaLocal(cambios.score);
+      if (cambios.genre !== undefined) g.genre = String(cambios.genre || "").trim();
+      if (cambios.cover !== undefined) { g.cover = String(cambios.cover || "").trim(); if (g.cover) precachearImagen(g.cover); }
+      d.items.filter(a => !a.isGroup && String(a.group || "") === nombreAnterior).forEach(a => { a.group = nombreNuevo; });
+      await guardarDatosLocal(d);
+      return true;
+    });
+  }
+  return conToken(async (token) => {
+    await getSheetName(token);
+    const miembros = lista.filter(a => !a.isGroup && String(a.group || "") === nombreAnterior);
+    const requests = [];
+    if (cambios.title !== undefined) requests.push({ updateCells: { range: { sheetId: GID, startRowIndex: row - 1, endRowIndex: row, startColumnIndex: 3, endColumnIndex: 4 }, rows: [{ values: [{ userEnteredValue: { stringValue: nombreNuevo } }] }], fields: "userEnteredValue" } });
+    if (cambios.score !== undefined) {
+      const num = parseFloat(String(cambios.score ?? "").replace(",", "."));
+      const scoreCell = Number.isFinite(num) && num > 0 ? { userEnteredValue: { numberValue: num }, userEnteredFormat: { numberFormat: { type: "NUMBER", pattern: "0.0" } } } : { userEnteredValue: { stringValue: "" }, userEnteredFormat: { numberFormat: { type: "NUMBER", pattern: "0.0" } } };
+      requests.push({ updateCells: { range: { sheetId: GID, startRowIndex: row - 1, endRowIndex: row, startColumnIndex: 2, endColumnIndex: 3 }, rows: [{ values: [scoreCell] }], fields: "userEnteredValue,userEnteredFormat.numberFormat" } });
+    }
+    if (cambios.genre !== undefined) requests.push({ updateCells: { range: { sheetId: GID, startRowIndex: row - 1, endRowIndex: row, startColumnIndex: 0, endColumnIndex: 1 }, rows: [{ values: [{ userEnteredValue: { stringValue: String(cambios.genre || "") } }] }], fields: "userEnteredValue" } });
+    if (cambios.cover !== undefined) {
+      const cover = String(cambios.cover || "");
+      const coverCell = celdaPortada(cover);
+      requests.push({ updateCells: { range: { sheetId: GID, startRowIndex: row - 1, endRowIndex: row, startColumnIndex: 9, endColumnIndex: 10 }, rows: [{ values: [coverCell] }], fields: "userEnteredValue" } });
+    }
+    if (cambios.title !== undefined || miembros.length) for (const m of miembros) requests.push({ updateCells: { range: { sheetId: GID, startRowIndex: m.row - 1, endRowIndex: m.row, startColumnIndex: 11, endColumnIndex: 12 }, rows: [{ values: [{ userEnteredValue: { stringValue: nombreNuevo } }] }], fields: "userEnteredValue" } });
+    if (requests.length) await sheetsFetch(":batchUpdate", token, { method: "POST", body: JSON.stringify({ requests }) });
+    if (cambios.cover) precachearImagen(cambios.cover);
+    return true;
+  });
+}
+
+async function establecerMiembrosGrupo(row, filas) {
+  const lista = await obtenerListaCompleta({ sinSync: true });
+  const grupo = lista.find(a => Number(a.row) === Number(row) && a.isGroup);
+  if (!grupo) throw new Error("GRUPO_NO_ENCONTRADO");
+  const rows = new Set((filas || []).map(Number).filter(x => Number.isInteger(x) && x >= 2));
+  if (await esListaLocal()) {
+    return enColaLocal(async () => {
+      const d = await leerDatosLocal();
+      const g = d.items.find(a => Number(a.row) === Number(row) && a.isGroup);
+      if (!g) throw new Error("GRUPO_NO_ENCONTRADO");
+      d.items.forEach(a => { if (!a.isGroup && Number(a.row) !== Number(row)) { if (rows.has(Number(a.row))) a.group = g.title; else if (String(a.group || "") === String(g.title || "")) a.group = ""; } });
+      if (!d.items.some(a => !a.isGroup && String(a.group || "") === String(g.title || ""))) d.items = d.items.filter(a => Number(a.row) !== Number(row));
+      await guardarDatosLocal(d); return true;
+    });
+  }
+  return conToken(async (token) => {
+    await getSheetName(token);
+    const miembrosActuales = lista.filter(a => !a.isGroup && String(a.group || "") === String(grupo.title || ""));
+    const afectados = new Map(); miembrosActuales.forEach(a => afectados.set(Number(a.row), "")); rows.forEach(r => afectados.set(r, grupo.title));
+    const requests = []; for (const [r, value] of afectados) if (r !== Number(row)) requests.push({ updateCells: { range: { sheetId: GID, startRowIndex: r - 1, endRowIndex: r, startColumnIndex: 11, endColumnIndex: 12 }, rows: [{ values: [{ userEnteredValue: { stringValue: value } }] }], fields: "userEnteredValue" } });
+    if (!rows.size) requests.push({ deleteDimension: { range: { sheetId: GID, dimension: "ROWS", startIndex: Number(row) - 1, endIndex: Number(row) } } });
+    if (requests.length) await sheetsFetch(":batchUpdate", token, { method: "POST", body: JSON.stringify({ requests }) });
+    return true;
+  });
+}
+
+async function desagruparGrupo(row) {
+  const lista = await obtenerListaCompleta({ sinSync: true });
+  const grupo = lista.find(a => Number(a.row) === Number(row) && a.isGroup);
+  if (!grupo) throw new Error("GRUPO_NO_ENCONTRADO");
+  const miembros = lista.filter(a => !a.isGroup && String(a.group || "") === String(grupo.title || ""));
+  if (await esListaLocal()) return enColaLocal(async () => { const d = await leerDatosLocal(); d.items.filter(a => !a.isGroup && String(a.group || "") === String(grupo.title || "")).forEach(a => { a.group = ""; }); d.items = d.items.filter(a => Number(a.row) !== Number(row)); await guardarDatosLocal(d); return true; });
+  return conToken(async (token) => { await getSheetName(token); const requests = miembros.map(m => ({ updateCells: { range: { sheetId: GID, startRowIndex: m.row - 1, endRowIndex: m.row, startColumnIndex: 11, endColumnIndex: 12 }, rows: [{ values: [{ userEnteredValue: { stringValue: "" } }] }], fields: "userEnteredValue" } })); requests.push({ deleteDimension: { range: { sheetId: GID, dimension: "ROWS", startIndex: Number(row) - 1, endIndex: Number(row) } } }); await sheetsFetch(":batchUpdate", token, { method: "POST", body: JSON.stringify({ requests }) }); return true; });
+}
+
 function sincronizarItemLocal(it, episodeUrl) {
   it.status = ESTADO_VIENDO;
   if (episodeUrl) it.lastEpisodeUrl = episodeUrl;
@@ -1039,6 +1287,8 @@ function anadirItemLocal(d, { title, url, score, cover, episodeUrl }) {
     status: ESTADO_VIENDO,
     cover: cover || "",
     lastEpisodeUrl: episodeUrl || "",
+    group: "",
+    isGroup: false,
   });
 }
 
@@ -1113,12 +1363,37 @@ async function resolverSecuelaLocal({ decision, slug, existingUrl, existingTitle
   });
 }
 
-async function actualizarCampoLocal(row, campo, valor) {
+// ¿La fila sigue siendo la serie que el popup cree? Se compara por título o
+// por enlace (basta que coincida uno: el otro pudo corregirse a mano). Sin
+// identidad no se verifica: los llamantes internos acaban de leer la fila.
+// Pendiente de fondo: un ID estable por serie en una columna oculta de la
+// hoja; esto evita escribir en otra serie si las filas se movieron, pero no
+// elimina la ventana entre comprobar y escribir.
+function identidadCoincide(tituloActual, urlActual, identidad) {
+  if (!identidad) return true;
+  const t = String(tituloActual || "").trim().toLowerCase();
+  const ti = String(identidad.title || "").trim().toLowerCase();
+  const u = String(urlActual || "").trim();
+  const ui = String(identidad.url || "").trim();
+  if (ti && t === ti) return true;
+  if (ui && u && (u === ui || (slugDeUrl(u) && slugDeUrl(u) === slugDeUrl(ui)))) return true;
+  return !ti && !ui;
+}
+// Lee título+enlace (columna D) de una fila de la hoja para verificarla
+async function verificarFilaHoja(token, sheetName, row, identidad) {
+  if (!identidad) return;
+  const data = await sheetsFetch(`?ranges=${encodeURIComponent(rango(sheetName, `D${row}`))}&fields=sheets.data.rowData.values(formattedValue,hyperlink)`, token);
+  const v = data.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.[0];
+  if (!identidadCoincide(v?.formattedValue, v?.hyperlink, identidad)) throw new Error("FILA_CAMBIADA");
+}
+
+async function actualizarCampoLocal(row, campo, valor, identidad) {
   if (COLUMNAS_EDITABLES[campo] === undefined) throw new Error("Campo desconocido: " + campo);
   await enColaLocal(async () => {
     const d = await leerDatosLocal();
     const it = d.items.find((i) => i.row === Number(row));
     if (!it) throw new Error("FILA_NO_ENCONTRADA");
+    if (!identidadCoincide(it.title, it.url, identidad)) throw new Error("FILA_CAMBIADA");
     if (campo === "score") it.score = notaLocal(valor);
     else if (campo === "cover") { it.cover = String(valor || ""); if (it.cover) precachearImagen(it.cover); }
     else it[campo] = String(valor ?? "");
@@ -1127,11 +1402,12 @@ async function actualizarCampoLocal(row, campo, valor) {
   if (campo === "status" || campo === "lastEpisodeUrl") reindexarViendo();
 }
 
-async function actualizarTituloUrlLocal(row, title, url) {
+async function actualizarTituloUrlLocal(row, title, url, identidad) {
   await enColaLocal(async () => {
     const d = await leerDatosLocal();
     const it = d.items.find((i) => i.row === Number(row));
     if (!it) throw new Error("FILA_NO_ENCONTRADA");
+    if (!identidadCoincide(it.title, it.url, identidad)) throw new Error("FILA_CAMBIADA");
     it.title = String(title || "").trim() || it.title;
     it.url = String(url || "").trim();
     await guardarDatosLocal(d);
@@ -1144,6 +1420,10 @@ async function actualizarGenerosLoteLocal(cambios) {
   await enColaLocal(async () => {
     const d = await leerDatosLocal();
     const porFila = new Map(d.items.map((i) => [i.row, i]));
+    for (const c of cambios) { // primero verificar todas: o entran todas o ninguna
+      const it = porFila.get(Number(c.row));
+      if (it && !identidadCoincide(it.title, it.url, c.identidad)) throw new Error("FILA_CAMBIADA");
+    }
     for (const c of cambios) {
       const it = porFila.get(Number(c.row));
       if (it) it.genre = String(c.valor ?? "");
@@ -1157,9 +1437,9 @@ async function rellenarPortadasLocal() {
   const hallazgos = [];
   let sinImagen = 0;
   for (const it of d.items) {
-    if (it.cover || !it.url) continue;
+    if (it.cover || !urlSegura(it.url)) continue;
     try {
-      const imagenUrl = extraerPortadaDesdeHtml(await (await fetch(it.url)).text());
+      const imagenUrl = extraerPortadaDesdeHtml(await (await fetch(urlSegura(it.url))).text());
       if (!imagenUrl) { sinImagen++; continue; }
       hallazgos.push([it.row, imagenUrl]);
       precachearImagen(imagenUrl);
@@ -1184,21 +1464,21 @@ async function rellenarPortadasLocal() {
 async function migrarAnimeFlvLocal() {
   const d = await leerDatosLocal();
   const cambios = [];
-  let migradas = 0, portadasFlv = 0, sinCambios = 0, portadasAV1 = 0;
-  const fallos = [];
+  let migradas = 0, portadasFlv = 0, sinCambios = 0;
   for (const it of d.items) {
     if (!it.url.includes("animeflv")) continue;
-    const encontrado = await buscarEnAnimeAV1(it.title, it.url, fallos);
+    const encontrado = await buscarEnAnimeAV1(it.title);
     if (encontrado) {
       const c = { row: it.row, url: encontrado.url };
-      // La portada pasa a ser la de AnimeAV1 (sustituye a la de AnimeFLV)
-      const imagenUrl = extraerPortadaDesdeHtml(encontrado.html);
-      if (imagenUrl) { c.cover = imagenUrl; precachearImagen(imagenUrl); portadasAV1++; }
+      if (!it.cover) {
+        const imagenUrl = extraerPortadaDesdeHtml(encontrado.html);
+        if (imagenUrl) { c.cover = imagenUrl; precachearImagen(imagenUrl); }
+      }
       cambios.push(c);
       migradas++;
-    } else if (!it.cover) {
+      } else if (!it.cover && urlSegura(it.url)) {
       try {
-        const imagenUrl = extraerPortadaAnimeFlv(await (await fetch(it.url)).text());
+        const imagenUrl = extraerPortadaAnimeFlv(await (await fetch(urlSegura(it.url))).text());
         if (imagenUrl) { cambios.push({ row: it.row, cover: imagenUrl }); precachearImagen(imagenUrl); portadasFlv++; }
         else sinCambios++;
       } catch (e) { sinCambios++; }
@@ -1219,8 +1499,7 @@ async function migrarAnimeFlvLocal() {
     });
     reindexarViendo();
   }
-  if (fallos.length) console.log("[AnimeAV1 Tracker] Sin equivalente en AnimeAV1:", fallos);
-  return { migradas, portadasFlv, sinCambios, portadasAV1, fallos: fallos.slice(0, 8) };
+  return { migradas, portadasFlv, sinCambios };
 }
 
 // --- Listas en la nube (Cloudflare D1) ----------------------------------------------
@@ -1296,16 +1575,33 @@ async function nubeLogin() {
 
 async function listaNube(id) { return (await getListasGuardadas()).find((l) => l.id === id && l.tipo === "nube") || null; }
 const idSerieNube = () => "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
-const hashItem = (it) => JSON.stringify([it.genre, it.score, it.title, it.url, it.status, it.cover, it.lastEpisodeUrl]);
+const hashItem = (it) => JSON.stringify([it.genre, it.score, it.title, it.url, it.status, it.cover, it.lastEpisodeUrl, it.group || "", !!it.isGroup]);
 
 function metaNube(d) {
   if (!d.nube || typeof d.nube !== "object") d.nube = {};
   const n = d.nube;
-  if (!n.ids) n.ids = {};
-  if (!n.rec) n.rec = {};
-  if (!n.borradas) n.borradas = {};
-  if (!n.desde) n.desde = 0;
+  // Metadatos de versiones anteriores no traen conflictos/remotosSaltados: se
+  // crean vacíos sin tocar lo demás (ids/rec/borradas/desde se conservan).
+  for (const k of ["ids", "rec", "borradas", "conflictos", "remotosSaltados"]) {
+    if (!n[k] || typeof n[k] !== "object" || Array.isArray(n[k])) n[k] = {};
+  }
+  if (!Number.isFinite(n.desde) || n.desde < 0) n.desde = 0;
   return n;
+}
+
+// Versión local que perdió frente a la nube: se guarda tal cual se envió para
+// que no desaparezca sin dejar rastro (d.nube.conflictos[sid]).
+function guardarConflictoNube(n, sid, cambio, servidor, motivo) {
+  n.conflictos[sid] = {
+    id: sid,
+    titulo: cambio?.titulo || "",
+    borrada: !!cambio?.borrada,
+    cambio: cambio || null,
+    actualizado: cambio?.actualizado || 0,
+    servidor: servidor ?? null,
+    motivo: motivo || "version_mas_reciente_en_la_nube",
+    detectadoEn: Date.now(),
+  };
 }
 
 // Compara los datos con lo último sincronizado: asigna ids a series nuevas, anota la hora de
@@ -1335,7 +1631,7 @@ function registrarCambiosNube(d, ahora = Date.now()) {
 function cambioDeItem(sid, it, loc) {
   return {
     id: sid, titulo: it.title, url: it.url, nota: it.score === "" ? null : Number(it.score), estado: it.status,
-    genero: it.genre, portada: it.cover, ultimo_cap_url: it.lastEpisodeUrl, actualizado: loc,
+    genero: it.genre, portada: it.cover, ultimo_cap_url: it.lastEpisodeUrl, extra: { group: it.group || "", isGroup: !!it.isGroup }, actualizado: loc,
   };
 }
 
@@ -1351,8 +1647,9 @@ function enColaNube(id, fn) {
 // ediciones), así una sincronización no pisa un cambio hecho a la vez en el popup.
 async function _enviarNube(id) {
   const lista = await listaNube(id);
-  if (!lista || lista.rol === "lectura") return { enviados: 0 };
+  if (!lista || lista.rol === "lectura") return { enviados: 0, conflictos: [] };
   let enviados = 0;
+  const conflictos = []; // cambios de este envío que el servidor no aplicó
   for (;;) {
     const lote = await enColaLocal(async () => {
       const d = await leerDatosLocal(id);
@@ -1371,69 +1668,144 @@ async function _enviarNube(id) {
       return lote;
     });
     if (!lote.length) break;
-    await nubeFetch(`/api/listas/${id}/series`, { method: "POST", body: { cambios: lote.map((x) => x.cambio) } });
-    // Se vuelve a leer: mientras se enviaba pudo haber cambios locales nuevos (esos siguen pendientes)
-    await enColaLocal(async () => {
-      if (!(await listaNube(id))) return; // la quitaron del dispositivo mientras tanto
+    const r = await nubeFetch(`/api/listas/${encodeURIComponent(id)}/series`, { method: "POST", body: { cambios: lote.map((x) => x.cambio) } });
+    // Ack por cambio (Worker nuevo): resultados:[{id, aplicado}] y, si los hay,
+    // conflictos con la versión ganadora del servidor. Un Worker viejo no
+    // devuelve resultados: se asume aplicado, como hasta ahora.
+    const resultados = Array.isArray(r?.resultados) ? new Map(r.resultados.map((x) => [String(x?.id), x])) : null;
+    const servidorPorId = new Map((Array.isArray(r?.conflictos) ? r.conflictos : []).map((x) => [String(x?.id), x?.servidor ?? x]));
+    let aplicados = 0, sinAck = false;
+    const conflictosAntes = conflictos.length;
+    const totalConflictos = await enColaLocal(async () => {
+      if (!(await listaNube(id))) return 0; // la quitaron del dispositivo mientras tanto
       const d2 = await leerDatosLocal(id);
       const n2 = metaNube(d2);
       for (const x of lote) {
-        if (x.hash === null) { if (n2.borradas[x.sid] === x.cambio.actualizado) delete n2.borradas[x.sid]; }
-        else if (n2.rec[x.sid]) n2.rec[x.sid].h = x.hash;
+        const res = resultados ? resultados.get(x.sid) : null;
+        if (resultados && !res) { sinAck = true; continue; } // sin ack no se marca enviado: se reintentará en la próxima sincronización
+        if (!resultados || res.aplicado !== false) {
+          aplicados++;
+          if (x.hash === null) { if (n2.borradas[x.sid] === x.cambio.actualizado) delete n2.borradas[x.sid]; }
+          else if (n2.rec[x.sid]) n2.rec[x.sid].h = x.hash; // si hubo otra edición mientras tanto, rec.l != h y sigue pendiente
+          delete n2.conflictos[x.sid]; // un envío aplicado resuelve el conflicto anterior de esa serie
+          delete n2.remotosSaltados[x.sid]; // la versión remota saltada quedó superada por la nuestra
+        } else {
+          // Perdió frente a una versión más reciente: se guarda la perdedora,
+          // se marca resuelta para no reenviarla en bucle (una edición
+          // posterior a este envío sí se enviará: rec.l volverá a diferir) y
+          // se pone el cursor a 0 para traer la ganadora.
+          guardarConflictoNube(n2, x.sid, x.cambio, servidorPorId.get(x.sid) ?? res.servidor ?? null);
+          conflictos.push({ id: x.sid, titulo: x.cambio.titulo || "", borrada: !!x.cambio.borrada });
+          if (x.hash === null) { if (n2.borradas[x.sid] === x.cambio.actualizado) delete n2.borradas[x.sid]; }
+          else if (n2.rec[x.sid]) n2.rec[x.sid].h = x.hash;
+          n2.desde = 0;
+        }
       }
       await guardarDatosCrudo(d2, id);
+      return Object.keys(n2.conflictos).length;
     });
-    enviados += lote.length;
+    enviados += aplicados;
+    if (sinAck) return { enviados, conflictos, conflictosTotal: totalConflictos, sinAck: true };
+    // Si este lote no avanzó nada (p. ej. la lista se quitó del dispositivo
+    // mientras se enviaba), no girar en bucle reenviando lo mismo.
+    if (!aplicados && conflictos.length === conflictosAntes) break;
   }
-  return { enviados };
+  // Con conflictos, traer ya la versión ganadora (desde=0) para que la lista
+  // local converja sin esperar a la próxima apertura. Si la red falla aquí, el
+  // cursor queda a 0 y se traerá en la siguiente sincronización.
+  let cambios = 0, conflictosTotal = conflictos.length;
+  if (conflictos.length) {
+    try {
+      const t = await _traerNube(id);
+      cambios = t.cambios || 0;
+      conflictosTotal = t.conflictosTotal ?? conflictosTotal;
+    } catch (e) { console.error("[AnimeAV1 Tracker] No se pudo traer la versión ganadora tras un conflicto:", e); }
+  }
+  return { enviados, conflictos, conflictosTotal, cambios };
 }
 
 async function _traerNube(id) {
   // Se pide con 2 s de margen: aplicar dos veces el mismo cambio es inofensivo, perderlo no
   const desde = Math.max(0, (metaNube(await leerDatosLocal(id)).desde || 0) - 2000);
-  const r = await nubeFetch(`/api/listas/${id}/series?since=${desde}`);
+  const r = await nubeFetch(`/api/listas/${encodeURIComponent(id)}/series?since=${desde}`);
+  const series = Array.isArray(r?.series) ? r.series : [];
   const portadas = [];
   const resumen = await enColaLocal(async () => {
-    if (!(await listaNube(id))) return { recibidas: 0, cambios: 0 };
+    const lista = await listaNube(id);
+    if (!lista) return { recibidas: 0, cambios: 0, conflictosTotal: 0 };
     const d = await leerDatosLocal(id);
     const n = metaNube(d);
     const filaDe = new Map(Object.entries(n.ids).map(([row, sid]) => [sid, Number(row)]));
     let cambios = 0;
-    for (const s of r.series) {
-      const rec = n.rec[s.id];
-      const tumba = n.borradas[s.id];
-      if (tumba !== undefined && tumba > s.actualizado) continue;       // la quité yo después
-      if (rec && rec.l !== rec.h && rec.loc > s.actualizado) continue;  // mi cambio es más reciente (pendiente de enviar)
+    // Aplica una versión remota tal cual (también las saltadas cuando el rol
+    // pasa a lectura). Devuelve true si la serie quedó aplicada/consumida.
+    const aplicarRemoto = (s) => {
       const row = filaDe.get(s.id);
       const idx = row === undefined ? -1 : d.items.findIndex((i) => i.row === row);
       if (s.borrada) {
         if (idx >= 0) { d.items.splice(idx, 1); cambios++; }
-        if (row !== undefined) delete n.ids[row];
+        if (row !== undefined) { delete n.ids[row]; filaDe.delete(s.id); }
         delete n.rec[s.id]; delete n.borradas[s.id];
-        continue;
+        return true;
       }
-      if (!s.titulo) continue;
+      if (!s.titulo) return true; // sin título no hay serie que aplicar; se consume para no pedirla siempre
       const campos = {
         genre: s.genero || "", score: notaLocal(s.nota ?? ""), title: s.titulo, url: s.url || "",
-        status: s.estado || "", cover: s.portada || "", lastEpisodeUrl: s.ultimo_cap_url || "",
+        status: s.estado || "", cover: s.portada || "", lastEpisodeUrl: s.ultimo_cap_url || "", group: String(s.extra?.group || "").trim(), isGroup: !!s.extra?.isGroup,
       };
       let it;
       if (idx >= 0) { it = d.items[idx]; if (hashItem({ ...it, ...campos }) !== hashItem(it)) cambios++; Object.assign(it, campos); }
-      else { it = { row: d.siguiente++, ...campos }; d.items.push(it); n.ids[it.row] = s.id; cambios++; }
+      else { it = { row: d.siguiente++, ...campos }; d.items.push(it); n.ids[it.row] = s.id; filaDe.set(s.id, it.row); cambios++; }
       if (it.cover) portadas.push(it.cover);
       const h = hashItem(it);
       n.rec[s.id] = { h, l: h, loc: s.actualizado };
       delete n.borradas[s.id];
+      return true;
+    };
+    for (const s0 of series) {
+      if (!s0 || s0.id === undefined || s0.id === null) continue;
+      const s = { ...s0, id: String(s0.id) };
+      const rec = n.rec[s.id];
+      const tumba = n.borradas[s.id];
+      const motivo = tumba !== undefined && tumba > s.actualizado ? "borrado_local_pendiente"
+        : rec && rec.l !== rec.h && rec.loc > s.actualizado ? "edicion_local_pendiente" : "";
+      if (motivo) {
+        // No se aplica todavía (hay un cambio local más reciente pendiente de
+        // enviar), pero se guarda: el cursor puede avanzar sin perderla.
+        n.remotosSaltados[s.id] = { ...s, saltadoEn: Date.now(), motivo };
+        continue;
+      }
+      aplicarRemoto(s);
+      delete n.remotosSaltados[s.id];
     }
-    n.desde = Math.max(n.desde || 0, r.hasta || 0);
+    // Si el rol es de lectura (acaba de pasar a serlo, o ya lo era con saltados
+    // de antes), los cambios locales pendientes ya no se pueden enviar: se
+    // aplican los remotos saltados y la versión local perdedora queda en
+    // conflictos, no se pierde en silencio.
+    const rolNuevo = r.rol || lista.rol;
+    if (rolNuevo === "lectura") {
+      for (const [sid, s] of Object.entries(n.remotosSaltados)) {
+        const row = filaDe.get(sid);
+        const it = row === undefined ? null : d.items.find((i) => i.row === row);
+        const rec = n.rec[sid];
+        if (it && rec && rec.l !== rec.h) guardarConflictoNube(n, sid, cambioDeItem(sid, it, rec.loc), s, "rol_lectura");
+        else if (n.borradas[sid] !== undefined) guardarConflictoNube(n, sid, { id: sid, borrada: true, actualizado: n.borradas[sid] }, s, "rol_lectura");
+        aplicarRemoto({ ...s, id: sid });
+        delete n.remotosSaltados[sid];
+      }
+    }
+    // El cursor avanza hasta lo que diga el servidor (hasta, o servidor en el
+    // Worker nuevo): lo saltado ya quedó guardado en remotosSaltados.
+    const hasta = Number(r.hasta ?? r.servidor);
+    if (Number.isFinite(hasta)) n.desde = Math.max(n.desde || 0, hasta);
     await guardarDatosCrudo(d, id);
     // Si el propietario cambió tus permisos (lectura ↔ edición), se refleja aquí
-    if (r.rol) {
+    if (r.rol && lista.rol !== r.rol) {
       const listas = await getListasGuardadas();
       const l = listas.find((x) => x.id === id);
       if (l && l.rol !== r.rol) { l.rol = r.rol; await setListasGuardadas(listas); }
     }
-    return { recibidas: r.series.length, cambios };
+    return { recibidas: series.length, cambios, saltados: Object.keys(n.remotosSaltados).length, conflictosTotal: Object.keys(n.conflictos).length };
   });
   portadas.forEach((u) => precachearImagen(u)); // portadas nuevas de otros dispositivos: a la caché local
   if (resumen.cambios) {
@@ -1449,7 +1821,8 @@ const sincronizarNube = (id) => enColaNube(id, async () => {
   const t = await _traerNube(id);
   const e = await _enviarNube(id);
   ultimaSincNube[id] = Date.now();
-  return { ...t, ...e }; // { recibidas, cambios, enviados }
+  // { recibidas, cambios, enviados, conflictos (nuevos), conflictosTotal }
+  return { ...t, ...e, cambios: (t.cambios || 0) + (e.cambios || 0), conflictosTotal: e.conflictosTotal ?? t.conflictosTotal ?? 0 };
 });
 
 const temporizadoresNube = {};
@@ -1489,7 +1862,7 @@ function lanzarSyncAlAbrir(id) {
         sincronizarNube(id),
         new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("NUBE_SIN_CONEXION")), 10000); }),
       ]);
-      return { id, ok: true, cambios: r?.cambios || 0 };
+      return { id, ok: true, cambios: r?.cambios || 0, conflictos: r?.conflictos?.length || 0, conflictosTotal: r?.conflictosTotal || 0 };
     } catch (e) {
       const error = String(e?.message || e).replace(/^Error:\s*/, "");
       if (/NUBE_SIN_CONEXION/.test(error)) programarReintentoNube();
@@ -1608,13 +1981,14 @@ async function manejarMensajeNube(msg) {
 // sincronizaron («base»): si solo cambió la nube se escribe en la hoja; si solo cambió la hoja se escribe en la
 // nube; si cambiaron los dos, gana la hoja. Una serie que existe en un solo lado se añade al otro, salvo que
 // estuviera en la base (entonces es que se borró en el otro lado y se borra aquí también).
-const CAMPOS_VINCULO = ["genre", "score", "title", "url", "status", "cover", "lastEpisodeUrl"];
+const CAMPOS_VINCULO = ["genre", "score", "title", "url", "status", "cover", "lastEpisodeUrl", "group", "isGroup"];
 function normItemVinculo(it) {
   const t = (v) => String(v ?? "").trim();
   const n = parseFloat(t(it?.score).replace(",", "."));
   return {
     genre: t(it?.genre), score: Number.isFinite(n) && n > 0 ? String(Math.round(n * 10) / 10) : "", title: t(it?.title),
     url: t(it?.url), status: t(it?.status), cover: t(it?.cover), lastEpisodeUrl: t(it?.lastEpisodeUrl),
+    group: t(it?.group), isGroup: !!it?.isGroup,
   };
 }
 const hashVinculo = (it) => JSON.stringify(CAMPOS_VINCULO.map((c) => normItemVinculo(it)[c]));
@@ -1625,7 +1999,7 @@ function claveSerieVinculo(it) {
 function diferenciasVinculo(de, a) {
   const x = normItemVinculo(de), y = normItemVinculo(a);
   const campos = [];
-  for (const c of ["genre", "score", "status", "cover", "lastEpisodeUrl"]) if (x[c] !== y[c]) campos.push([c, y[c]]);
+  for (const c of ["genre", "score", "status", "cover", "lastEpisodeUrl", "group", "isGroup"]) if (x[c] !== y[c]) campos.push([c, y[c]]);
   return { campos, tituloUrl: x.title !== y.title || x.url !== y.url, title: y.title, url: y.url };
 }
 function planificarVinculo(base, hoja, nube) {
@@ -1661,7 +2035,7 @@ const resumenVinculoVacio = () => ({ hoja: { actualizadas: 0, anadidas: 0, elimi
 // Peticiones de Sheets para aplicar a la hoja los cambios del plan EN POCAS LLAMADAS (no serie a serie):
 // ediciones, borrados (de abajo arriba) y altas se agrupan en lotes; el coste ya no crece con el número de series.
 function requestCampoHoja(sheetId, row, campo, valor) {
-  const col = { genre: 0, score: 2, status: 5, cover: 9, lastEpisodeUrl: 10 }[campo];
+  const col = { genre: 0, score: 2, status: 5, cover: 9, lastEpisodeUrl: 10, group: 11 }[campo];
   const c = {};
   let fields = "userEnteredValue";
   if (campo === "score") {
@@ -1670,7 +2044,7 @@ function requestCampoHoja(sheetId, row, campo, valor) {
     c.userEnteredFormat = { numberFormat: { type: "NUMBER", pattern: "0.0" } };
     fields += ",userEnteredFormat.numberFormat";
   } else if (campo === "cover") {
-    c.userEnteredValue = valor ? { formulaValue: `=IMAGE("${String(valor).replace(/"/g, '""')}",1)` } : { stringValue: "" };
+    c.userEnteredValue = celdaPortada(valor).userEnteredValue;
   } else c.userEnteredValue = { stringValue: String(valor ?? "") };
   return { updateCells: { range: { sheetId, startRowIndex: row - 1, endRowIndex: row, startColumnIndex: col, endColumnIndex: col + 1 }, rows: [{ values: [c] }], fields } };
 }
@@ -1681,7 +2055,7 @@ function construirLotesHoja(sheetId, aHoja, hojaActual, filasHoja) {
     const reqs = dif.campos.map(([campo, valor]) => requestCampoHoja(sheetId, op.row, campo, valor));
     if (dif.tituloUrl) reqs.push({ updateCells: {
       range: { sheetId, startRowIndex: op.row - 1, endRowIndex: op.row, startColumnIndex: 3, endColumnIndex: 4 },
-      rows: [{ values: [{ userEnteredValue: { stringValue: dif.title }, textFormatRuns: dif.url ? [{ startIndex: 0, format: { link: { uri: dif.url } } }] : [] }] }],
+      rows: [{ values: [{ userEnteredValue: { stringValue: dif.title }, textFormatRuns: urlSegura(dif.url) ? [{ startIndex: 0, format: { link: { uri: urlSegura(dif.url) } } }] : [] }] }],
       fields: "userEnteredValue,textFormatRuns",
     } });
     lotes.actualizar.push({ k: op.k, reqs });
@@ -1701,15 +2075,16 @@ function construirLotesHoja(sheetId, aHoja, hojaActual, filasHoja) {
     for (const op of aHoja.anadir) {
       const x = normItemVinculo(op.item);
       const num = parseFloat(x.score);
-      const valores = Array.from({ length: 11 }, () => ({}));
+      const valores = Array.from({ length: 12 }, () => ({}));
       valores[0] = { userEnteredValue: { stringValue: x.genre } };
       if (Number.isFinite(num) && num > 0) valores[2] = { userEnteredValue: { numberValue: num }, userEnteredFormat: { numberFormat: { type: "NUMBER", pattern: "0.0" } } };
-      valores[3] = x.url ? { userEnteredValue: { stringValue: x.title }, textFormatRuns: [{ startIndex: 0, format: { link: { uri: x.url } } }] } : { userEnteredValue: { stringValue: x.title } };
+      valores[3] = urlSegura(x.url) ? { userEnteredValue: { stringValue: x.title }, textFormatRuns: [{ startIndex: 0, format: { link: { uri: urlSegura(x.url) } } }] } : { userEnteredValue: { stringValue: x.title } };
       valores[5] = { userEnteredValue: { stringValue: x.status } };
-      if (x.cover) valores[9] = { userEnteredValue: { formulaValue: `=IMAGE("${x.cover.replace(/"/g, '""')}",1)` } };
+      if (x.cover) valores[9] = celdaPortada(x.cover);
       if (x.lastEpisodeUrl) valores[10] = { userEnteredValue: { stringValue: x.lastEpisodeUrl } };
+      if (x.group) valores[11] = { userEnteredValue: { stringValue: x.group } };
       lotes.anadir.push({ k: op.k, reqs: [{ updateCells: {
-        range: { sheetId, startRowIndex: fila - 1, endRowIndex: fila, startColumnIndex: 0, endColumnIndex: 11 },
+        range: { sheetId, startRowIndex: fila - 1, endRowIndex: fila, startColumnIndex: 0, endColumnIndex: 12 },
         rows: [{ values: valores }], fields: "userEnteredValue,textFormatRuns,userEnteredFormat.numberFormat",
       } }] });
       fila++;
@@ -1949,7 +2324,7 @@ async function escribirFilaNueva(token, row, { title, url, score, description, c
             values: [
               {
                 userEnteredValue: { stringValue: title },
-                ...(url ? { textFormatRuns: [{ startIndex: 0, format: { link: { uri: url } } }] } : {}),
+                ...(urlSegura(url) ? { textFormatRuns: [{ startIndex: 0, format: { link: { uri: urlSegura(url) } } }] } : {}),
               },
             ],
           },
@@ -1977,7 +2352,7 @@ async function escribirFilaNueva(token, row, { title, url, score, description, c
     requests.push({
       updateCells: {
         range: { sheetId: GID, startRowIndex: row - 1, endRowIndex: row, startColumnIndex: 9, endColumnIndex: 10 },
-        rows: [{ values: [{ userEnteredValue: { formulaValue: `=IMAGE("${cover}",1)` } }] }],
+        rows: [{ values: [celdaPortada(cover)] }],
         fields: "userEnteredValue",
       },
     });
@@ -2252,7 +2627,7 @@ async function obtenerListaCompleta(opciones = {}) {
   const token = await getAuthToken(true);
   const sheetName = await getSheetName(token);
   const data = await sheetsFetch(
-    `?ranges=${encodeURIComponent(rango(sheetName, "A:K"))}&fields=sheets.data.rowData.values(formattedValue,hyperlink,userEnteredValue)`,
+    `?ranges=${encodeURIComponent(rango(sheetName, "A:L"))}&fields=sheets.data.rowData.values(formattedValue,hyperlink,userEnteredValue)`,
     token
   );
   const rowData = data.sheets?.[0]?.data?.[0]?.rowData || [];
@@ -2273,6 +2648,8 @@ async function obtenerListaCompleta(opciones = {}) {
       status: (values[5]?.formattedValue || "").trim(), // columna F
       cover,
       lastEpisodeUrl: values[10]?.formattedValue || values[10]?.hyperlink || "", // columna K
+      group: String(values[11]?.formattedValue || "").trim(), // columna L
+      isGroup: String(values[3]?.hyperlink || "").startsWith("group:") || (String(values[11]?.formattedValue || "").trim() === titulo.trim() && !values[3]?.hyperlink && !values[10]?.formattedValue),
     });
   });
   guardarIndiceViendo(lista).catch(() => {});
@@ -2282,21 +2659,24 @@ async function obtenerListaCompleta(opciones = {}) {
 function extraerUrlImagen(celda) {
   if (!celda) return "";
   const formula = celda.userEnteredValue?.formulaValue || "";
-  const match = formula.match(/IMAGE\(\s*"([^"]+)"/i);
-  if (match) return match[1];
+  const match = formula.match(/IMAGE\(\s*"((?:[^"]|"")*)"/i);
+  if (match) return match[1].replace(/""/g, '"');
   const texto = celda.formattedValue || "";
   if (/^https?:\/\//i.test(texto)) return texto;
   return "";
 }
 
-const COLUMNAS_EDITABLES = { score: 2, status: 5, genre: 0, cover: 9, lastEpisodeUrl: 10 };
+const COLUMNAS_EDITABLES = { score: 2, status: 5, genre: 0, cover: 9, lastEpisodeUrl: 10, group: 11 };
 
-async function actualizarCampo(row, campo, valor) {
-  if (await esListaLocal()) return actualizarCampoLocal(row, campo, valor);
+async function actualizarCampo(row, campo, valor, identidad) {
+  if (!Number.isInteger(Number(row)) || Number(row) < 2) throw new Error("FILA_NO_ENCONTRADA");
+  row = Number(row);
+  if (await esListaLocal()) return actualizarCampoLocal(row, campo, valor, identidad);
   const token = await getAuthToken(true);
-  await getSheetName(token);
+  const sheetName = await getSheetName(token);
   const colIndex = COLUMNAS_EDITABLES[campo];
   if (colIndex === undefined) throw new Error("Campo desconocido: " + campo);
+  await verificarFilaHoja(token, sheetName, row, identidad);
 
   const celda = { userEnteredValue: null };
   const fields = ["userEnteredValue"];
@@ -2309,8 +2689,8 @@ async function actualizarCampo(row, campo, valor) {
     celda.userEnteredFormat = { numberFormat: { type: "NUMBER", pattern: "0.0" } };
     fields.push("userEnteredFormat.numberFormat");
   } else if (campo === "cover") {
-    celda.userEnteredValue = valor ? { formulaValue: `=IMAGE("${valor}",1)` } : { stringValue: "" };
-    if (valor) precachearImagen(valor);
+    celda.userEnteredValue = celdaPortada(valor).userEnteredValue;
+    if (valor) precachearImagen(valor); // precachearImagen ya filtra esquemas no http/https
   } else {
     celda.userEnteredValue = { stringValue: valor };
   }
@@ -2331,10 +2711,18 @@ async function actualizarCampo(row, campo, valor) {
 
 // Título y enlace viven en la misma celda (columna D): el texto es el
 // título, y el enlace va como hyperlink sobre ese texto.
-async function actualizarTituloUrl(row, title, url) {
-  if (await esListaLocal()) return actualizarTituloUrlLocal(row, title, url);
+async function actualizarTituloUrl(row, title, url, identidad) {
+  if (!Number.isInteger(Number(row)) || Number(row) < 2) throw new Error("FILA_NO_ENCONTRADA");
+  row = Number(row);
+  if (await esListaLocal()) return actualizarTituloUrlLocal(row, title, url, identidad);
+  // En la hoja el enlace vive como hyperlink de la celda D: un esquema no
+  // http/https no se puede guardar sin enlazarlo, así que se rechaza el
+  // cambio entero en vez de perder el dato en silencio.
+  const enlace = String(url || "").trim();
+  if (enlace && !urlSegura(enlace)) throw new Error("URL_INVALIDA");
   const token = await getAuthToken(true);
-  await getSheetName(token);
+  const sheetName = await getSheetName(token);
+  await verificarFilaHoja(token, sheetName, row, identidad);
   const requests = [
     {
       updateCells: {
@@ -2344,7 +2732,7 @@ async function actualizarTituloUrl(row, title, url) {
             values: [
               {
                 userEnteredValue: { stringValue: title },
-                textFormatRuns: [{ startIndex: 0, format: { link: { uri: url } } }],
+                textFormatRuns: enlace ? [{ startIndex: 0, format: { link: { uri: urlSegura(enlace) } } }] : [],
               },
             ],
           },
@@ -2360,12 +2748,7 @@ async function actualizarTituloUrl(row, title, url) {
 // --- Rellenar portadas que faltan (columna J) ------------------------------
 
 function extraerPortadaDesdeHtml(html) {
-  html = String(html || "");
-  // La ficha también lista series relacionadas (/covers/<otro id>.jpg): se prefiere la portada cuyo id coincide
-  // con el del fondo (/backdrops/<id>.jpg) o el de las capturas (/screenshots/<id>/…) de la propia serie.
-  const id = (html.match(/cdn\.animeav1\.com\/backdrops\/(\d+)\./i) || html.match(/cdn\.animeav1\.com\/screenshots\/(\d+)\//i) || [])[1];
-  if (id && new RegExp(`cdn\\.animeav1\\.com/covers/${id}\\.(?:jpg|jpeg|png|webp)`, "i").test(html)) return `https://cdn.animeav1.com/covers/${id}.jpg`;
-  const match = html.match(/cdn\.animeav1\.com\/covers\/\d+\.(?:jpg|jpeg|png|webp)/i);
+  const match = html.match(/cdn\.animeav1\.com\/covers\/\d+\.jpg/i);
   return match ? `https://${match[0]}` : null;
 }
 
@@ -2381,7 +2764,7 @@ async function rellenarPortadas() {
 
   for (let i = 0; i < filas.length; i++) {
     const values = filas[i].values || [];
-    const tituloUrl = values[0]?.hyperlink;
+    const tituloUrl = urlSegura(values[0]?.hyperlink);
     const yaTienePortada = (values[6]?.formattedValue || "").trim() !== "";
     if (!tituloUrl || yaTienePortada) continue;
 
@@ -2396,7 +2779,7 @@ async function rellenarPortadas() {
       requests.push({
         updateCells: {
           range: { sheetId: GID, startRowIndex: i, endRowIndex: i + 1, startColumnIndex: 9, endColumnIndex: 10 },
-          rows: [{ values: [{ userEnteredValue: { formulaValue: `=IMAGE("${imagenUrl}",1)` } }] }],
+          rows: [{ values: [celdaPortada(imagenUrl)] }],
           fields: "userEnteredValue",
         },
       });
@@ -2420,9 +2803,19 @@ async function rellenarPortadas() {
 
 async function actualizarGenerosLote(cambios) {
   if (await esListaLocal()) return actualizarGenerosLoteLocal(cambios);
-  const token = await getAuthToken(true);
-  await getSheetName(token);
   if (!Array.isArray(cambios) || !cambios.length) return;
+  const token = await getAuthToken(true);
+  const sheetName = await getSheetName(token);
+  if (cambios.some((c) => c.identidad)) { // una sola lectura de la columna D para verificarlas todas antes de escribir
+    const maxFila = Math.max(...cambios.map((c) => Number(c.row) || 0));
+    const data = await sheetsFetch(`?ranges=${encodeURIComponent(rango(sheetName, `D2:D${maxFila}`))}&fields=sheets.data.rowData.values(formattedValue,hyperlink)`, token);
+    const filas = data.sheets?.[0]?.data?.[0]?.rowData || [];
+    for (const c of cambios) {
+      if (!c.identidad) continue;
+      const v = filas[Number(c.row) - 2]?.values?.[0];
+      if (!identidadCoincide(v?.formattedValue, v?.hyperlink, c.identidad)) throw new Error("FILA_CAMBIADA");
+    }
+  }
   const requests = cambios.map((c) => ({
     updateCells: {
       range: {
@@ -2489,8 +2882,8 @@ async function portadaSerie({ title, url, cover }) {
   if (!fila) return { necesita: false };
   if (fila.cover) return { necesita: false };
   if (!cover) return { necesita: true };
-  const limpia = String(cover);
-  if (!/^https?:\/\//i.test(limpia)) throw new Error("URL_INVALIDA");
+  const limpia = urlSegura(cover);
+  if (!limpia) throw new Error("URL_INVALIDA");
   await actualizarCampo(fila.row, "cover", limpia);
   precachearImagen(limpia);
   return { necesita: false, guardada: true };
@@ -2518,7 +2911,7 @@ async function registrarScriptFuente(origen) {
 // Se ejecuta cada vez que arranca el service worker, al instalar/actualizar la extensión y con el botón «Reparar».
 // Así las fuentes siguen registrando solas aunque Chrome haya olvidado el registro o la pestaña sea anterior a la actualización.
 async function asegurarScriptsFuentes({ inyectar = false } = {}) {
-  const { fuentes = [] } = await chrome.storage.local.get("fuentes");
+  const fuentes = await getFuentesGuardadas();
   let reparadas = 0, pestanas = 0;
   for (const f of fuentes) {
     try {
@@ -2545,7 +2938,7 @@ async function iniciarAsistenteFuente(url) {
   if (!(await chrome.permissions.contains({ origins: [origen + "/*"] }))) throw new Error("SIN_PERMISO");
   await registrarScriptFuente(origen);
   await chrome.storage.local.set({ asistenteFuente: { origen, ts: Date.now() } });
-  await chrome.tabs.create({ url });
+  await chrome.tabs.create({ url: urlSegura(url) });
 }
 
 // Dónde está el número del capítulo en la dirección: { seg, num } o { q, num } (null = no se sabe)
@@ -2559,14 +2952,15 @@ function limpiarCapitulo(c) {
 async function guardarFuente(r) {
   const origen = origenDe(r?.origen || "");
   const sel = r?.selectores || {};
-  if (typeof sel.titulo !== "string" || !sel.titulo) throw new Error("FALTA_TITULO_FUENTE");
+  if (typeof sel.titulo !== "string" || !sel.titulo || sel.titulo.length > 500) throw new Error("FALTA_TITULO_FUENTE");
+  if (typeof r.patron !== "string" || r.patron.length > 500) throw new Error("PATRON_INVALIDO");
   try { new RegExp(r.patron); } catch (e) { throw new Error("PATRON_INVALIDO"); }
-  const { fuentes = [] } = await chrome.storage.local.get("fuentes");
+  const fuentes = await getFuentesGuardadas();
   const receta = {
-    id: idFuente(origen), nombre: String(r.nombre || origen).slice(0, 60), origen, activa: true, patron: String(r.patron), listaId: String(r.listaId || ""),
+    id: idFuente(origen), nombre: String(r.nombre || origen).slice(0, 60), origen, activa: true, patron: String(r.patron), listaId: String(r.listaId || "").slice(0, 100),
     capitulo: limpiarCapitulo(r.capitulo),
-    selectores: { titulo: sel.titulo, portada: String(sel.portada || ""), portadaSerie: String(sel.portadaSerie || ""), serie: String(sel.serie || "") },
-    ejemplo: { titulo: String(r.ejemplo?.titulo || ""), ruta: String(r.ejemplo?.ruta || ""), portada: String(r.ejemplo?.portada || ""), hostPortada: String(r.ejemplo?.hostPortada || "") },
+    selectores: { titulo: sel.titulo, portada: String(sel.portada || "").slice(0, 500), portadaSerie: String(sel.portadaSerie || "").slice(0, 500), serie: String(sel.serie || "").slice(0, 500) },
+    ejemplo: { titulo: String(r.ejemplo?.titulo || "").slice(0, 200), ruta: String(r.ejemplo?.ruta || "").slice(0, 500), portada: urlSegura(r.ejemplo?.portada), hostPortada: String(r.ejemplo?.hostPortada || "").slice(0, 200) },
     hostsImg: [],
     creada: Date.now(),
   };
@@ -2576,7 +2970,7 @@ async function guardarFuente(r) {
 }
 
 async function actualizarFuente(id, cambios) {
-  const { fuentes = [] } = await chrome.storage.local.get("fuentes");
+  const fuentes = await getFuentesGuardadas();
   const f = fuentes.find((x) => x.id === id);
   if (!f) throw new Error("FUENTE_NO_ENCONTRADA");
   if (cambios.activa !== undefined) f.activa = !!cambios.activa;
@@ -2586,13 +2980,14 @@ async function actualizarFuente(id, cambios) {
     const r = cambios.receta;
     if (typeof r.nombre === "string" && r.nombre.trim()) f.nombre = r.nombre.trim().slice(0, 60);
     if (r.patron !== undefined) {
+      if (typeof r.patron !== "string" || r.patron.length > 500) throw new Error("PATRON_INVALIDO");
       try { new RegExp(r.patron); } catch (e) { throw new Error("PATRON_INVALIDO"); }
       f.patron = String(r.patron);
     }
     if (r.selectores) {
       const s = r.selectores;
-      if (typeof s.titulo !== "string" || !s.titulo.trim()) throw new Error("FALTA_TITULO_FUENTE");
-      f.selectores = { titulo: s.titulo.trim(), portada: String(s.portada || "").trim(), portadaSerie: String(s.portadaSerie || "").trim(), serie: String(s.serie || "").trim() };
+      if (typeof s.titulo !== "string" || !s.titulo.trim() || s.titulo.length > 500) throw new Error("FALTA_TITULO_FUENTE");
+      f.selectores = { titulo: s.titulo.trim(), portada: String(s.portada || "").trim().slice(0, 500), portadaSerie: String(s.portadaSerie || "").trim().slice(0, 500), serie: String(s.serie || "").trim().slice(0, 500) };
     }
   }
   await chrome.storage.local.set({ fuentes });
@@ -2604,7 +2999,7 @@ async function actualizarFuente(id, cambios) {
 // concede el usuario desde Opciones (botón «Permitir imágenes de …»).
 const patronHost = (h) => `https://${h}/*`;
 async function aplicarReglasReferer() {
-  const { fuentes = [] } = await chrome.storage.local.get("fuentes");
+  const fuentes = await getFuentesGuardadas();
   const reglas = [];
   for (const f of fuentes) {
     for (const host of f.hostsImg || []) {
@@ -2623,7 +3018,7 @@ async function aplicarReglasReferer() {
 async function activarReferer(id, hosts) {
   const limpios = [...new Set((Array.isArray(hosts) ? hosts : []).map((h) => String(h).toLowerCase()))].filter((h) => /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(h));
   if (!limpios.length) throw new Error("URL_INVALIDA");
-  const { fuentes = [] } = await chrome.storage.local.get("fuentes");
+  const fuentes = await getFuentesGuardadas();
   const f = fuentes.find((x) => x.id === id);
   if (!f) throw new Error("FUENTE_NO_ENCONTRADA");
   for (const h of limpios) if (!(await chrome.permissions.contains({ origins: [patronHost(h)] }))) throw new Error("SIN_PERMISO");
@@ -2633,7 +3028,7 @@ async function activarReferer(id, hosts) {
 }
 
 async function borrarFuente(id) {
-  const { fuentes = [] } = await chrome.storage.local.get("fuentes");
+  const fuentes = await getFuentesGuardadas();
   const f = fuentes.find((x) => x.id === id);
   if (!f) throw new Error("FUENTE_NO_ENCONTRADA");
   await chrome.storage.local.set({ fuentes: fuentes.filter((x) => x.id !== id) });
@@ -2659,6 +3054,7 @@ async function aplicarIconoPersonal() {
   const imageData = {};
   for (const [lado, dataUrl] of Object.entries(iconoPersonal)) {
     const n = Number(lado);
+    if (![16, 32, 48, 128].includes(n) || typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/png;base64,")) continue;
     const bmp = await createImageBitmap(await (await fetch(dataUrl)).blob());
     const ctx = new OffscreenCanvas(n, n).getContext("2d");
     ctx.drawImage(bmp, 0, 0, n, n);
@@ -2813,7 +3209,7 @@ function notificarCapitulosNuevos(nuevos) {
   let url = "", title, message;
   if (n === 1) {
     const p = nuevos[0];
-    url = `https://animeav1.com/media/${p.slug}/${p.ultimo + 1}`;
+    if (/^[a-z0-9-]+$/i.test(p.slug)) url = `https://animeav1.com/media/${p.slug}/${p.ultimo + 1}`;
     title = "Capítulo nuevo";
     message = `${nombre(p)} — capítulo ${p.ultimo + 1}` + (p.max > p.ultimo + 1 ? ` (hay hasta el ${p.max})` : "");
   } else {
@@ -2827,7 +3223,7 @@ try {
   chrome.alarms.onAlarm.addListener((a) => { if (a.name === AVISOS_ALARMA) comprobarCapitulosNuevos().catch(() => {}); });
   chrome.notifications.onClicked.addListener((id) => {
     if (!id.startsWith("capnuevo|")) return;
-    const url = id.split("|").slice(2).join("|");
+    const url = urlSegura(id.split("|").slice(2).join("|"));
     chrome.notifications.clear(id);
     if (url) chrome.tabs.create({ url });
     else chrome.action.openPopup?.().catch(() => {});
@@ -2903,10 +3299,24 @@ async function descartarFinal(slug, ep) {
   if (claves.length > 300) delete finalDescartado[claves[0]]; // no crece sin límite
   await chrome.storage.local.set({ finalDescartado });
 }
+// Capítulos enlazados en una página fuente (los manda fuente.js): sirven para
+// saber si existe el capítulo siguiente sin adivinarlo (capituloSiguienteExiste).
+async function guardarEnlacesCap(origen, rutas) {
+  const fuentes = await getFuentesGuardadas();
+  if (!fuentes.some((f) => f.origen === origen && f.activa !== false)) return;
+  const limpias = [...new Set((Array.isArray(rutas) ? rutas : [])
+    .filter((r) => typeof r === "string" && r.startsWith("/") && r.length <= 500))].slice(0, 600);
+  if (!limpias.length) return;
+  const { capsConocidos = {} } = await chrome.storage.local.get("capsConocidos");
+  const previos = capsConocidos && typeof capsConocidos === "object" && !Array.isArray(capsConocidos) ? capsConocidos : {};
+  await guardarEnStorage({ capsConocidos: { ...previos, [origen]: limpias } });
+}
+
 async function capituloSiguienteExiste({ url, serie, patron }) {
   let u;
   try { u = new URL(url); } catch (e) { return null; }
-  const { fuentes = [] } = await chrome.storage.local.get("fuentes");
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  const fuentes = await getFuentesGuardadas();
   if (!fuentes.some((f) => f.origen === u.origin && f.activa !== false)) return null;
   if (!(await chrome.permissions.contains({ origins: [u.origin + "/*"] }))) return null;
   let re = null;
@@ -2992,61 +3402,28 @@ function slugify(t) {
   return normalizarTitulo(t).replace(/\s+/g, "-");
 }
 
-// Slug de una ficha de AnimeFLV (cualquier subdominio: www, www3, www4…): /anime/<slug>
-function slugDeAnimeFlv(enlace) {
+async function buscarEnAnimeAV1(titulo) {
+  const slug = slugify(titulo);
+  if (!slug) return null;
+  const url = `https://animeav1.com/media/${slug}`;
   try {
-    const u = new URL(enlace);
-    if (!/(^|\.)animeflv\.net$/i.test(u.hostname)) return "";
-    const m = u.pathname.match(/\/anime\/([^/]+)/i);
-    return m ? m[1].toLowerCase() : "";
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const html = await res.text();
+    const h1Match = html.match(/<h1[^>]*>([^<]+)<\/h1>/i);
+    const h1 = h1Match ? h1Match[1].trim() : "";
+    if (!h1 || normalizarTitulo(h1) !== normalizarTitulo(titulo)) return null;
+    return { url, html };
   } catch (e) {
-    return "";
+    return null;
   }
-}
-
-const compactoTitulo = (t) => normalizarTitulo(t).replace(/ /g, "");
-
-// Parecido entre dos títulos por palabras (0-1): tolera subtítulos o artículos de más/de menos
-function parecidoTitulos(a, b) {
-  const A = new Set(normalizarTitulo(a).split(" ").filter(Boolean));
-  const B = new Set(normalizarTitulo(b).split(" ").filter(Boolean));
-  if (!A.size || !B.size) return 0;
-  let comunes = 0;
-  for (const w of A) if (B.has(w)) comunes++;
-  return comunes / Math.max(A.size, B.size);
-}
-
-// `motivos` (opcional): array donde se anota por qué no se encontró cada candidato (para diagnóstico)
-async function buscarEnAnimeAV1(titulo, enlaceFlv, motivos) {
-  const slugFlv = slugDeAnimeFlv(enlaceFlv);
-  const candidatos = [...new Set([slugify(titulo), slugFlv, slugFlv.replace(/-?(tv|season-?\d+)$/, "")].filter(Boolean))];
-  const notas = [];
-  for (const slug of candidatos) {
-    const url = `https://animeav1.com/media/${slug}`;
-    try {
-      const res = await fetch(url);
-      if (!res.ok) { notas.push(`${slug}: HTTP ${res.status}`); continue; }
-      const html = await res.text();
-      const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-      const h1 = h1Match ? h1Match[1].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim() : "";
-      if (!h1) { notas.push(`${slug}: sin título en la ficha`); continue; }
-      const ch = compactoTitulo(h1);
-      const igual = ch === compactoTitulo(titulo) || (slugFlv && ch === slugFlv.replace(/-/g, ""));
-      // El enlace de AnimeFLV y el de AnimeAV1 comparten slug casi siempre: si existe y el título se parece, vale
-      const parecido = slug === slugFlv && Math.max(parecidoTitulos(h1, titulo), parecidoTitulos(h1, slugFlv.replace(/-/g, " "))) >= 0.5;
-      if (igual || parecido) return { url, html };
-      notas.push(`${slug}: la ficha se llama «${h1}»`);
-    } catch (e) { notas.push(`${slug}: ${e && e.message || "error de red"}`); }
-  }
-  if (Array.isArray(motivos)) motivos.push({ titulo, motivo: notas.join(" · ") || "sin candidatos" });
-  return null;
 }
 
 function extraerPortadaAnimeFlv(html) {
   const m1 = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
-  if (m1) return m1[1];
+  if (m1) return urlSegura(m1[1]) || null;
   const m2 = html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i);
-  return m2 ? m2[1] : null;
+  return m2 ? (urlSegura(m2[1]) || null) : null;
 }
 
 async function migrarAnimeFlv() {
@@ -3059,18 +3436,16 @@ async function migrarAnimeFlv() {
   let migradas = 0;
   let portadasFlv = 0;
   let sinCambios = 0;
-  let portadasAV1 = 0;
-  const fallos = [];
 
   for (let i = 0; i < filas.length; i++) {
     const values = filas[i].values || [];
-    const enlace = values[0]?.hyperlink || "";
+    const enlace = urlSegura(values[0]?.hyperlink);
     if (!enlace.includes("animeflv")) continue;
 
     const titulo = values[0]?.formattedValue || "";
     const yaTienePortada = (values[6]?.formattedValue || "").trim() !== "";
 
-    const encontrado = await buscarEnAnimeAV1(titulo, enlace, fallos);
+    const encontrado = await buscarEnAnimeAV1(titulo);
 
     if (encontrado) {
       requests.push({
@@ -3091,19 +3466,17 @@ async function migrarAnimeFlv() {
       });
       migradas++;
 
-      {
-        // La portada pasa a ser la de AnimeAV1 (sustituye a la de AnimeFLV)
+      if (!yaTienePortada) {
         const imagenUrl = extraerPortadaDesdeHtml(encontrado.html);
         if (imagenUrl) {
           requests.push({
             updateCells: {
               range: { sheetId: GID, startRowIndex: i, endRowIndex: i + 1, startColumnIndex: 9, endColumnIndex: 10 },
-              rows: [{ values: [{ userEnteredValue: { formulaValue: `=IMAGE("${imagenUrl}",1)` } }] }],
+              rows: [{ values: [celdaPortada(imagenUrl)] }],
               fields: "userEnteredValue",
             },
           });
           precachearImagen(imagenUrl);
-          portadasAV1++;
         }
       }
     } else if (!yaTienePortada) {
@@ -3115,7 +3488,7 @@ async function migrarAnimeFlv() {
           requests.push({
             updateCells: {
               range: { sheetId: GID, startRowIndex: i, endRowIndex: i + 1, startColumnIndex: 9, endColumnIndex: 10 },
-              rows: [{ values: [{ userEnteredValue: { formulaValue: `=IMAGE("${imagenUrl}",1)` } }] }],
+              rows: [{ values: [celdaPortada(imagenUrl)] }],
               fields: "userEnteredValue",
             },
           });
@@ -3136,6 +3509,5 @@ async function migrarAnimeFlv() {
     await sheetsFetch(":batchUpdate", token, { method: "POST", body: JSON.stringify({ requests }) });
   }
 
-  if (fallos.length) console.log("[AnimeAV1 Tracker] Sin equivalente en AnimeAV1:", fallos);
-  return { migradas, portadasFlv, sinCambios, portadasAV1, fallos: fallos.slice(0, 8) };
+  return { migradas, portadasFlv, sinCambios };
 }

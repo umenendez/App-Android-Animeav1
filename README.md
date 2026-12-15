@@ -1,104 +1,120 @@
-# AnimeAV1 Tracker — PWA
+# AnimeAV1 Tracker — extensión de Chrome
 
-Esta carpeta es la versión PWA de tu extensión de Chrome. Conserva la interfaz de `popup.html` y la gestión de la lista mediante Google Sheets, pero sustituye las APIs de Chrome por APIs web.
+Extensión (Manifest V3) para registrar y gestionar la lista de anime desde
+AnimeAV1 y páginas fuente (beta): listas en Google Sheets, listas locales en
+el dispositivo y listas en la nube sincronizadas con el Worker. Es el cliente
+de escritorio del proyecto; la PWA cubre el móvil y comparten protocolo.
 
-## Importante: Google OAuth
+- `background.js`: service worker (Sheets, nube, fuentes, avisos).
+- `popup.html` / `popup.js`: ventana de la lista.
+- `content.js` / `visto.js` / `home.js`: registro automático y marcas en
+  AnimeAV1. `fuente.js`: registro y asistente en páginas fuente beta.
+  `ui-pregunta.js`: tarjeta «¿Es la misma serie?» compartida.
+- `CAMBIOS.md`: historial de versiones.
 
-Una extensión de Chrome puede usar un OAuth Client ID de tipo Chrome Extension. Una PWA publicada en una web necesita un **OAuth 2.0 Client ID de tipo Aplicación web**.
+La extensión **no usa Web Push**: los avisos de capítulos nuevos son
+notificaciones locales de Chrome generadas por el service worker, así que el
+`secretoDispositivo` del protocolo push no le aplica.
 
-1. En Google Cloud Console crea/selecciona un proyecto.
-2. Activa **Google Sheets API**.
-3. En **APIs y servicios → Credenciales**, crea un **ID de cliente OAuth 2.0 → Aplicación web**.
-4. Añade como origen autorizado la URL exacta donde vas a publicar esta PWA, por ejemplo `https://usuario.github.io`.
-5. Publica esta carpeta en GitHub Pages, Netlify, Cloudflare Pages o tu propio HTTPS.
-6. Abre la URL: la propia app te pedirá el Client ID y el enlace de tu Google Sheet en el mismo formulario la primera vez (ya no hace falta editar `config.js`). Se guarda en este dispositivo (localStorage).
-7. Desde Android, con Chrome, usa **⋮ → Añadir a pantalla de inicio** para instalarla y poder abrirla como una app.
+## Cargar sin empaquetar (desarrollo / prueba)
 
-No publiques un `client_secret`: para esta aplicación web solo necesitas el Client ID.
+1. Abre `chrome://extensions` y activa el **modo de desarrollador**.
+2. Pulsa **Cargar descomprimida** y elige esta carpeta (`extension/`).
+3. La `key` del manifest fija el id de la extensión: no la cambies, o Chrome
+   la tratará como otra extensión y los datos de `chrome.storage.local`
+   (listas locales, fuentes, sesión) no se verán.
+4. Tras editar código, pulsa el botón de recargar en `chrome://extensions`.
+   Las pestañas de AnimeAV1/fuentes ya abiertas conservan el script de
+   contenido viejo hasta recargarlas; recarga también esas pestañas.
 
-### Inicio de sesión automático
+## Probar a mano
 
-La app intenta iniciar sesión en Google en silencio (sin ventanas ni clics) cada vez que se abre, usando la sesión que ya tengas en el navegador. Si Google no puede confirmarlo en silencio (primera vez, sesión caducada más allá de una hora o permiso revocado), pedirá el consentimiento una vez. Esto es una limitación del propio sistema de login de Google en apps instaladas, no algo que se pueda eliminar del todo.
+- **Listas**: abre el popup con una lista de Sheets, una local y una de nube;
+  cambia nota/estado/géneros y comprueba que se guarda y que el scroll y el
+  foco se mantienen tras repintar. Busca con el buscador (debounce), limpia
+  con Escape y cierra paneles con Escape.
+- **URL inválida**: en una lista local, edita una serie y pon como enlace o
+  portada algo como `javascript:alert(1)`. El título no debe enlazar, la
+  portada muestra «Sin portada» y el dato sigue visible en el modo edición
+  para corregirlo; al poner una URL https vuelve a enlazar.
+- **Conflicto de nube** (Worker nuevo): edita la misma serie en dos clientes
+  con marcas de tiempo cruzadas. El cambio perdedor no debe reenviarse en
+  bucle, el popup avisa y la versión ganadora queda en pantalla; la perdedora
+  queda guardada en los metadatos `d.nube.conflictos` de la lista.
+- **Rol lectura**: con un cambio local pendiente y un cambio remoto saltado,
+  pasa el rol a lectura desde otro cliente; al sincronizar se aplica el
+  remoto y tu versión queda en `conflictos`.
+- **Worker viejo**: sin `resultados` en la respuesta, el envío se comporta
+  como antes (todo aplicado).
+- **Fila movida en Sheets**: con el popup abierto, mueve/borra filas en la
+  hoja y edita una serie: debe avisar «la fila ya no es esa serie» sin
+  escribir en otra fila.
+- **Datos corruptos**: en la consola del service worker, rompe una clave
+  (p. ej. `datosLista:<id>` a un valor que no sea el esperado) y abre el
+  popup: debe avisar y dejar copia en `<clave>:corrupto` sin vaciar la lista.
+- **Fuentes beta**: añade una página fuente, reproduce un capítulo y
+  comprueba el registro automático, la pregunta de secuela y que el botón de
+  siguiente capítulo usa los enlaces vistos en la página.
+- **Avisos**: con una lista «Viendo» de AnimeAV1, fuerza la comprobación de
+  capítulos nuevos y comprueba la notificación local y su clic.
 
-## Qué funciona
+## Permisos
 
-- Interfaz y tema claro/oscuro/automático.
-- Lista y filtros.
-- Edición de nota, estado, género, portada, título, enlace y último capítulo.
-- Google Sheets mediante OAuth.
-- Caché de portadas en el dispositivo.
-- Buscar portadas que faltan.
-- Migrar enlaces AnimeFLV → AnimeAV1.
-- Instalable como PWA desde Android.
-- Se abre al instante con la última lista guardada y se actualiza en segundo plano.
-- Listas locales sin Google Sheets: se guardan en el dispositivo, se pueden crear vacías o importar desde un `.json`, exportar a `.json` (mismo formato que la extensión), añadir series a mano y eliminarlas. No necesitan Client ID ni sesión de Google.
-- Cada lista tiene su propio catálogo de géneros.
-- Panel de Opciones personalizable: tema, número de columnas, tamaño y separación de las cards, y qué se muestra en ellas (nota, estado, género y el botón ⏭ «Siguiente capítulo»). Se guarda en el dispositivo.
-- Vista en lista (Opciones > Apariencia > Vista) y filtro «Pendientes» (series en «Viendo» con capítulos publicados que aún no has visto).
-- Logo de la cabecera personalizable (Opciones > Apariencia > Logo e icono) importando una imagen. El icono de la pantalla de inicio lo fija Android al instalar y no se puede cambiar desde la app.
-- Compartir desde Android: en un capítulo de animeav1.com, Compartir → AnimeAV1 Tracker lo registra (serie nueva o «Viendo» + último capítulo). Requiere la PWA instalada; si no aparece en la lista de Compartir, desinstálala y vuelve a instalarla.
-- Otras páginas fuente (beta): las recetas se crean en la extensión («Copiar páginas fuente para la PWA») y se pegan en Opciones > Fuentes. Luego Compartir o el «+» registran series de esas webs en la lista asignada. Solo webs cuyo título sale en el HTML (no las que se dibujan con JavaScript), y el Worker debe poder leerlas.
-- Botón ⏭ «Siguiente capítulo» en las series en «Viendo»: abre el capítulo siguiente y lo guarda como último visto.
-- Avisos de capítulos nuevos (Opciones > Series, desactivado por defecto): al abrir la app, contador de series en «Viendo» con capítulos sin ver en el icono (si Android lo admite) y sobre el botón ⏭. No avisa con la app cerrada.
-- Añadir anime por enlace, con aviso "¿Es la misma serie?" si parece otra temporada de una ya registrada.
+Sin cambios en 1.31.0: reducirlos sin un flujo de solicitud en la interfaz
+rompería flujos conocidos (fuentes beta, avisos, portadas con Referer).
 
-## Listas en la nube (Cloudflare D1)
+| Permiso | Para qué |
+|---|---|
+| `storage` | Listas, datos locales/nube, fuentes, sesión, ajustes, índice «Viendo», respaldos `:corrupto`. |
+| `identity` | OAuth de Google Sheets y login de la nube. |
+| `notifications` | Avisos locales de capítulos nuevos. |
+| `scripting` | Registrar/inyectar `fuente.js` en las webs beta que añades. |
+| `declarativeNetRequest` | Poner el Referer correcto al cargar portadas de fuentes que lo exigen. |
+| `alarms` | Reintento de sincronización y comprobación periódica de capítulos. |
 
-Además de Google Sheets y las listas locales, puedes guardar una lista en tu propia base de datos
-de Cloudflare: se sincroniza entre dispositivos, funciona sin conexión y se puede compartir.
+`host_permissions` fijos: AnimeAV1 y su CDN (registro, marcas y portadas),
+`*.animeflv.net` (migración y portadas de series que aún apuntan allí),
+`sheets.googleapis.com` (API de Sheets) y el Worker de la nube. Sin ellos,
+los scripts de contenido y las llamadas del service worker no funcionarían.
 
-**Puesta en marcha (una vez):**
-1. Cloudflare > Storage & Databases > D1 > crear una base y ejecutar `schema.sql` en su consola.
-2. En el Worker: Settings > Bindings > añadir la base D1 con el nombre de variable **`DB`**.
-3. En el Worker: secrets `GOOGLE_CLIENT_ID` (el mismo de la PWA) y `SESSION_SECRET` (una cadena larga
-   y aleatoria inventada por ti). Pega `worker-completo.js` y pulsa Deploy.
-4. Opcional: variable `ORIGENES_PERMITIDOS` con los orígenes que pueden usar la API, separados por
-   comas (**sustituye** al valor por defecto, que es solo `https://umenendez.github.io`).
-5. Para que cualquier cuenta de Google pueda entrar, el proyecto de Google Cloud debe estar en
-   «In production» (para este login solo se piden los permisos básicos; no requiere verificación).
-6. Comprobación: `https://TU-WORKER.workers.dev/api/yo` debe responder «Sesión no válida o caducada».
+`optional_host_permissions` (`https://*/*`, `http://*/*`) no se conceden de
+golpe: la extensión pide el origen concreto al añadir una fuente beta o al
+necesitar descargar portadas de un servidor de imágenes.
 
-**Uso:** Tus listas > Listas en la nube > iniciar sesión. Para subir una lista que ya tienes, usa
-**«A la nube»** (copia). Para usarla en otro dispositivo, inicia sesión allí y pulsa «Añadir a este dispositivo».
+Candidatos a opcionales en el futuro, solo con su flujo de solicitud y
+pruebas: `*.animeflv.net` (pedirlo al iniciar la migración), y
+`notifications`/`alarms`/`declarativeNetRequest` (pedirlos al activar avisos
+o fuentes). Moverlos sin ese flujo degradaría funciones existentes.
 
-## Enlace público de solo lectura
+## Datos y vuelta atrás
 
-Para enseñar una lista de la nube a alguien **sin que tenga cuenta ni instale nada**: genera un enlace y el Worker sirve
-una página con tus series (con buscador, filtro por estado y orden). Se puede revocar cuando quieras.
+- Los datos viven en `chrome.storage.local` (listas, `datosLista:<id>`,
+  `fuentes`, sesión, ajustes) y en `localStorage` del popup (preferencias y
+  cachés). Actualizar la carpeta no los toca.
+- Los metadatos nuevos de sincronización (`nube.conflictos`,
+  `nube.remotosSaltados`) son aditivos: una versión anterior los ignora. Si
+  vuelves atrás, los conflictos guardados dejan de mostrarse pero no se
+  pierden; al volver a 1.31.0 siguen ahí.
+- Vuelta atrás: recarga la carpeta de la versión anterior con **Cargar
+  descomprimida** (misma `key`, mismo id) y recarga las pestañas abiertas.
+  No borres los datos de la extensión salvo que quieras empezar de cero.
+- Las copias `<clave>:corrupto` quedan para recuperación manual; bórralas
+  cuando el dato esté reparado.
 
-**Uso:** Tus listas > ⚙ de la lista de la nube > **🌐 Enlace público** > **Crear enlace público** > Copiar / Enviar.
-**Desactivar** lo borra al instante; **Renovar** crea un código nuevo e invalida el anterior.
+## Pendientes
 
-**Puesta en marcha:** vuelve a pegar `worker-completo.js` en el Worker y pulsa Deploy. No requiere cambios en D1 (la tabla
-`enlaces_publicos` se crea sola). Se ve título, portada, nota, estado, géneros y enlace de cada serie; nada más. Detalles en
-`CAMBIOS.md` (1.27.0).
-
-## Notificaciones con la app cerrada (capítulos nuevos)
-
-El móvil te avisa cuando sale un capítulo nuevo de una serie en «Viendo», aunque la app esté cerrada. Pasos, una sola vez:
-1) vuelve a pegar `worker-completo.js` en el Worker y pulsa Deploy; 2) añade un **Cron Trigger** `*/30 * * * *`
-(Worker > Settings > Triggers > Cron Triggers); 3) en la PWA, Opciones > Series > **Notificaciones con la app cerrada**
-y **Enviar notificación de prueba**. No requiere cambios en D1 (las tablas y las claves se crean solas). Se vigilan las series
-en «Viendo» de la lista activa al activarlo. Límites, privacidad y detalles en `CAMBIOS.md` (1.30.0).
-
-## Comparar tu lista con la de un amigo
-
-Pega el enlace público de la lista de un amigo en «Tus listas» > **Comparar con un amigo** (o pulsa **Comparar con mi lista**
-en su página pública) y verás las series en común, en qué opináis distinto y qué te recomienda. Se compara con tu lista
-activa y no se guarda nada. Requiere el `worker-completo.js` actualizado (ruta pública `/v/<código>.json`); la variable
-opcional `PWA_URL` del Worker indica la dirección de la PWA para el botón de la página pública. Detalles en `CAMBIOS.md` (1.29.0).
-
-## Vincular una hoja de Google con una lista de la nube
-
-Una hoja y una lista de la nube se pueden **vincular**: se mantienen iguales en los dos sentidos. Así usas la lista
-de la nube en cualquier dispositivo sin iniciar sesión en Google Sheets y sigues pudiendo editar la hoja directamente.
-
-**Uso:** Tus listas > ⚙ de la hoja (o de la lista de la nube) > **🔗 Vincular…** > elegir la pareja. O con **«A la nube»**
-en una hoja y aceptar «Dejar la copia vinculada». La sincronización ocurre al abrir cualquiera de las dos listas en un
-dispositivo con sesión de Google Sheets; si cambian los dos lados a la vez, gana la hoja. Detalles en `CAMBIOS.md` (1.24.0).
-
-## Qué no puede hacer una PWA
-
-El `content.js` de la extensión detectaba automáticamente cuando abrías un episodio de `animeav1.com`. Una PWA normal no puede inyectarse en otras páginas de Chrome, por lo que esa detección automática no está incluida en la versión PWA.
-
-La extensión original puede seguir instalada en el PC para conservar esa función.
+- **ID estable en Sheets**: columna oculta con un id por serie para escribir
+  sin depender de la fila. Hoy se verifica la identidad de la fila antes de
+  escribir (ver `CAMBIOS.md`), pero queda la ventana entre comprobar y
+  escribir, y los escritores internos siguen yendo por fila.
+- **Pantalla de conflictos**: hoy se avisa y la versión perdedora queda en
+  `d.nube.conflictos`, pero no hay interfaz para revisarla o restaurarla.
+  Una edición local pendiente sin versión remota al pasar a lectura queda
+  local sin aplicar (no hay remoto con el que resolverla).
+- **Permisos opcionales** con flujo de solicitud (arriba).
+- **CSP explícita** en el manifest: MV3 ya impone una por defecto; añadir
+  una propia exige probar fetch e imágenes de fuentes beta antes.
+- **Tests automatizados** en el repo para la sincronización (ack, conflictos,
+  remotos saltados, rol lectura) y datos corruptos; en 1.31.0 se verificó
+  con un harness local con `chrome.storage`/`fetch` simulados, sin contactar
+  servicios reales.

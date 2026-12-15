@@ -1,58 +1,97 @@
-// Proxy + backend de login mínimo para AnimeAV1 Tracker (Android/PWA).
+// Proxy + backend de AnimeAV1 Tracker (Android/PWA y extensión).
 //
-// Hace seis trabajos:
+// Hace cinco trabajos:
 //
 // 1) PROXY CORS: un navegador normal (a diferencia de una extensión con
 //    host_permissions) no puede leer el HTML de animeav1.com/animeflv.net
 //    si esos sitios no mandan cabeceras CORS. Este Worker pide la página
 //    él mismo (sin esa restricción, porque es un servidor) y te la
 //    devuelve con las cabeceras que el navegador necesita.
+//    Ruta: /?url=<destino> (también /leer?url=<destino>). Solo https y solo
+//    los dominios de la lista blanca, también en cada redirección.
 //
-// 2) LOGIN PERSISTENTE: los tokens de acceso de Google caducan cada hora y
-//    un sitio web normal no puede renovarlos en silencio de forma fiable
-//    (Chrome bloquea las cookies de terceros que ese truco necesita). La
-//    solución de verdad es un "refresh token", pero para conseguirlo hace
-//    falta un client_secret — y eso NUNCA debe estar en el navegador. Por
-//    eso vive aquí, en el Worker, como secret de Cloudflare.
+// 2) PORTADAS: las imágenes de imgNmw.xyz (Manwhaweb) y las de
+//    animeflv.net/uploads/ solo se sirven si la petición lleva el Referer de
+//    su web (anti-hotlink). Si ?url= apunta a esos dominios, el Worker pide
+//    la imagen con ese Referer y la devuelve en bruto (con caché de un año).
 //
-// 3) PORTADAS DE MANWHAWEB: las imágenes de imgNmw.xyz solo se sirven si la
-//    petición lleva el Referer de Manwhaweb (anti-hotlink de Cloudflare).
-//    Si ?url= apunta a uno de esos dominios, el Worker pide la imagen con
-//    ese Referer y la devuelve en bruto (con caché de un año).
+// 3) LISTAS EN LA NUBE (D1): varios usuarios, login con Google (id_token
+//    validado contra las claves públicas de Google) y sincronización entre
+//    dispositivos. Todo lo de /api/... (ver la sección «API de listas en la
+//    nube» abajo). El Worker emite su propio token de sesión firmado con
+//    SESSION_SECRET; no se canjean ni se renuevan tokens de Google aquí.
 //
-// 4) LISTAS EN LA NUBE (D1): varios usuarios, login con Google y sincronización entre
-//    dispositivos. Todo lo de /api/... (ver la sección «API de listas en la nube» abajo).
-//
-// 5) ENLACE PÚBLICO DE SOLO LECTURA: el propietario de una lista de la nube puede generar un enlace
+// 4) ENLACE PÚBLICO DE SOLO LECTURA: el propietario de una lista de la nube puede generar un enlace
 //    (https://TU-WORKER.workers.dev/v/<código>) que muestra la lista como página web, sin cuenta ni app,
-//    y revocarlo cuando quiera. Ver la sección «Enlace público» abajo. No necesita ningún paso extra:
-//    la tabla que usa se crea sola la primera vez.
+//    y revocarlo cuando quiera. Ver la sección «Enlace público» abajo.
 //    La misma lista se sirve también como JSON público en /v/<código>.json: así la app (PWA o extensión)
 //    de un amigo puede COMPARAR tu lista con la suya. La página pública incluye un botón que abre la PWA
 //    con ese enlace puesto. Variable opcional PWA_URL: dirección de la PWA para ese botón
 //    (por defecto https://umenendez.github.io/App-Android-Animeav1/).
 //
-// 6) AVISOS PUSH de capítulos nuevos con la app cerrada (solo PWA). Ver la sección «Notificaciones push» abajo.
-//    Necesita un Cron Trigger: Worker → Settings → Triggers → Cron Triggers → Add → «*/30 * * * *».
+// 5) AVISOS PUSH de capítulos nuevos con la app cerrada (solo PWA). Ver la sección «Notificaciones push» abajo.
+//    Necesita un Cron Trigger opcional: Worker → Settings → Triggers → Cron Triggers → Add → «*/30 * * * *».
+//
+// Además, GET /version responde { version, capacidades } sin autenticación ni datos sensibles,
+// para que la app pueda comprobar qué sabe hacer el Worker desplegado.
 //
 // ───────────────────────────── DESPLIEGUE ─────────────────────────────
-// 1. En Google Cloud Console, en el MISMO cliente OAuth "Aplicación web"
-//    que ya tenías, copia también el "Client secret" (antes solo hacía
-//    falta el Client ID).
+// 1. Crea la base de datos D1 y enlázala al Worker con el binding llamado DB.
+//    Ejecuta schema.sql una vez (es idempotente: CREATE TABLE IF NOT EXISTS):
+//      wrangler d1 execute <nombre-de-tu-d1> --file schema.sql
+//    Las tablas de enlace público y push también se crean solas, y las columnas
+//    nuevas de push_subs se añaden solas al arrancar (migración aditiva).
 // 2. Despliega este Worker (wrangler deploy, o pega el código en el editor
 //    de dash.cloudflare.com y Deploy).
-// 3. Configura dos cosas en el Worker (Settings → Variables, o por CLI):
-//      wrangler secret put GOOGLE_CLIENT_ID
-//      wrangler secret put GOOGLE_CLIENT_SECRET
-//    (pega el Client ID y el Client secret cuando te los pida, uno por
-//    comando). Si usas el editor web: Settings → Variables and Secrets →
-//    Add → marca "Encrypt" para las dos.
-// 4. En Ajustes de la app pon el mismo Client ID de siempre, y en "Proxy
+// 3. Configura en el Worker (Settings → Variables and Secrets, o por CLI):
+//      wrangler secret put GOOGLE_CLIENT_ID   (Client ID OAuth «Aplicación web»)
+//      wrangler secret put SESSION_SECRET     (cadena larga y aleatoria que inventas tú)
+//    YA NO hace falta GOOGLE_CLIENT_SECRET: los antiguos /auth/exchange y
+//    /auth/refresh se han eliminado (ningún cliente los usaba). Si lo tenías
+//    configurado, puedes borrar ese secret del Worker.
+// 4. Variables opcionales:
+//      ORIGENES_PERMITIDOS  orígenes web que pueden usar /api y /push, separados
+//                           por comas. Si se define, SUSTITUYE a los de por
+//                           defecto (la PWA y la extensión): inclúyelos también.
+//      PWA_URL              dirección de la PWA para el botón «Comparar».
+//      VAPID_SUBJECT        contacto para push («mailto:tu@correo»).
+//      VAPID_PUBLIC_JWK / VAPID_PRIVATE_JWK
+//                           claves VAPID como JSON JWK (ver migración abajo).
+//                           Si no están, se usa la clave guardada en D1.
+//      PUSH_MAX_SUSCRIPCIONES  cupo global de dispositivos push (defecto 500).
+//      PUSH_MAX_POR_IP         cupo de dispositivos push por IP (defecto 20).
+//      PUSH_MAX_COMPROBACIONES series que revisa cada pasada del Cron (defecto 30).
+// 5. En Ajustes de la app pon el mismo Client ID de siempre, y en "Proxy
 //    CORS" la URL de este Worker (con /?url= al final, como antes).
+// 6. Opcional, para push: añade el Cron Trigger «*/30 * * * *».
 //
-// Si NO configuras los secrets de Google, el proxy de scraping (portadas,
-// migración, registro) sigue funcionando igual; solo no tendrás login
-// persistente y la app pedirá reconectar cada hora, como hasta ahora.
+// Si NO configuras DB / SESSION_SECRET / GOOGLE_CLIENT_ID, el proxy de
+// scraping (portadas, migración, registro) sigue funcionando igual; solo
+// faltarán las listas en la nube, el enlace público y los avisos push.
+//
+// Migración VAPID de D1 a secrets (manual, una sola vez; el Worker NO borra
+// nada de D1 automáticamente):
+//   a) Lee la clave actual sin compartirla con nadie:
+//        wrangler d1 execute <nombre-de-tu-d1> --command "SELECT v FROM push_config WHERE k = 'vapid'"
+//      El valor es un JSON { "pub": "...", "priv": { ...JWK privado... } }.
+//   b) VAPID_PRIVATE_JWK es exactamente ese objeto "priv" en JSON.
+//      VAPID_PUBLIC_JWK es { "kty": "EC", "crv": "P-256", "x": <priv.x>, "y": <priv.y> }
+//      (las coordenadas x/y ya vienen dentro de "priv").
+//   c) Guarda ambos como secrets:
+//        wrangler secret put VAPID_PRIVATE_JWK
+//        wrangler secret put VAPID_PUBLIC_JWK
+//      y despliega el Worker.
+//   d) Comprueba que GET /push/clave devuelve la MISMA clave pública ("pub")
+//      que antes y que una notificación de prueba llega. Cambiar el par de
+//      claves invalidaría las suscripciones existentes, por eso se reutiliza
+//      el mismo par.
+//   e) Solo tras comprobarlo, borra la copia de D1:
+//        wrangler d1 execute <nombre-de-tu-d1> --command "DELETE FROM push_config WHERE k = 'vapid'"
+//      Guarda una copia de seguridad de los JWK en un sitio seguro antes de
+//      borrar: sin esa clave privada no se puede avisar a los dispositivos ya
+//      suscritos.
+
+const WORKER_VERSION = "1.31.0";
 
 const PERMITIDOS = ["animeav1.com", "animeflv.net", "www.animeflv.net"];
 
@@ -68,11 +107,64 @@ const CORS_BASE = {
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
   "Access-Control-Expose-Headers": "X-Proxy-Upstream-Status, X-Proxy-Upstream-Url",
+  "X-Content-Type-Options": "nosniff",
 };
+
+// ---- Rate limit en memoria (por IP y por cubo) ----
+// Es «best effort»: cada isolate de Cloudflare tiene su propio contador y se
+// pierde al reciclarse, pero corta ráfagas y abuso evidente sin bloquear el
+// uso normal. La IP sale de CF-Connecting-IP (la pone Cloudflare).
+const _rateLimit = new Map();
+function ipCliente(request) {
+  return request.headers.get("CF-Connecting-IP") ||
+    String(request.headers.get("X-Forwarded-For") || "").split(",")[0].trim() ||
+    "sin-ip";
+}
+// Devuelve 0 si la petición pasa, o los segundos de espera (Retry-After) si no.
+function comprobarRateLimit(clave, limite, ventanaMs = 60000) {
+  const ahora = Date.now();
+  if (_rateLimit.size > 5000) {
+    for (const [k, v] of _rateLimit) if (v.reset <= ahora) _rateLimit.delete(k);
+  }
+  let e = _rateLimit.get(clave);
+  if (!e || e.reset <= ahora) {
+    e = { n: 0, reset: ahora + ventanaMs };
+    _rateLimit.set(clave, e);
+  }
+  e.n++;
+  return e.n > limite ? Math.max(1, Math.ceil((e.reset - ahora) / 1000)) : 0;
+}
+const rateLimitIp = (request, cubo, limite) => comprobarRateLimit(`${cubo}:${ipCliente(request)}`, limite);
+function respuesta429(retryAfter, headers = {}, json = false) {
+  const cabeceras = {
+    ...headers,
+    "Retry-After": String(retryAfter),
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Type": json ? "application/json" : "text/plain; charset=utf-8",
+  };
+  return new Response(
+    json ? JSON.stringify({ error: "Demasiadas peticiones: espera un momento e inténtalo de nuevo" }) : "Demasiadas peticiones",
+    { status: 429, headers: cabeceras }
+  );
+}
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+
+    // Versión y capacidades del Worker (sin auth ni datos sensibles)
+    if (url.pathname === "/version" && (request.method === "GET" || request.method === "HEAD")) {
+      const espera = rateLimitIp(request, "publico", 60);
+      if (espera) return respuesta429(espera, CORS_BASE, true);
+      const cuerpo = JSON.stringify({
+        version: WORKER_VERSION,
+        capacidades: { ackSeries: true, pushSecreto: true },
+      });
+      return new Response(request.method === "HEAD" ? null : cuerpo, {
+        headers: { ...CORS_BASE, "Content-Type": "application/json", "Cache-Control": "no-store" },
+      });
+    }
 
     // Notificaciones push (alta/baja de dispositivos): mismo CORS restringido que /api, pero sin sesión de Google
     if (url.pathname === "/push" || url.pathname.startsWith("/push/")) return manejarPush(request, env, url);
@@ -82,16 +174,25 @@ export default {
 
     // Lista pública en JSON (para comparar listas desde la app) y página pública (solo lectura, sin sesión)
     const pubJson = url.pathname.match(/^\/v\/([A-Za-z0-9_-]{16,64})\.json$/);
-    if (pubJson && (request.method === "GET" || request.method === "HEAD")) return datosPublicos(request, env, pubJson[1]);
     const pub = url.pathname.match(/^\/v\/([A-Za-z0-9_-]{16,64})\/?$/);
-    if (pub && (request.method === "GET" || request.method === "HEAD")) return paginaPublica(request, env, pub[1], url);
+    if ((pubJson || pub) && (request.method === "GET" || request.method === "HEAD")) {
+      const espera = rateLimitIp(request, "publico", 60);
+      if (espera) return respuesta429(espera, {}, !!pubJson);
+      if (pubJson) return datosPublicos(request, env, pubJson[1]);
+      return paginaPublica(request, env, pub[1], url);
+    }
 
     if (request.method === "OPTIONS") {
       return new Response(null, { headers: CORS_BASE });
     }
 
-    if (url.pathname === "/auth/exchange") return manejarExchange(request, env);
-    if (url.pathname === "/auth/refresh") return manejarRefresh(request, env);
+    // Los antiguos /auth/exchange y /auth/refresh ya no existen (ningún cliente los usaba)
+    if (url.pathname.startsWith("/auth/")) {
+      return new Response("Ruta no encontrada", {
+        status: 404,
+        headers: { ...CORS_BASE, "Cache-Control": "no-store" },
+      });
+    }
     return manejarProxy(url, request);
   },
 
@@ -102,8 +203,89 @@ export default {
 };
 
 // --- Proxy de scraping ----------------------------------------------------
+// Solo https, solo dominios permitidos (también tras cada redirección, máx. 3),
+// con timeout de ~10 s y límite de tamaño de respuesta.
+
+const PROXY_TIMEOUT_MS = 10000;
+const PROXY_MAX_TEXTO = 2 * 1024 * 1024;   // HTML de una ficha: de sobra
+const PROXY_MAX_IMAGEN = 8 * 1024 * 1024;  // portadas: de sobra
+const PROXY_MAX_REDIRECTS = 3;
+
+class ErrorProxy extends Error { constructor(status, mensaje) { super(mensaje); this.status = status; } }
+
+const destinoBaseValido = (d) => d.protocol === "https:" && !d.username && !d.password;
+const esTextoPermitido = (d) =>
+  destinoBaseValido(d) && PERMITIDOS.some((dominio) => d.hostname === dominio || d.hostname.endsWith("." + dominio));
+const esImagenMWPermitida = (d) => destinoBaseValido(d) && HOST_IMG_MW.test(d.hostname);
+// Solo las imágenes de /uploads/; el resto de animeflv.net (fichas para el scraping) sigue por el proxy de texto
+const esImagenFLVPermitida = (d) => destinoBaseValido(d) && HOST_IMG_FLV.test(d.hostname) && d.pathname.startsWith("/uploads/");
+
+// fetch siguiendo redirecciones a mano para revalidar la lista blanca en cada salto.
+// El temporizador sigue vivo al devolver: quien lee el cuerpo debe pararlo (clearTimeout).
+async function fetchProxy(destino, init, permitido) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), PROXY_TIMEOUT_MS);
+  let actual = destino;
+  try {
+    for (let salto = 0; salto <= PROXY_MAX_REDIRECTS; salto++) {
+      const resp = await fetch(actual.toString(), { ...init, redirect: "manual", signal: controller.signal });
+      const esRedirect = [301, 302, 303, 307, 308].includes(resp.status) && resp.headers.get("Location");
+      if (!esRedirect) return { resp, final: actual, controller, timer };
+      try { await resp.body?.cancel(); } catch (_) {}
+      if (salto === PROXY_MAX_REDIRECTS) throw new ErrorProxy(502, "Demasiadas redirecciones");
+      let siguiente;
+      try { siguiente = new URL(resp.headers.get("Location"), actual); }
+      catch (_) { throw new ErrorProxy(502, "Redirección inválida"); }
+      if (!permitido(siguiente)) throw new ErrorProxy(403, "Redirección a un dominio no permitido");
+      actual = siguiente;
+    }
+    throw new ErrorProxy(502, "Demasiadas redirecciones"); // inalcanzable
+  } catch (e) {
+    clearTimeout(timer);
+    if (e instanceof ErrorProxy) throw e;
+    if (e && e.name === "AbortError") throw new ErrorProxy(504, "El sitio de origen tardó demasiado");
+    throw new ErrorProxy(502, "No se pudo contactar con el sitio de origen");
+  }
+}
+
+// Lee el cuerpo como texto con corte duro de tamaño (content-length y lectura acotada).
+async function leerTextoLimitado(resp, limite, timer) {
+  try {
+    const declarado = Number(resp.headers.get("Content-Length"));
+    if (Number.isFinite(declarado) && declarado > limite) {
+      try { await resp.body?.cancel(); } catch (_) {}
+      throw new ErrorProxy(413, "La respuesta del sitio de origen es demasiado grande");
+    }
+    if (!resp.body) return "";
+    const reader = resp.body.getReader();
+    const partes = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > limite) {
+        try { await reader.cancel(); } catch (_) {}
+        throw new ErrorProxy(413, "La respuesta del sitio de origen es demasiado grande");
+      }
+      partes.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let o = 0;
+    for (const p of partes) { bytes.set(p, o); o += p.length; }
+    return new TextDecoder().decode(bytes);
+  } catch (e) {
+    if (e instanceof ErrorProxy) throw e;
+    if (e && e.name === "AbortError") throw new ErrorProxy(504, "El sitio de origen tardó demasiado");
+    throw new ErrorProxy(502, "No se pudo leer la respuesta del sitio de origen");
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function manejarProxy(url, request) {
+  const espera = rateLimitIp(request, "proxy", 120);
+  if (espera) return respuesta429(espera, CORS_BASE);
   const objetivo = url.searchParams.get("url");
   if (!objetivo) {
     return new Response("Falta el parámetro ?url=", { status: 400, headers: CORS_BASE });
@@ -115,146 +297,122 @@ async function manejarProxy(url, request) {
   } catch (e) {
     return new Response("URL inválida", { status: 400, headers: CORS_BASE });
   }
+  if (!destinoBaseValido(destino)) {
+    return new Response("Solo se admiten destinos https", { status: 400, headers: CORS_BASE });
+  }
 
-  // Imágenes de Manwhaweb: se devuelven en bruto, con el Referer correcto
-  if (HOST_IMG_MW.test(destino.hostname)) return manejarImagenMW(destino, request);
-  // Solo las imágenes de /uploads/; el resto de animeflv.net (fichas para el scraping) sigue por el proxy de texto
-  if (HOST_IMG_FLV.test(destino.hostname) && destino.pathname.startsWith("/uploads/")) return manejarImagenMW(destino, request, SITIO_FLV);
+  // Imágenes de Manwhaweb / AnimeFLV: se devuelven en bruto, con el Referer correcto
+  if (esImagenMWPermitida(destino)) return manejarImagenProxy(destino, request, SITIO_MW, esImagenMWPermitida);
+  if (esImagenFLVPermitida(destino)) return manejarImagenProxy(destino, request, SITIO_FLV, esImagenFLVPermitida);
 
-  const permitido = PERMITIDOS.some(
-    (dominio) => destino.hostname === dominio || destino.hostname.endsWith("." + dominio)
-  );
-  if (!permitido) {
+  if (!esTextoPermitido(destino)) {
     return new Response("Dominio no permitido", { status: 403, headers: CORS_BASE });
   }
 
-  const resp = await fetch(destino.toString(), {
-    headers: {
-      "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
-      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-      "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
-      "Referer": `https://${destino.hostname}/`,
-    },
-    redirect: "follow",
-  });
-  const texto = await resp.text();
+  try {
+    const { resp, final, timer } = await fetchProxy(destino, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+        "Referer": `https://${destino.hostname}/`,
+      },
+    }, esTextoPermitido);
+    const texto = await leerTextoLimitado(resp, PROXY_MAX_TEXTO, timer);
 
-  return new Response(texto, {
-    // Si el sitio de origen dio error, lo pasamos como cabecera aparte y
-    // respondemos 200 al navegador: así la app puede leer el cuerpo (para
-    // saber qué pasó) en vez de que fetch() lo trate como fallo genérico.
-    // OJO: estas cabeceras solo las ve el navegador si van en
-    // Access-Control-Expose-Headers (ver CORS_BASE arriba) — ese era
-    // exactamente el bug de la versión anterior de este Worker.
-    status: 200,
-    headers: {
-      ...CORS_BASE,
-      "Content-Type": "text/html; charset=utf-8",
-      "X-Proxy-Upstream-Status": String(resp.status),
-      "X-Proxy-Upstream-Url": destino.toString(),
-    },
-  });
+    return new Response(texto, {
+      // Si el sitio de origen dio error, lo pasamos como cabecera aparte y
+      // respondemos 200 al navegador: así la app puede leer el cuerpo (para
+      // saber qué pasó) en vez de que fetch() lo trate como fallo genérico.
+      // OJO: estas cabeceras solo las ve el navegador si van en
+      // Access-Control-Expose-Headers (ver CORS_BASE arriba).
+      status: 200,
+      headers: {
+        ...CORS_BASE,
+        "Content-Type": "text/html; charset=utf-8",
+        // El HTML ajeno no debe ejecutarse en el origen del Worker si alguien
+        // abre la URL del proxy directamente en el navegador.
+        "Content-Security-Policy": "sandbox",
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Proxy-Upstream-Status": String(resp.status),
+        "X-Proxy-Upstream-Url": final.toString(),
+      },
+    });
+  } catch (e) {
+    const status = e instanceof ErrorProxy ? e.status : 502;
+    return new Response(e instanceof ErrorProxy ? e.message : "Error del proxy", {
+      status,
+      headers: { ...CORS_BASE, "Cache-Control": "no-store", "Content-Security-Policy": "sandbox" },
+    });
+  }
 }
 
-// --- Portadas de Manwhaweb ------------------------------------------------
+// --- Portadas (Manwhaweb / AnimeFLV) --------------------------------------
 // Aquí SÍ se devuelve el código de error real (no 200): un <img> necesita
-// un fallo de verdad para pasar al siguiente intento.
+// un fallo de verdad para pasar al siguiente intento. La imagen se sirve en
+// streaming contando bytes: si pasa del límite, se corta.
 
-async function manejarImagenMW(destino, request, sitio = SITIO_MW) {
-  if (destino.protocol !== "https:") {
-    return new Response("Solo https", { status: 400, headers: CORS_BASE });
-  }
-  const origen = await fetch(destino.toString(), {
-    headers: {
-      "Referer": sitio,
-      "Origin": sitio.replace(/\/$/, ""),
-      "User-Agent": request.headers.get("User-Agent") || "Mozilla/5.0",
-      "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
-    },
-    cf: { cacheEverything: true, cacheTtl: 31536000 },
-  });
-  if (!origen.ok) {
-    return new Response(`Origen respondió ${origen.status}`, { status: 502, headers: CORS_BASE });
-  }
-  return new Response(origen.body, {
-    status: 200,
-    headers: {
+async function manejarImagenProxy(destino, request, sitio, permitido) {
+  try {
+    const { resp: origen, final, controller, timer } = await fetchProxy(destino, {
+      headers: {
+        "Referer": sitio,
+        "Origin": sitio.replace(/\/$/, ""),
+        "User-Agent": request.headers.get("User-Agent") || "Mozilla/5.0",
+        "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
+      },
+      cf: { cacheEverything: true, cacheTtl: 31536000 },
+    }, permitido);
+    if (!origen.ok) {
+      clearTimeout(timer);
+      try { await origen.body?.cancel(); } catch (_) {}
+      return new Response(`Origen respondió ${origen.status}`, { status: 502, headers: CORS_BASE });
+    }
+    const tipo = String(origen.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase();
+    if (tipo && !tipo.startsWith("image/") && tipo !== "application/octet-stream") {
+      clearTimeout(timer);
+      try { await origen.body?.cancel(); } catch (_) {}
+      return new Response("El origen no devolvió una imagen", { status: 502, headers: CORS_BASE });
+    }
+    const declarado = Number(origen.headers.get("Content-Length"));
+    if (Number.isFinite(declarado) && declarado > PROXY_MAX_IMAGEN) {
+      clearTimeout(timer);
+      try { await origen.body?.cancel(); } catch (_) {}
+      return new Response("La imagen es demasiado grande", { status: 413, headers: CORS_BASE });
+    }
+    let total = 0;
+    const contador = new TransformStream({
+      transform(chunk, ctrl) {
+        total += chunk.length;
+        if (total > PROXY_MAX_IMAGEN) {
+          clearTimeout(timer);
+          controller.abort();
+          ctrl.error(new Error("La imagen es demasiado grande"));
+          return;
+        }
+        ctrl.enqueue(chunk);
+      },
+      flush() { clearTimeout(timer); },
+    });
+    const cuerpo = origen.body ? origen.body.pipeThrough(contador) : null;
+    if (!cuerpo) clearTimeout(timer);
+    const headers = {
       ...CORS_BASE,
-      "Content-Type": origen.headers.get("Content-Type") || "image/webp",
+      "Content-Type": tipo || "image/webp",
+      "Content-Security-Policy": "sandbox",
       "Cache-Control": "public, max-age=31536000, immutable",
-    },
-  });
-}
-
-// --- Login persistente (OAuth code -> access + refresh token) -------------
-
-async function manejarExchange(request, env) {
-  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
-    return jsonError("El Worker no tiene configurados GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET (wrangler secret put ...).", 500);
-  }
-  try {
-    const { code } = await request.json();
-    if (!code) return jsonError("Falta el código de autorización", 400);
-
-    const params = new URLSearchParams({
-      code,
-      client_id: env.GOOGLE_CLIENT_ID,
-      client_secret: env.GOOGLE_CLIENT_SECRET,
-      redirect_uri: "postmessage", // reservado por Google para el flujo de popup de GIS
-      grant_type: "authorization_code",
-    });
-    const resp = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: params.toString(),
-    });
-    const data = await resp.json();
-    if (!resp.ok) return jsonError(data.error_description || data.error || "Error al canjear el código", 400);
-
-    return jsonOk({
-      access_token: data.access_token,
-      expires_in: data.expires_in,
-      refresh_token: data.refresh_token || null,
-    });
+      "X-Proxy-Upstream-Url": final.toString(),
+    };
+    if (Number.isFinite(declarado) && declarado >= 0) headers["Content-Length"] = String(declarado);
+    return new Response(cuerpo, { status: 200, headers });
   } catch (e) {
-    return jsonError("Petición inválida: " + e.message, 400);
-  }
-}
-
-async function manejarRefresh(request, env) {
-  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
-    return jsonError("El Worker no tiene configurados GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET (wrangler secret put ...).", 500);
-  }
-  try {
-    const url = new URL(request.url);
-    const refresh_token = url.searchParams.get("refresh_token");
-    if (!refresh_token) return jsonError("Falta refresh_token", 400);
-
-    const params = new URLSearchParams({
-      refresh_token,
-      client_id: env.GOOGLE_CLIENT_ID,
-      client_secret: env.GOOGLE_CLIENT_SECRET,
-      grant_type: "refresh_token",
+    const status = e instanceof ErrorProxy ? e.status : 502;
+    return new Response(e instanceof ErrorProxy ? e.message : "Error del proxy de imágenes", {
+      status,
+      headers: { ...CORS_BASE, "Cache-Control": "no-store", "Content-Security-Policy": "sandbox" },
     });
-    const resp = await fetch("https://oauth2.googleapis.com/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: params.toString(),
-    });
-    const data = await resp.json();
-    if (!resp.ok) return jsonError(data.error_description || data.error || "Error al renovar el token", 400);
-
-    return jsonOk({ access_token: data.access_token, expires_in: data.expires_in });
-  } catch (e) {
-    return jsonError("Petición inválida: " + e.message, 400);
   }
-}
-
-function jsonOk(obj) {
-  return new Response(JSON.stringify(obj), { headers: { ...CORS_BASE, "Content-Type": "application/json" } });
-}
-function jsonError(mensaje, status) {
-  return new Response(JSON.stringify({ error: mensaje }), { status, headers: { ...CORS_BASE, "Content-Type": "application/json" } });
 }
 
 // --- API de listas en la nube (D1) ----------------------------------------
@@ -346,7 +504,7 @@ async function verificarSesion(env, token) {
 let _jwks = { keys: null, t: 0 };
 async function clavesGoogle(forzar) {
   if (!forzar && _jwks.keys && Date.now() - _jwks.t < 3600e3) return _jwks.keys;
-  const r = await fetch("https://www.googleapis.com/oauth2/v3/certs");
+  const r = await fetch("https://www.googleapis.com/oauth2/v3/certs", { signal: AbortSignal.timeout(10000) });
   if (!r.ok) throw new Error("No se pudieron obtener las claves de Google");
   _jwks = { keys: (await r.json()).keys || [], t: Date.now() };
   return _jwks.keys;
@@ -371,16 +529,76 @@ async function verificarIdTokenGoogle(idToken, env) {
 }
 
 // ---- Utilidades de respuesta / validación ----
-function resp(request, env, cuerpo, status = 200) {
-  return new Response(JSON.stringify(cuerpo), { status, headers: { ...corsApi(request, env), "Content-Type": "application/json" } });
+function resp(request, env, cuerpo, status = 200, headersExtra = {}) {
+  return new Response(JSON.stringify(cuerpo), {
+    status,
+    headers: {
+      ...corsApi(request, env),
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      ...headersExtra,
+    },
+  });
 }
-class ErrorApi extends Error { constructor(status, mensaje) { super(mensaje); this.status = status; } }
+class ErrorApi extends Error {
+  constructor(status, mensaje, headers) { super(mensaje); this.status = status; this.headers = headers || {}; }
+}
 const texto = (v, max) => String(v ?? "").slice(0, max);
 const ID_VALIDO = /^[A-Za-z0-9_-]{6,64}$/;
 const EMAIL_VALIDO = /^[^\s@]{1,64}@[^\s@]{1,255}$/;
+// Cuerpo JSON con límite de tamaño (2 MB: un lote de 200 series puede ser grande).
+// Se comprueba Content-Length y además se lee de forma acotada por si miente o no viene.
+const MAX_JSON = 2 * 1024 * 1024;
 async function leerJson(request) {
-  try { const j = await request.json(); if (j && typeof j === "object") return j; } catch (_) {}
+  const declarado = Number(request.headers.get("Content-Length"));
+  if (Number.isFinite(declarado) && declarado > MAX_JSON) throw new ErrorApi(413, "Cuerpo demasiado grande");
+  let crudo;
+  try {
+    if (!request.body) throw new Error("sin cuerpo");
+    const reader = request.body.getReader();
+    const partes = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > MAX_JSON) {
+        try { await reader.cancel(); } catch (_) {}
+        throw new ErrorApi(413, "Cuerpo demasiado grande");
+      }
+      partes.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let o = 0;
+    for (const parte of partes) { bytes.set(parte, o); o += parte.length; }
+    crudo = dec.decode(bytes);
+  } catch (e) {
+    if (e instanceof ErrorApi) throw e;
+    throw new ErrorApi(400, "Cuerpo JSON inválido");
+  }
+  try {
+    const j = JSON.parse(crudo);
+    if (j && typeof j === "object") return j;
+  } catch (_) {}
   throw new ErrorApi(400, "Cuerpo JSON inválido");
+}
+// Como leerJson pero el cuerpo es opcional ({} si viene vacío o no es JSON);
+// el límite de tamaño sí se sigue aplicando.
+async function leerJsonOpcional(request) {
+  try { return await leerJson(request); }
+  catch (e) { if (e instanceof ErrorApi && e.status === 413) throw e; return {}; }
+}
+// URL guardada en una serie: solo http/https (o vacío). Si viene otra cosa
+// (javascript:, data:, texto suelto de datos viejos…) se guarda "" en vez de
+// rechazar todo el lote, para no romper la sincronización de datos antiguos.
+function urlHttpSegura(v, max = 1000) {
+  const t = String(v ?? "").trim().slice(0, max);
+  if (!t) return "";
+  try {
+    const d = new URL(t);
+    return (d.protocol === "https:" || d.protocol === "http:") && !d.username && !d.password ? t : "";
+  } catch (_) { return ""; }
 }
 
 // ---- Acceso a listas ----
@@ -393,7 +611,8 @@ async function rolEnLista(env, usuario, listaId) {
   ).bind(usuario.email, listaId).first();
   if (!f) return null;
   if (f.propietario === usuario.sub) return "propietario";
-  return f.rol || null;
+  if (!f.rol) return null;
+  return f.rol === "edicion" ? "edicion" : "lectura";
 }
 async function exigirRol(env, usuario, listaId, roles) {
   const rol = await rolEnLista(env, usuario, listaId);
@@ -407,8 +626,12 @@ const listaParaCliente = (f, rol) => ({
 
 // ---- Router ----
 async function manejarApi(request, env, url) {
-  if (origenBloqueado(request, env)) return new Response("Origen no permitido", { status: 403 });
+  if (origenBloqueado(request, env)) {
+    return new Response("Origen no permitido", { status: 403, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+  }
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsApi(request, env) });
+  const espera = rateLimitIp(request, "api", 60);
+  if (espera) return respuesta429(espera, corsApi(request, env), true);
   if (!env.DB) return resp(request, env, { error: "Falta el binding D1 llamado DB en el Worker." }, 500);
   if (!env.SESSION_SECRET || !env.GOOGLE_CLIENT_ID) {
     return resp(request, env, { error: "Faltan los secrets SESSION_SECRET y/o GOOGLE_CLIENT_ID en el Worker." }, 500);
@@ -441,7 +664,7 @@ async function manejarApi(request, env, url) {
     }
     throw new ErrorApi(404, "Ruta no encontrada");
   } catch (e) {
-    if (e instanceof ErrorApi) return resp(request, env, { error: e.message }, e.status);
+    if (e instanceof ErrorApi) return resp(request, env, { error: e.message }, e.status, e.headers);
     console.error("Error en la API:", e && e.stack || e);
     return resp(request, env, { error: "Error interno del servidor" }, 500);
   }
@@ -547,7 +770,7 @@ async function apiSeriesGet(request, env, usuario, id, url) {
   const series = results.map((f) => ({
     id: f.id, titulo: f.titulo, url: f.url, nota: f.nota, estado: f.estado, genero: f.genero,
     portada: f.portada, ultimo_cap_url: f.ultimo_cap_url, extra: safeJson(f.extra),
-    actualizado: f.actualizado, borrada: !!f.borrada,
+    actualizado: f.actualizado, servidor: f.servidor, borrada: !!f.borrada,
   }));
   const hasta = results.length ? results[results.length - 1].servidor : since;
   return resp(request, env, { series, hasta, ahora: Date.now(), rol });
@@ -557,6 +780,7 @@ function safeJson(s) { try { return JSON.parse(s); } catch (_) { return {}; } }
 // POST /api/listas/:id/series  { cambios: [ {id, titulo, url, nota, estado, genero, portada,
 //   ultimo_cap_url, extra, actualizado, borrada}, ... ] }  (máx. 200 por petición)
 // Cada cambio se aplica solo si es más reciente (campo `actualizado`) que lo que ya hay.
+// Respuesta: { ok, recibidos, ahora, resultados: [{ id, aplicado }], conflictos }.
 async function apiSeriesPost(request, env, usuario, id) {
   await exigirRol(env, usuario, id, ["propietario", "edicion"]);
   const { cambios } = await leerJson(request);
@@ -568,8 +792,9 @@ async function apiSeriesPost(request, env, usuario, id) {
     if (!c || !ID_VALIDO.test(String(c.id))) throw new ErrorApi(400, "Serie con id inválido (6-64 caracteres: letras, números, - y _)");
     // No se aceptan horas del futuro (un reloj mal puesto ganaría para siempre a los demás)
     const act = Math.min(Number(c.actualizado) || ahora, ahora + 60e3);
-    const nota = c.nota === null || c.nota === undefined || c.nota === "" ? null : Number(c.nota);
-    if (nota !== null && !Number.isFinite(nota)) throw new ErrorApi(400, "Nota inválida");
+    // Nota: null si no hay o no es un número; si lo es, se acota a 0..10
+    const notaCruda = c.nota === null || c.nota === undefined || c.nota === "" ? null : Number(c.nota);
+    const nota = notaCruda === null || !Number.isFinite(notaCruda) ? null : Math.min(10, Math.max(0, notaCruda));
     const extra = JSON.stringify(c.extra && typeof c.extra === "object" ? c.extra : {});
     if (extra.length > 4000) throw new ErrorApi(413, "El campo extra de una serie es demasiado grande");
     sentencias.push(env.DB.prepare(
@@ -580,19 +805,30 @@ async function apiSeriesPost(request, env, usuario, id) {
       "extra = excluded.extra, actualizado = excluded.actualizado, servidor = excluded.servidor, borrada = excluded.borrada " +
       "WHERE excluded.actualizado >= series.actualizado"
     ).bind(
-      id, String(c.id), texto(c.titulo, 300), texto(c.url, 1000), nota, texto(c.estado, 40), texto(c.genero, 300),
-      texto(c.portada, 1000), texto(c.ultimo_cap_url, 1000), extra, act, ahora, c.borrada ? 1 : 0
+      id, String(c.id), texto(c.titulo, 300), urlHttpSegura(c.url), nota, texto(c.estado, 40), texto(c.genero, 300),
+      urlHttpSegura(c.portada), urlHttpSegura(c.ultimo_cap_url), extra, act, ahora, c.borrada ? 1 : 0
     ));
   }
-  for (let i = 0; i < sentencias.length; i += 50) await env.DB.batch(sentencias.slice(i, i + 50));
-  return resp(request, env, { ok: true, recibidos: cambios.length, ahora });
+  // Ack real por cambio: D1 devuelve meta.changes por sentencia, en orden.
+  // aplicado=false significa que había una versión más reciente y este cambio
+  // perdió el conflicto (last-write-wins): el cliente ya no debe darlo por enviado.
+  const resultados = [];
+  for (let i = 0; i < sentencias.length; i += 50) {
+    const lote = await env.DB.batch(sentencias.slice(i, i + 50));
+    lote.forEach((r, k) => {
+      resultados.push({ id: String(cambios[i + k].id), aplicado: Number(r && r.meta && r.meta.changes) > 0 });
+    });
+  }
+  const conflictos = resultados.filter((r) => !r.aplicado).length;
+  return resp(request, env, { ok: true, recibidos: cambios.length, ahora, resultados, conflictos });
 }
 
 async function apiMiembroAnadir(request, env, usuario, id) {
   await exigirRol(env, usuario, id, ["propietario"]);
   const b = await leerJson(request);
   const email = String(b.email || "").trim().toLowerCase();
-  const rol = b.rol === "lectura" ? "lectura" : "edicion";
+  // Solo roles explícitos: cualquier otra cosa (u omitido) es «lectura»
+  const rol = b.rol === "edicion" ? "edicion" : "lectura";
   if (!EMAIL_VALIDO.test(email)) throw new ErrorApi(400, "Email inválido");
   if (email === usuario.email) throw new ErrorApi(400, "Ya eres el propietario de la lista");
   await env.DB.prepare(
@@ -642,8 +878,8 @@ async function apiEnlaceGet(request, env, usuario, id, url) {
 async function apiEnlaceCrear(request, env, usuario, id, url) {
   await exigirRol(env, usuario, id, ["propietario"]);
   await asegurarTablaEnlaces(env);
-  let renovar = false;
-  try { const b = await request.json(); renovar = !!(b && b.renovar); } catch (_) {}
+  const b = await leerJsonOpcional(request);
+  const renovar = !!b.renovar;
   if (!renovar) {
     const ya = await env.DB.prepare("SELECT token, creado FROM enlaces_publicos WHERE lista_id = ?").bind(id).first();
     if (ya) return resp(request, env, { enlace: { token: ya.token, url: urlEnlace(url, ya.token), creado: ya.creado } });
@@ -941,9 +1177,17 @@ async function paginaPublica(request, env, token, url) {
 //   · Se avisa una sola vez por capítulo. Lo que ya estaba publicado al activar las notificaciones no genera aviso.
 //   · Cada pasada comprueba como mucho PUSH_MAX_COMPROBACIONES series (por defecto 30; el plan gratuito de
 //     Cloudflare permite 50 peticiones externas por ejecución), empezando por las que hace más que no se miran.
-//   · Variables opcionales: VAPID_SUBJECT (contacto, «mailto:tu@correo»), PUSH_MAX_SUSCRIPCIONES (por defecto 50).
+//   · Variables opcionales: VAPID_SUBJECT (contacto, «mailto:tu@correo»),
+//     PUSH_MAX_SUSCRIPCIONES (cupo global, por defecto 500), PUSH_MAX_POR_IP (por defecto 20),
+//     VAPID_PUBLIC_JWK / VAPID_PRIVATE_JWK (claves VAPID en JSON JWK; si están, mandan sobre D1;
+//     ver la migración manual en la cabecera del archivo).
 //   · Solo se aceptan suscripciones de los servicios de Chrome/Edge (FCM, WNS), Firefox y Safari, y solo desde
 //     los orígenes permitidos (la PWA y la extensión, como en /api).
+//   · Secreto de dispositivo: el cliente nuevo manda «secretoDispositivo» (16-128 caracteres) en
+//     suscribir/baja/prueba. Solo se guarda su SHA-256. Una suscripción con secreto solo se puede
+//     actualizar, dar de baja o probar con ese secreto; una antigua sin secreto (legacy) se reclama
+//     guardando el hash la primera vez que llega uno, y mientras tanto baja/prueba siguen permitidas
+//     (prueba con rate limit estricto) para no romper clientes viejos.
 
 const PUSH_HOSTS = ["fcm.googleapis.com", "push.services.mozilla.com", "push.apple.com", "notify.windows.com"];
 const PUSH_MAX_SERIES = 200;
@@ -955,10 +1199,55 @@ async function asegurarTablasPush(env) {
   if (_tablasPush) return;
   await env.DB.batch([
     env.DB.prepare("CREATE TABLE IF NOT EXISTS push_config (k TEXT PRIMARY KEY, v TEXT NOT NULL)"),
-    env.DB.prepare("CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, series TEXT NOT NULL DEFAULT '[]', creado INTEGER NOT NULL, sincronizado INTEGER NOT NULL, ultimo_aviso INTEGER, fallos INTEGER NOT NULL DEFAULT 0)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, series TEXT NOT NULL DEFAULT '[]', creado INTEGER NOT NULL, sincronizado INTEGER NOT NULL, ultimo_aviso INTEGER, fallos INTEGER NOT NULL DEFAULT 0, secreto_hash TEXT, ip_hash TEXT, actualizado INTEGER)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS push_caps (slug TEXT PRIMARY KEY, maximo INTEGER, comprobado INTEGER NOT NULL)"),
   ]);
+  // Migración aditiva para bases ya existentes: columnas nuevas si faltan
+  // (SQLite no tiene ADD COLUMN IF NOT EXISTS, se mira el PRAGMA antes).
+  try {
+    const { results } = await env.DB.prepare("PRAGMA table_info(push_subs)").all();
+    const columnas = new Set(results.map((f) => f.name));
+    for (const [nombre, tipo] of [["secreto_hash", "TEXT"], ["ip_hash", "TEXT"], ["actualizado", "INTEGER"]]) {
+      if (!columnas.has(nombre)) {
+        try { await env.DB.prepare(`ALTER TABLE push_subs ADD COLUMN ${nombre} ${tipo}`).run(); }
+        catch (_) { /* otra petición simultánea ya la añadió */ }
+      }
+    }
+  } catch (e) {
+    console.error("No se pudo comprobar el esquema de push_subs:", e && e.message || e);
+  }
   _tablasPush = true;
+}
+
+// SHA-256 en hex: para el secreto de dispositivo y para la IP (nunca se guarda ninguno en claro)
+async function sha256Hex(texto) {
+  const digest = await crypto.subtle.digest("SHA-256", enc.encode(texto));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function comparacionSegura(a, b) {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let dif = 0;
+  for (let i = 0; i < a.length; i++) dif |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return dif === 0;
+}
+// secretoDispositivo del cliente nuevo (opcional por compatibilidad): devuelve su hash o null.
+async function hashSecretoDispositivo(cuerpo) {
+  const secreto = cuerpo ? cuerpo.secretoDispositivo : undefined;
+  if (secreto === undefined || secreto === null || secreto === "") return null;
+  if (typeof secreto !== "string" || secreto.length < 16 || secreto.length > 128) {
+    throw new ErrorApi(400, "secretoDispositivo debe ser una cadena de 16 a 128 caracteres");
+  }
+  return sha256Hex(secreto);
+}
+// Hash de la IP con sal (SESSION_SECRET si está): sirve para el cupo por IP sin guardar la IP.
+async function hashIp(request, env) {
+  return sha256Hex(`${env.SESSION_SECRET || "animeav1-tracker"}|push-ip|${ipCliente(request)}`);
+}
+// Si la suscripción ya tiene secreto, exigir el correcto (403 si falta o no coincide).
+function exigirSecretoPush(fila, secretoHash) {
+  if (fila && fila.secreto_hash && (!secretoHash || !comparacionSegura(fila.secreto_hash, secretoHash))) {
+    throw new ErrorApi(403, "Secreto de dispositivo no válido para esta suscripción");
+  }
 }
 
 const unirBytes = (...partes) => {
@@ -968,7 +1257,30 @@ const unirBytes = (...partes) => {
   return out;
 };
 
-// Claves VAPID (ECDSA P-256) y dirección del Worker (para el «sub» del token). Se generan la primera vez.
+// Claves VAPID (ECDSA P-256) y dirección del Worker (para el «sub» del token).
+// Preferencia: secrets VAPID_PUBLIC_JWK / VAPID_PRIVATE_JWK (JSON JWK). Si no están,
+// fallback histórico: la clave guardada en D1 (push_config), generada la primera vez.
+// La clave de D1 NO se borra automáticamente: ver la migración manual en la cabecera.
+function vapidDesdeEnv(env) {
+  const pubCrudo = env.VAPID_PUBLIC_JWK, privCrudo = env.VAPID_PRIVATE_JWK;
+  if (!pubCrudo && !privCrudo) return null;
+  if (!pubCrudo || !privCrudo) throw new Error("Falta una de las variables VAPID_PUBLIC_JWK / VAPID_PRIVATE_JWK");
+  let pub, priv;
+  try { pub = JSON.parse(pubCrudo); priv = JSON.parse(privCrudo); }
+  catch (_) { throw new Error("VAPID_PUBLIC_JWK / VAPID_PRIVATE_JWK no son JSON válido"); }
+  const jwkValido = (j, conPrivada) =>
+    j && j.kty === "EC" && j.crv === "P-256" &&
+    typeof j.x === "string" && typeof j.y === "string" &&
+    (!conPrivada || typeof j.d === "string");
+  if (!jwkValido(pub, false) || !jwkValido(priv, true)) {
+    throw new Error("VAPID_PUBLIC_JWK / VAPID_PRIVATE_JWK deben ser JWK EC P-256 (la privada con «d»)");
+  }
+  if (pub.x !== priv.x || pub.y !== priv.y) throw new Error("Las claves VAPID pública y privada no son pareja");
+  const x = bytesDeB64u(pub.x), y = bytesDeB64u(pub.y);
+  if (x.length !== 32 || y.length !== 32) throw new Error("Coordenadas VAPID con longitud inválida");
+  // Clave pública en bruto (punto sin comprimir), como la espera el navegador y el JWT VAPID
+  return { pub: b64uDeBytes(unirBytes(new Uint8Array([4]), x, y)), priv };
+}
 async function configPush(env) {
   const leer = async () => {
     const { results } = await env.DB.prepare("SELECT k, v FROM push_config").all();
@@ -976,6 +1288,8 @@ async function configPush(env) {
     return { vapid: m.has("vapid") ? JSON.parse(m.get("vapid")) : null, origen: m.get("origen") || "" };
   };
   let c = await leer();
+  const deEnv = vapidDesdeEnv(env);
+  if (deEnv) c.vapid = deEnv;
   if (!c.vapid) {
     const par = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
     const pub = b64uDeBytes(await crypto.subtle.exportKey("raw", par.publicKey));
@@ -1033,6 +1347,7 @@ async function enviarPush(cfg, sub, objeto) {
         "Urgency": "normal",
       },
       body: await cifrarPush(JSON.stringify(objeto), sub.p256dh, sub.auth),
+      signal: AbortSignal.timeout(10000),
     });
     try { await r.arrayBuffer(); } catch (_) {}
     return r.status;
@@ -1044,8 +1359,12 @@ async function enviarPush(cfg, sub, objeto) {
 
 // ---- Rutas /push/... (las usa la PWA; solo con origen permitido) ----
 async function manejarPush(request, env, url) {
-  if (origenBloqueado(request, env)) return new Response("Origen no permitido", { status: 403 });
+  if (origenBloqueado(request, env)) {
+    return new Response("Origen no permitido", { status: 403, headers: { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+  }
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsApi(request, env) });
+  const espera = rateLimitIp(request, "push", 60);
+  if (espera) return respuesta429(espera, corsApi(request, env), true);
   if (!env.DB) return resp(request, env, { error: "Falta el binding D1 llamado DB en el Worker." }, 500);
   try {
     await asegurarTablasPush(env);
@@ -1057,7 +1376,7 @@ async function manejarPush(request, env, url) {
     if (ruta === "prueba" && metodo === "POST") return await pushPrueba(request, env);
     return resp(request, env, { error: "Ruta no encontrada" }, 404);
   } catch (e) {
-    if (e instanceof ErrorApi) return resp(request, env, { error: e.message }, e.status);
+    if (e instanceof ErrorApi) return resp(request, env, { error: e.message }, e.status, e.headers);
     console.error("Error en /push:", e && e.stack || e);
     return resp(request, env, { error: "Error interno" }, 500);
   }
@@ -1095,11 +1414,19 @@ async function pushSuscribir(request, env, url) {
     if (series.length >= PUSH_MAX_SERIES) break;
   }
   const ahora = Date.now();
-  const previa = await env.DB.prepare("SELECT series FROM push_subs WHERE endpoint = ?").bind(sub.endpoint).first();
+  const secretoHash = await hashSecretoDispositivo(cuerpo);
+  const ipHash = await hashIp(request, env);
+  const previa = await env.DB.prepare("SELECT series, secreto_hash FROM push_subs WHERE endpoint = ?").bind(sub.endpoint).first();
+  // Si ya tiene secreto, solo su dueño puede actualizarla. Si es legacy (sin
+  // secreto) y viene uno, se reclama guardando el hash en el INSERT de abajo.
+  exigirSecretoPush(previa, secretoHash);
   if (!previa) {
-    const tope = Number(env.PUSH_MAX_SUSCRIPCIONES) > 0 ? Number(env.PUSH_MAX_SUSCRIPCIONES) : 50;
+    const topeGlobal = Number(env.PUSH_MAX_SUSCRIPCIONES) > 0 ? Number(env.PUSH_MAX_SUSCRIPCIONES) : 500;
+    const topeIp = Number(env.PUSH_MAX_POR_IP) > 0 ? Number(env.PUSH_MAX_POR_IP) : 20;
     const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM push_subs").first();
-    if (n >= tope) throw new ErrorApi(429, "Hay demasiados dispositivos con notificaciones en este Worker");
+    if (n >= topeGlobal) throw new ErrorApi(429, "Hay demasiados dispositivos con notificaciones en este Worker");
+    const { n: nIp } = await env.DB.prepare("SELECT COUNT(*) AS n FROM push_subs WHERE ip_hash = ?").bind(ipHash).first();
+    if (nIp >= topeIp) throw new ErrorApi(429, "Hay demasiados dispositivos con notificaciones desde esta red");
   }
   const antes = new Map(previa ? leerSeriesPush(previa.series).map((x) => [x.s, x]) : []);
   // Las series nuevas parten del último capítulo que ya conocemos (si lo conocemos): no se avisa de lo ya publicado
@@ -1111,18 +1438,22 @@ async function pushSuscribir(request, env, url) {
   const lista = series.map((s) => ({ s: s.slug, t: s.titulo, v: s.visto, a: antes.has(s.slug) ? antes.get(s.slug).a ?? null : caps.get(s.slug) ?? null }));
   await env.DB.batch([
     env.DB.prepare(
-      "INSERT INTO push_subs (endpoint, p256dh, auth, series, creado, sincronizado, fallos) VALUES (?, ?, ?, ?, ?, ?, 0) " +
-      "ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, series = excluded.series, sincronizado = excluded.sincronizado, fallos = 0"
-    ).bind(sub.endpoint, sub.p256dh, sub.auth, JSON.stringify(lista), ahora, ahora),
+      "INSERT INTO push_subs (endpoint, p256dh, auth, series, creado, sincronizado, fallos, secreto_hash, ip_hash, actualizado) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?) " +
+      "ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, series = excluded.series, sincronizado = excluded.sincronizado, fallos = 0, " +
+      "secreto_hash = COALESCE(push_subs.secreto_hash, excluded.secreto_hash), ip_hash = excluded.ip_hash, actualizado = excluded.actualizado"
+    ).bind(sub.endpoint, sub.p256dh, sub.auth, JSON.stringify(lista), ahora, ahora, secretoHash, ipHash, ahora),
     env.DB.prepare("INSERT OR IGNORE INTO push_config (k, v) VALUES ('origen', ?)").bind(url.origin),
   ]);
-  return resp(request, env, { ok: true, series: lista.length });
+  return resp(request, env, { ok: true, series: lista.length, protegido: !!(secretoHash || (previa && previa.secreto_hash)) });
 }
 
 async function pushBaja(request, env) {
   const cuerpo = await leerJson(request);
   const endpoint = String(cuerpo.endpoint || "");
   if (!endpoint || endpoint.length > 700) throw new ErrorApi(400, "Falta el endpoint");
+  const secretoHash = await hashSecretoDispositivo(cuerpo);
+  const fila = await env.DB.prepare("SELECT secreto_hash FROM push_subs WHERE endpoint = ?").bind(endpoint).first();
+  exigirSecretoPush(fila, secretoHash); // legacy sin secreto: se permite (cliente viejo)
   await env.DB.prepare("DELETE FROM push_subs WHERE endpoint = ?").bind(endpoint).run();
   return resp(request, env, { ok: true });
 }
@@ -1131,8 +1462,21 @@ async function pushBaja(request, env) {
 async function pushPrueba(request, env) {
   const cuerpo = await leerJson(request);
   const endpoint = String(cuerpo.endpoint || "");
-  const sub = endpoint ? await env.DB.prepare("SELECT endpoint, p256dh, auth FROM push_subs WHERE endpoint = ?").bind(endpoint).first() : null;
+  const secretoHash = await hashSecretoDispositivo(cuerpo);
+  const sub = endpoint ? await env.DB.prepare("SELECT endpoint, p256dh, auth, secreto_hash FROM push_subs WHERE endpoint = ?").bind(endpoint).first() : null;
   if (!sub) throw new ErrorApi(404, "Este dispositivo no está registrado: vuelve a activar las notificaciones");
+  exigirSecretoPush(sub, secretoHash);
+  if (sub.secreto_hash) {
+    const espera = rateLimitIp(request, "push-prueba", 20);
+    if (espera) throw new ErrorApi(429, "Demasiadas notificaciones de prueba: espera un momento", { "Retry-After": String(espera) });
+  } else {
+    // Legacy sin secreto: cualquiera que conozca el endpoint podría pedir una
+    // prueba, así que el límite es estricto por IP y por endpoint.
+    const esperaIp = rateLimitIp(request, "push-prueba-legacy", 5);
+    const esperaEndpoint = comprobarRateLimit(`push-prueba-legacy-endpoint:${await sha256Hex(endpoint)}`, 20);
+    const espera = Math.max(esperaIp, esperaEndpoint);
+    if (espera) throw new ErrorApi(429, "Demasiadas notificaciones de prueba: espera un momento", { "Retry-After": String(espera) });
+  }
   const estado = await enviarPush(await configPush(env), sub, {
     titulo: "Notificaciones activadas",
     cuerpo: "Así te avisaré cuando salga un capítulo nuevo de una serie en «Viendo».",
@@ -1160,8 +1504,8 @@ async function capituloMaximoPublicado(slug) {
       redirect: "follow",
       signal: AbortSignal.timeout(10000),
     });
-    if (!r.ok) return null;
-    const html = await r.text();
+    if (!r.ok) { try { await r.body?.cancel(); } catch (_) {} return null; }
+    const html = await leerTextoLimitado(r, PROXY_MAX_TEXTO, setTimeout(() => {}, 0));
     let max = 0;
     for (const m of html.matchAll(new RegExp(`/media/${slug}/(\\d+)(?!\\d)`, "gi"))) max = Math.max(max, parseInt(m[1], 10));
     return max > 0 ? max : null;
@@ -1247,8 +1591,8 @@ async function revisarCapitulosNuevos(env) {
     }
     if (borrar) cambios.push(env.DB.prepare("DELETE FROM push_subs WHERE endpoint = ?").bind(s.endpoint));
     else if (cambio) {
-      cambios.push(env.DB.prepare("UPDATE push_subs SET series = ?, fallos = ?, ultimo_aviso = COALESCE(?, ultimo_aviso) WHERE endpoint = ?")
-        .bind(JSON.stringify(s.lista), fallos, ultimoAviso, s.endpoint));
+      cambios.push(env.DB.prepare("UPDATE push_subs SET series = ?, fallos = ?, ultimo_aviso = COALESCE(?, ultimo_aviso), actualizado = ? WHERE endpoint = ?")
+        .bind(JSON.stringify(s.lista), fallos, ultimoAviso, ahora, s.endpoint));
     }
   }
   if (cambios.length) await env.DB.batch(cambios);
