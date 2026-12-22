@@ -464,3 +464,13 @@ h2{font-size:13px}
 @media (max-width:480px){.asistente-pregunta{font-size:24px}.asistente-cuerpo{padding:16px 16px 20px}
   .asistente-botones button{padding:0 12px;font-size:15px}}
 #fuenteDialogo [hidden]{display:none!important}
+
+/* v1.7.2: tarjeta de ejemplo contenida y selección visible */
+.ejemplo-ampliado{max-width:340px;margin:0 auto;font-size:16px;padding:12px}
+.ejemplo-ampliado .portada-wrap{max-height:34dvh;aspect-ratio:auto;overflow:hidden;border-radius:12px}
+.ejemplo-ampliado img{max-height:34dvh;width:100%;object-fit:cover;margin:0 auto 8px}
+.ejemplo-ampliado .portada-wrap img{height:34dvh;max-height:34dvh}
+.ejemplo-ampliado .opcion-tocable.elegida{outline:4px solid var(--accent-2);outline-offset:3px;
+  background:color-mix(in srgb,var(--accent-2) 16%,transparent)}
+.opciones-siguiente button.elegida{border-color:var(--accent-2);outline:3px solid var(--accent-2);
+  background:color-mix(in srgb,var(--accent-2) 14%,var(--glass))}

@@ -1,5 +1,41 @@
 # Cambios
 
+## 1.7.2 — diciembre de 2026
+
+La biblioteca de Manhwaweb ya funciona como fuente, también ordenada
+por popularidad. Sin cambios de formato incompatibles y sin
+redesplegar el Worker.
+
+- **Causa:** cualquier dirección de manhwaweb.com se convertía en
+  «últimas novedades» ignorando ruta y parámetros, y el lector de su
+  API solo entendía esa respuesta (con capítulo obligatorio). Una
+  vista como `manhwaweb.com/library?…&erotico=no&…&order_item=popularidad&order_dir=desc&page=0`
+  no enseñaba las populares que pedía.
+- **Ahora** `/library` se traduce a la API pública
+  `api.manhwaweb.com/manhwa/library` conservando buscar, estado, tipo,
+  erotico, demografia, generes, order_item, order_dir y page. El
+  asistente por pasos muestra esas series para seleccionar, sugiere
+  el nombre según el orden («Manhwaweb populares») y avisa si algún
+  filtro de la dirección no tiene equivalente en la API.
+- La respuesta de biblioteca (`{data:[…], next}`) se lee sin exigir
+  capítulo —esas series salen «Sin capítulo», sin inventarlo desde el
+  id— y Descubrir pagina page=1, 2, … conservando filtros y orden,
+  sin duplicados y parando cuando la API dice `next: false`.
+- **Asistente sin confusiones** (prueba real en Chrome): la tarjeta
+  de ejemplo de los pasos de título/portada/capítulo ya cabe en
+  pantalla con todo visible sin desplazar; tocar selecciona y
+  «Seguir» confirma en todos los pasos, sin avances automáticos;
+  «Entendido» etiqueta los ejemplos de otras tarjetas; la opción
+  de siguiente ya no duplica comillas; el nombre sugerido no choca
+  con una fuente existente y avisa si el elegido ya existe; y si
+  la página no muestra capítulo, ese paso se salta solo.
+- **Paginación de Manhwaweb**: su API de novedades cuenta páginas
+  desde 0 —la segunda es `page=1`— y si una estrategia de
+  paginación da error se prueba la siguiente antes de enseñar
+  «No se pudo cargar más».
+- Versión visible 1.7.2 y caché del service worker
+  `anime-biblioteca-v17`. **No hace falta redesplegar el Worker.**
+
 ## 1.7.1 — diciembre de 2026
 
 Corrección del tour guiado con Manhwaweb y AnimeAV1, que en la

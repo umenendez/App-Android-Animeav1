@@ -472,7 +472,13 @@
     const portada = portadaVerticalAnimeAV1(urlFuenteValida(crudo.portada));
     return {
       titulo,
-      capitulo: String(crudo.capitulo || extraerCapitulo(crudo.texto || '', url)).slice(0, 20),
+      // Sin texto de tarjeta no se deduce el capítulo de la URL: en la
+      // biblioteca de Manhwaweb el slug acaba en _<id> y saldría un
+      // «capítulo 1» inventado en cada serie.
+      capitulo: String(crudo.capitulo
+        || extraerCapitulo(crudo.texto || '',
+          /\/(?:leer|read|ver|capitulo|chapter|episodio)\//i.test(url)
+            || /\/media\/[^/]+\/\d+\/?(?:[?#].*)?$/.test(url) ? url : '')).slice(0, 20),
       cuando: String(crudo.cuando || '').replace(/\s+/g, ' ').trim().slice(0, 60),
       url, fichaUrl,
       portada: portada || '',
@@ -507,29 +513,50 @@
   // (+18), manhwas_raw } }. Solo se usa «manhwas_esp» (la pestaña
   // «Principal» de su web); ni el +18 ni los raws se mezclan.
   function itemsManhwawebJson(datos, fuente, ahora = Date.now()) {
-    const lista = datos?.manhwas?.manhwas_esp;
+    // Dos formas reales de su API:
+    // - Últimas novedades (/latest/new-manhwa):
+    //   { manhwas: { manhwas_esp: [{ name_manhwa, chapter, create, img,
+    //     id_rel, _tipo }] } } — con capítulo, obligatorio para no inventar.
+    // - Biblioteca (/manhwa/library?buscar=&estado=&tipo=&erotico=no&
+    //   demografia=&order_item=popularidad&order_dir=desc&page=0):
+    //   { data: [{ real_id, the_real_name, _imagen, _status, _erotico,
+    //     _tipo? }], next: bool } — series sin capítulo en la respuesta;
+    //   exigirlo dejaba la vista de populares vacía (v1.7.2).
+    const esBiblioteca = Array.isArray(datos?.data);
+    const lista = esBiblioteca ? datos.data : datos?.manhwas?.manhwas_esp;
     if (!Array.isArray(lista)) return [];
-    const tipoDe = (t) => t === 'novela' ? 'NOVELA' : t === 'manhwa' ? 'MANHWA' : 'MANGA';
+    const tipoDe = (t) => t === 'novela' ? 'NOVELA'
+      : t === 'manhwa' ? 'MANHWA'
+      : (t === 'manga' || t === 'manhua') ? 'MANGA'
+      : (fuente?.tipo || 'MANHWA');
     const vistos = new Set(), items = [];
     for (const n of lista) {
       if (!n || typeof n !== 'object') continue;
-      const id = String(n.id_rel ?? n.id_manhwa ?? '').trim();
+      const id = String(n.real_id ?? n.id_rel ?? n.id_manhwa ?? '').trim();
       if (!id || /[\s/?#]/.test(id)) continue;
       const url = 'https://manhwaweb.com/manhwa/' + encodeURIComponent(id);
       if (vistos.has(url)) continue;
-      const capitulo = (typeof n.chapter === 'number' && Number.isFinite(n.chapter))
-        ? String(n.chapter) : extraerCapitulo(String(n.chapter || ''), '');
-      if (!capitulo) continue; // sin capítulo no se inventa desde el id
+      const capCrudo = n.chapter ?? n.num_chapter ?? n._num_chapter;
+      const capitulo = (typeof capCrudo === 'number' && Number.isFinite(capCrudo))
+        ? String(capCrudo) : extraerCapitulo(String(capCrudo || ''), '');
+      if (!esBiblioteca && !capitulo) continue; // sin capítulo no se inventa desde el id
       const item = normalizarItemFuente({
-        titulo: n.name_manhwa, capitulo, cuando: haceCuanto(n.create, ahora),
-        url, fichaUrl: url, portada: n.img,
-      }, { ...(fuente || {}), tipo: tipoDe(String(n._tipo || '').toLowerCase()) });
-      if (!item || !item.capitulo) continue;
+        titulo: n.the_real_name || n.name_esp || n.name_manhwa || n.name,
+        capitulo, cuando: haceCuanto(n.create, ahora),
+        url, fichaUrl: url, portada: n._imagen || n.imagen || n.img,
+      }, { ...(fuente || {}),
+        tipo: tipoDe(String(n._tipo || n.tipo || '').toLowerCase()) });
+      if (!item || (!esBiblioteca && !item.capitulo)) continue;
       vistos.add(url);
       items.push(item);
       if (items.length >= 60) break;
     }
     return items;
+  }
+  // ¿La respuesta JSON dice si hay página siguiente? La biblioteca de
+  // Manhwaweb devuelve { data: [...], next: true|false }; el resto, null.
+  function hayMasManhwawebJson(datos) {
+    return typeof datos?.next === 'boolean' ? datos.next : null;
   }
 
   // --- v1.4.0: estado de fuentes, asistente guiado e IA opcional (puro) ---
@@ -730,7 +757,7 @@
   // Manhwaweb: su API JSON acepta el parámetro de página vía proxy;
   // si lo ignorara, la deduplicación detecta la página repetida y se
   // prueba la siguiente estrategia (ver ESTRATEGIAS_MANHWAWEB).
-  const ESTRATEGIAS_MANHWAWEB = ['page', 'p', 'ruta'];
+  const ESTRATEGIAS_MANHWAWEB = ['page0', 'page', 'p', 'ruta'];
   function urlPaginaFuente(fuente, pagina, estrategia = 'page') {
     const n = Math.max(1, Math.floor(Number(pagina) || 1));
     if (!fuente) return '';
@@ -741,9 +768,21 @@
     if (fuente.id === 'manhwaweb' || apiConocidaFuente(fuente.url)) {
       const api = fuente.api || apiConocidaFuente(fuente.url);
       if (n <= 1) return api;
-      if (estrategia === 'ruta') return api.replace(/\/+$/, '') + '/' + n;
       const x = new URL(api);
-      x.searchParams.set(estrategia === 'p' ? 'p' : 'page', String(n));
+      if (/\/manhwa\/library\/?$/.test(x.pathname)) {
+        // Biblioteca: la API cuenta páginas desde 0 y la URL pegada ya
+        // trae la inicial (page=0 en populares). La página interna 2 es
+        // page=inicial+1, conservando filtros y orden tal cual.
+        const inicial = Math.max(0,
+          Math.floor(Number(x.searchParams.get('page')) || 0));
+        x.searchParams.set('page', String(inicial + n - 1));
+        return x.href;
+      }
+      if (estrategia === 'ruta') return api.replace(/\/+$/, '') + '/' + n;
+      // Su API cuenta páginas desde 0 (igual que la de biblioteca):
+      // la segunda página interna es page=1, no page=2.
+      x.searchParams.set(estrategia === 'p' ? 'p' : 'page',
+        String(estrategia === 'page0' ? n - 1 : n));
       return x.href;
     }
     // Manual: solo se deriva si la propia URL ya lleva patrón de página.
@@ -807,17 +846,17 @@
   // Pasos del tour: solo seleccionar. «saltable» = se puede omitir.
   const PASOS_TOUR = [
     { id: 'tarjeta', titulo: '¿Cuáles son las series?', saltable: false,
-      texto: 'Toca el conjunto que sean las novedades. Si no encaja ninguno, toca una tarjeta en la página de abajo.' },
+      texto: 'Toca el conjunto que sean las novedades y pulsa «Seguir». Si no encaja ninguno, toca una tarjeta en la página de abajo.' },
     { id: 'titulo', titulo: '¿Dónde está el título?', saltable: false,
-      texto: 'Esta es una tarjeta ampliada. Toca el nombre de la serie, o el número que lo marca.' },
+      texto: 'Toca el nombre de la serie en esta tarjeta, o el número que lo marca, y pulsa «Seguir».' },
     { id: 'portada', titulo: '¿Dónde está la portada?', saltable: true,
-      texto: 'Toca la imagen de la serie. Si no hay portadas, salta este paso.' },
+      texto: 'Toca la imagen de la serie y pulsa «Seguir». Si no hay portadas, salta este paso.' },
     { id: 'capitulo', titulo: '¿Dónde está el capítulo?', saltable: true,
-      texto: 'Toca donde pone el capítulo o episodio. Si no se muestra, salta este paso.' },
+      texto: 'Toca donde pone el capítulo o episodio y pulsa «Seguir». Si no se muestra, salta este paso.' },
     { id: 'enlace', titulo: 'Confirma el enlace', saltable: false,
       texto: 'Este es el enlace que se abrirá al tocar la novedad. Si lleva a otro sitio, toca el enlace correcto.' },
     { id: 'siguiente', titulo: '¿Hay botón para ver más antiguas?', saltable: true,
-      texto: 'Si lo hay, tócalo y Descubrir seguirá cargando novedades al bajar. Si no, salta.' },
+      texto: 'Si lo hay, tócalo, pulsa «Seguir» y Descubrir seguirá cargando novedades al bajar. Si no, salta.' },
   ];
   // Clase con pinta de hash o generada: no sobrevivirá a un cambio de
   // la web, así que no entra en los selectores del tour.
@@ -874,7 +913,9 @@
     if (r.total && r.titulosVacios > r.total / 2) {
       avisos.push('El título sale vacío en la mayoría: vuelve a tocar el título.');
     }
-    if (r.total >= 4 && r.sinCapitulo > r.total / 2) {
+    // Si ninguna trae capítulo (biblioteca de Manhwaweb), la página no
+    // lo muestra: no es un fallo de selección, se salta ese paso.
+    if (r.total >= 4 && r.sinCapitulo > r.total / 2 && r.sinCapitulo < r.total) {
       avisos.push('El capítulo no se detecta en la mayoría: tócalo de nuevo o sáltalo si la página no lo muestra.');
     }
     if (r.duplicados) avisos.push('Hay ' + r.duplicados + ' novedades duplicadas.');
@@ -894,11 +935,66 @@
     const h = hostDe(u);
     return h === dominio || h.endsWith('.' + dominio);
   };
+  // Parámetros que la biblioteca de Manhwaweb comparte entre su web
+  // (/library?buscar=&estado=&tipo=&erotico=no&demografia=&
+  // order_item=popularidad&order_dir=desc&page=0) y su API pública
+  // (/manhwa/library con los mismos nombres; «generes» es el de géneros
+  // que usa su frontend). Se conservan tal cual: una fuente de populares
+  // no puede acabar enseñando las últimas novedades en silencio.
+  const PARAMS_BIBLIOTECA_MANHWAWEB = ['buscar', 'estado', 'tipo',
+    'erotico', 'demografia', 'generes', 'order_item', 'order_dir', 'page'];
+  function esBibliotecaManhwaweb(url) {
+    if (!esHost(url, 'manhwaweb.com')) return false;
+    try {
+      const ruta = new URL(String(url || '')).pathname.replace(/\/+$/, '');
+      return ruta === '/library' || ruta === '/biblioteca'
+        || ruta === '/manhwa/library';
+    } catch (e) { return false; }
+  }
+  // Filtros de la URL que la API no conoce: se avisa en el asistente
+  // antes de guardar en vez de fingir que se aplicaron.
+  function paramsNoSoportadosManhwaweb(url) {
+    if (!esBibliotecaManhwaweb(url)) return [];
+    try {
+      return [...new URL(String(url || '')).searchParams.keys()]
+        .filter((k) => !PARAMS_BIBLIOTECA_MANHWAWEB.includes(k)
+          && k !== 'generos');
+    } catch (e) { return []; }
+  }
+  // Nombre sugerido para una vista de biblioteca: el orden manda.
+  function nombreBibliotecaManhwaweb(url) {
+    if (!esBibliotecaManhwaweb(url)) return '';
+    try {
+      const q = new URL(String(url || '')).searchParams;
+      const orden = String(q.get('order_item') || '').toLowerCase();
+      const buscar = String(q.get('buscar') || '').trim();
+      if (buscar) return ('Manhwaweb · ' + buscar).slice(0, 60);
+      if (orden === 'popularidad') return 'Manhwaweb populares';
+      if (orden === 'alfabetico') return 'Manhwaweb A-Z';
+      if (orden === 'creacion') return 'Manhwaweb recientes';
+      if (orden === 'num_chapter') return 'Manhwaweb con más capítulos';
+      return 'Manhwaweb biblioteca';
+    } catch (e) { return 'Manhwaweb biblioteca'; }
+  }
   function apiConocidaFuente(url) {
-    if (esHost(url, 'manhwaweb.com')) {
-      return 'https://api.manhwaweb.com/latest/new-manhwa';
+    if (!esHost(url, 'manhwaweb.com')) return '';
+    if (esBibliotecaManhwaweb(url)) {
+      const x = new URL(String(url || ''));
+      const api = new URL('https://api.manhwaweb.com/manhwa/library');
+      for (const k of PARAMS_BIBLIOTECA_MANHWAWEB) {
+        if (x.searchParams.has(k)) {
+          api.searchParams.set(k, String(x.searchParams.get(k)).slice(0, 200));
+        }
+      }
+      // La web usa «generes»; si pegan «generos», se traduce.
+      if (!api.searchParams.has('generes') && x.searchParams.has('generos')) {
+        api.searchParams.set('generes',
+          String(x.searchParams.get('generos')).slice(0, 200));
+      }
+      if (!api.searchParams.has('page')) api.searchParams.set('page', '0');
+      return api.href;
     }
-    return '';
+    return 'https://api.manhwaweb.com/latest/new-manhwa';
   }
   const esManhwawebFuente = (fuente) => fuente?.id === 'manhwaweb'
     || !!apiConocidaFuente(fuente?.url || fuente?.api || '');
@@ -1333,7 +1429,12 @@
     if (mFicha) fichaUrl = mFicha[1];
     const item = normalizarItemFuente({
       titulo: limpiarTitulo(tituloCrudo, { url, fichaUrl }),
-      capitulo: extraerCapitulo(textoLimpio(capituloEl?.textContent || textoEl), url),
+      // Solo se deduce el capítulo de la URL si es enlace de capítulo
+      // (/leer/…-310_01, /media/<serie>/12): una ficha /manhwa/<slug>_<id>
+      // no es el capítulo <id> (biblioteca de Manhwaweb, v1.7.2).
+      capitulo: extraerCapitulo(textoLimpio(capituloEl?.textContent || textoEl),
+        /\/(?:leer|read|ver|capitulo|chapter|episodio)\//i.test(url)
+          || /\/media\/[^/]+\/\d+\/?(?:[?#].*)?$/.test(url) ? url : ''),
       cuando, url, fichaUrl, portada, texto: textoEl,
     }, fuente);
     return item;
@@ -1405,6 +1506,13 @@
   // Una página de novedades con su enlace a la siguiente (si la hay).
   function parsearPaginaFuente(html, fuente, urlPagina) {
     const items = parsearFuente(html, fuente, { urlPagina });
+    // La biblioteca de Manhwaweb dice si hay más con «next»: se respeta
+    // para declarar el final sin pedir una página vacía de más.
+    let hayMas = null;
+    const crudoJson = String(html || '').trim();
+    if (crudoJson.startsWith('{')) {
+      try { hayMas = hayMasManhwawebJson(JSON.parse(crudoJson)); } catch (e) {}
+    }
     let siguienteUrl = '';
     if (fuente.manual) {
       if (fuente.receta?.siguiente) {
@@ -1421,7 +1529,7 @@
       }
       if (siguienteUrl === (urlPagina || fuente.url)) siguienteUrl = '';
     }
-    return { items, siguienteUrl };
+    return { items, siguienteUrl, hayMas };
   }
 
   // --- Estado de novedades por fuente (caché offline) ---
@@ -1554,7 +1662,7 @@
       const url1 = urlLecturaFuente(fuente);
       const html = await traerTexto(url1, { signal: cargaCtrl.signal });
       if (seq !== cargaSeq) return { ok: true }; // otra carga más nueva manda
-      const { items, siguienteUrl } = parsearPaginaFuente(html, fuente, url1);
+      const { items, siguienteUrl, hayMas } = parsearPaginaFuente(html, fuente, url1);
       if (!items.length) {
         const err = new Error(fuente.manual
           ? 'La receta no detectó ninguna novedad en esa página. Revisa los selectores con «Probar».'
@@ -1566,7 +1674,10 @@
       itemsActuales = fusion.items;
       Object.assign(e, {
         items: fusion.items, pagina: 1, siguienteUrl,
-        fin: false, finMotivo: '', errorMas: '', estrategia: 0,
+        fin: hayMas === false,
+        finMotivo: hayMas === false
+          ? `Has llegado al final de las novedades de ${fuente.nombre}.` : '',
+        errorMas: '', estrategia: 0,
         visitadas: new Set([url1]), scrollY: 0, ts: Date.now(),
         primeraPagina: fusion.items.length,
       });
@@ -1628,8 +1739,12 @@
         const siguiente = e.pagina + 1;
         let url;
         if (esManhwawebFuente(fuente)) {
-          url = urlPaginaFuente(fuente, siguiente,
-            ESTRATEGIAS_MANHWAWEB[e.estrategia] || 'page');
+          // Biblioteca: paginación conocida (page=inicial+N, filtros y
+          // orden conservados); las estrategias son solo para novedades.
+          url = esBibliotecaManhwaweb(urlLecturaFuente(fuente))
+            ? urlPaginaFuente(fuente, siguiente)
+            : urlPaginaFuente(fuente, siguiente,
+              ESTRATEGIAS_MANHWAWEB[e.estrategia] || 'page');
         } else if (fuente.manual && e.siguienteUrl) {
           url = e.siguienteUrl;
         } else {
@@ -1642,7 +1757,22 @@
             : `Has llegado al final de las novedades de ${fuente.nombre}.`;
           break;
         }
-        const html = await traerTexto(url, { signal: ctrl.signal });
+        let html;
+        try {
+          html = await traerTexto(url, { signal: ctrl.signal });
+        } catch (err) {
+          // Si una estrategia de paginación da error HTTP (p. ej. la
+          // API no acepta ese parámetro), se prueba la siguiente en
+          // vez de enseñar «No se pudo cargar más» a la primera.
+          if (esManhwawebFuente(fuente)
+            && !esBibliotecaManhwaweb(urlLecturaFuente(fuente))
+            && err?.name !== 'AbortError' && err?.code !== 'FUENTE_429'
+            && e.estrategia < ESTRATEGIAS_MANHWAWEB.length - 1) {
+            e.estrategia++;
+            continue;
+          }
+          throw err;
+        }
         if (seq !== cargaSeq || fuenteActivaId !== fuente.id) return { ok: false };
         const pagina = parsearPaginaFuente(html, fuente, url);
         const fusion = fusionarItemsDescubrir(e.items, pagina.items);
@@ -1658,8 +1788,9 @@
             e.fin = true;
             e.finMotivo = `Ya hay ${MAX_ITEMS_DESCUBRIR} novedades cargadas de ${fuente.nombre}; `
               + 'recarga para empezar de nuevo y cuidar la memoria.';
-          } else if (!pagina.items.length) {
+          } else if (!pagina.items.length || pagina.hayMas === false) {
             e.fin = true;
+            e.finMotivo = `Has llegado al final de las novedades de ${fuente.nombre}.`;
           }
           pintarAnadidos(fusion.items.slice(desde));
           guardarCacheReconocidos();
@@ -1667,6 +1798,7 @@
         }
         // Página repetida o vacía.
         if (esManhwawebFuente(fuente)
+          && !esBibliotecaManhwaweb(urlLecturaFuente(fuente))
           && e.estrategia < ESTRATEGIAS_MANHWAWEB.length - 1) {
           e.estrategia++;
           continue;
@@ -2264,6 +2396,33 @@
     const cuerpo = document.querySelector('.asistente-cuerpo');
     if (cuerpo) cuerpo.scrollTop = 0;
   }
+  // Nombre sugerido que no choque con una fuente ya existente
+  // (incluidas AnimeAV1 y Manhwaweb de serie): si «Manhwaweb» ya
+  // existe, se propone «Manhwaweb 2» y así sucesivamente. La vista
+  // de populares ya sugiere «Manhwaweb populares» por su orden.
+  function nombreFuenteLibre(nombre) {
+    const base = String(nombre || '').trim() || 'Fuente nueva';
+    const usados = new Set(fuentes()
+      .filter((f) => f.id !== fuenteEditandoId)
+      .map((f) => f.nombre.trim().toLowerCase()));
+    if (!usados.has(base.toLowerCase())) return base;
+    for (let i = 2; i < 50; i++) {
+      const candidato = `${base} ${i}`;
+      if (!usados.has(candidato.toLowerCase())) return candidato;
+    }
+    return base;
+  }
+  function avisarNombreDuplicado() {
+    const caja = $('fuenteNombreAviso');
+    if (!caja) return;
+    const nombre = $('fuenteNombre').value.trim();
+    const choque = nombre && fuentes().some((f) => f.id !== fuenteEditandoId
+      && f.nombre.trim().toLowerCase() === nombre.toLowerCase());
+    caja.hidden = !choque;
+    caja.textContent = choque
+      ? `Ya tienes una fuente llamada «${nombre}». Puedes guardarla igualmente, pero se confundirán en las pestañas.`
+      : '';
+  }
   function abrirFormularioFuente(fuente) {
     fuenteEditandoId = fuente?.id || null;
     htmlAnalizado = ''; docAnalizado = null;
@@ -2319,6 +2478,7 @@
       caja.append(b);
     }
   }
+  $('fuenteNombre').addEventListener('input', avisarNombreDuplicado);
   $('fuenteUrl').addEventListener('input', () => {
     lecturaFallidaUrl = '';
     revisarAvisoUrl();
@@ -2554,9 +2714,11 @@
     refrescarPreviaAsistente();
     if (tourDisponible) sincronizarTourDesdeReceta();
   }
+  // Tocar selecciona y «Seguir» confirma, igual en todos los pasos:
+  // nada avanza solo al tocar, para poder corregir la selección.
   function elegirConjuntoYSeguir(i) {
     elegirCandidato(i);
-    if (tourGrupo.length) irPasoTour(1);
+    pintarTour();
   }
   // --- v1.7.0: tour guiado tocando la página elegida ---
   // La página se muestra saneada y en solo lectura dentro del diálogo;
@@ -2856,6 +3018,20 @@
     }
     return mejor;
   }
+  // «Entendido» con el ejemplo de esta tarjeta y, aparte, los de
+  // otras tarjetas: antes iban mezclados con «·» y no se entendía.
+  function textoEntendidoCampo(campo, r) {
+    const ejemplos = (r?.ejemplos || []).filter(Boolean);
+    if (!ejemplos.length) return 'detectado';
+    let texto = ejemplos[0];
+    if (ejemplos.length > 1) {
+      texto += ' · en otras tarjetas: ' + ejemplos.slice(1).join(', ');
+    }
+    if (r.aciertos && tourGrupo.length && r.aciertos < tourGrupo.length) {
+      texto += ` (en ${r.aciertos} de ${tourGrupo.length} tarjetas)`;
+    }
+    return texto;
+  }
   const ETIQUETA_CAMPO = { tarjeta: 'Tarjetas', titulo: 'Título',
     portada: 'Portada', capitulo: 'Capítulo', enlace: 'Enlace',
     siguiente: 'Siguiente página' };
@@ -2896,6 +3072,10 @@
       vistos.add(clave);
       numero++;
       el.classList.add('opcion-tocable');
+      const selActual = $(RECETA_POR_PASO[campo])?.value.trim();
+      if (selActual) {
+        try { if (el.matches(selActual)) el.classList.add('elegida'); } catch (e) {}
+      }
       const badge = document.createElement('span');
       badge.className = 'opcion-numero';
       badge.textContent = String(numero);
@@ -2930,7 +3110,14 @@
     for (const a of enlaces) {
       const b = document.createElement('button');
       b.type = 'button';
-      b.textContent = '«' + (textoLimpio(a.textContent) || 'Siguiente') + '»';
+      const etiqueta = textoLimpio(a.textContent)
+        .replace(/[«»›»→]+\s*$/g, '').trim() || 'Siguiente';
+      b.textContent = etiqueta;
+      try {
+        const abs = new URL(a.getAttribute('href'), $('fuenteUrl').value.trim()).href;
+        if (tourEntendido.siguiente === abs) b.classList.add('elegida');
+        b.setAttribute('aria-pressed', String(tourEntendido.siguiente === abs));
+      } catch (e) {}
       b.addEventListener('click', () => tocarEnTour(a));
       caja.append(b);
     }
@@ -2946,6 +3133,7 @@
     caja.hidden = !ultimo;
     caja.textContent = ultimo
       ? `Entendido · ${ETIQUETA_CAMPO[ultimo.id]}: ${tourEntendido[ultimo.id]}`
+        + (ultimo.id === paso.id ? ' — pulsa «Seguir» para continuar.' : '')
       : '';
     const esTarjeta = paso.id === 'tarjeta';
     const esCampo = ['titulo', 'portada', 'capitulo'].includes(paso.id);
@@ -3001,15 +3189,27 @@
       }
     }
     if (!$('fuenteNombre').value.trim()) {
-      $('fuenteNombre').value = sugerirNombreFuente(
-        $('fuenteUrl').value, docAnalizado?.title || '');
+      $('fuenteNombre').value = nombreFuenteLibre(
+        nombreBibliotecaManhwaweb($('fuenteUrl').value)
+        || sugerirNombreFuente($('fuenteUrl').value, docAnalizado?.title || ''));
     }
+    avisarNombreDuplicado();
     refrescarPreviaAsistente();
     irPasoAsistente(TOTAL_PASOS_ASISTENTE);
     probarAsistente();
     pintarCorregirTour();
   }
   function avanzarTour() {
+    // Si la página no muestra capítulo (biblioteca de Manhwaweb), el
+    // paso 5 no tiene nada que tocar: se salta solo y queda anotado.
+    if (tourPaso === 2 && tourGrupo.length
+      && !tourGrupo.some((t) => t.querySelector?.('.capitulo, [class*="chapter" i], [class*="capitulo" i], [class*="episode" i], [class*="episodio" i]'))
+      && !itemsConRecetaActual().some((it) => it.capitulo)) {
+      $('recetaCapitulo').value = '';
+      tourEntendido.capitulo = 'no se muestra en esta página';
+      irPasoTour(5);
+      return;
+    }
     // El paso de enlace no es pantalla: se confirma solo al terminar.
     if (tourPaso === 3) irPasoTour(5);
     else if (tourPaso >= PASOS_TOUR.length - 1) terminarTour();
@@ -3043,7 +3243,6 @@
       } catch (e) { tourEntendido.siguiente = enlace.getAttribute('href') || ''; }
       avisoTour('');
       pintarTour();
-      terminarTour();
       return;
     }
     if (paso.id === 'tarjeta') {
@@ -3076,7 +3275,8 @@
         ? 'Ojo: con ese grupo solo salen ' + items.length
           + ' novedades. Si no es la zona de novedades, toca otra tarjeta.'
         : '');
-      irPasoTour(1);
+      pintarCandidatos();
+      pintarTour();
       return;
     }
     // Campos dentro de la tarjeta.
@@ -3092,12 +3292,10 @@
       return;
     }
     $(RECETA_POR_PASO[paso.id]).value = r.sel;
-    tourEntendido[paso.id] = r.ejemplos.join(' · ')
-      + (r.aciertos < tourGrupo.length
-        ? ` (en ${r.aciertos} de ${tourGrupo.length} tarjetas)` : '');
+    tourEntendido[paso.id] = textoEntendidoCampo(paso.id, r);
     avisoTour('');
     refrescarPreviaAsistente();
-    avanzarTour();
+    pintarTour();
   }
   $('tourPagina').addEventListener('click', (e) => {
     e.preventDefault();
@@ -3145,7 +3343,7 @@
         if (!selCampo) { delete tourEntendido[campo]; continue; }
         const r = inferirCampoTour(campo,
           grupo[0].querySelector?.(selCampo) || grupo[0]);
-        tourEntendido[campo] = r?.ejemplos?.join(' · ') || 'detectado';
+        tourEntendido[campo] = r ? textoEntendidoCampo(campo, r) : 'detectado';
       }
       const selSig = $('recetaSiguiente').value.trim();
       if (selSig) {
@@ -3217,7 +3415,17 @@
         }
       }
       if (!$('fuenteNombre').value.trim()) {
-        $('fuenteNombre').value = sugerirNombreFuente(url, docAnalizado?.title || '');
+        $('fuenteNombre').value = nombreFuenteLibre(
+          nombreBibliotecaManhwaweb(url)
+          || sugerirNombreFuente(url, docAnalizado?.title || ''));
+      }
+      avisarNombreDuplicado();
+      const noSoportados = paramsNoSoportadosManhwaweb(url);
+      if (noSoportados.length) {
+        $('fuenteError').textContent = 'Ojo: Manhwaweb no deja aplicar '
+          + noSoportados.map((k) => '«' + k + '»').join(', ')
+          + ' desde su API, así que ese filtro no se tendrá en cuenta. '
+          + 'El resto de filtros y el orden sí se conservan.';
       }
       candidatoElegido = candidatosFuente.length ? 0 : -1;
       let itemsRespaldo = [];
@@ -3736,28 +3944,61 @@
         + '<script type="module" src="/assets/index.js"></script></head>'
         + '<body><div id="root"></div><noscript></noscript></body></html>');
     }
+    if (url.includes('manhwaweb') && url.includes('/manhwa/library')) {
+      // Biblioteca fiel a su API: { data: [{ real_id, the_real_name,
+      // _imagen, _status, _erotico, _tipo }], next } sin capítulo, y
+      // páginas desde 0 conservando orden/filtros de la URL pegada.
+      const q = new URL(url).searchParams;
+      const paginaLib = Math.max(0, Number(q.get('page') || 0));
+      const popular = q.get('order_item') === 'popularidad';
+      const obra = (nombre, id, tipo) => ({
+        real_id: id, the_real_name: nombre,
+        _imagen: `https://img2mw.xyz/manhwas/${id}/cover_1.webp`,
+        _status: 'publicandose', _erotico: q.get('erotico') || '',
+        _tipo: tipo,
+      });
+      const paginasLib = popular ? {
+        0: [obra('Solo Leveling', 'solo-leveling_1', 'manhwa'),
+          obra('Overgeared', 'overgeared_1741374576975', 'manhwa'),
+          obra('Kusuriya no Hitorigoto', 'kusuriya-no-hitorigoto_123', 'manga')],
+        1: [obra('Overgeared', 'overgeared_1741374576975', 'manhwa'),
+          obra('Tempal: Item no Chikara', 'tempal-item-no-chikara_456', 'manhwa'),
+          obra('Novela Popular', 'novela-popular_9', 'novela')],
+        2: [obra('Última Popular', 'ultima-popular_7', 'manhwa')],
+      } : {
+        0: [obra('Biblioteca Uno', 'biblioteca-uno_1', 'manhwa'),
+          obra('Biblioteca Dos', 'biblioteca-dos_2', 'manga')],
+      };
+      const datosLib = paginasLib[paginaLib] || [];
+      return Promise.resolve(JSON.stringify({
+        data: datosLib,
+        next: !!paginasLib[paginaLib + 1],
+      }));
+    }
     if (url.includes('manhwaweb')) {
       const ahora = Date.now();
+      // Su API de novedades cuenta páginas desde 0, como la de
+      // biblioteca: sin parámetro es la 0 y page=1 es la segunda.
       const pagina = Number(new URL(url).searchParams.get('page')
-        || new URL(url).searchParams.get('p') || 1);
+        ?? new URL(url).searchParams.get('p') ?? 0);
       const serie = (nombre, cap, horas, id, tipo) => ({
         name_manhwa: nombre, chapter: cap, create: ahora - horas * 3600e3,
         img: `https://img2mw.xyz/manhwas/${id}/cover_1.webp`,
         id_rel: id, _tipo: tipo,
       });
       const paginas = {
-        1: [
+        0: [
           serie('Overgeared', 310, 2, 'overgeared_1741374576975', 'manhwa'),
           serie('Kusuriya no Hitorigoto', 80, 5, 'kusuriya-no-hitorigoto_123', 'manga'),
           serie('Tempal: Item no Chikara', 12.5, 26, 'tempal-item-no-chikara_456', 'manhwa'),
         ],
-        2: [
-          // Repetida de la página 1 (la lista se movió): debe deduplicarse.
+        1: [
+          // Repetida de la página 0 (la lista se movió): debe deduplicarse.
           serie('Tempal: Item no Chikara', 12.5, 26, 'tempal-item-no-chikara_456', 'manhwa'),
           serie('Serie Tardía Manhwa', 44, 50, 'serie-tardia_789', 'manhwa'),
           serie('Novela Tardía', 101, 70, 'novela-tardia_321', 'novela'),
         ],
-        3: [
+        2: [
           serie('Última Serie Manhwa', 7, 120, 'ultima-serie_654', 'manga'),
         ],
       };
