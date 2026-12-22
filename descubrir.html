@@ -55,21 +55,23 @@
   <button type="button" id="vincularCancelar" class="selector-cancelar">Cancelar</button>
 </dialog>
 <dialog id="fuenteDialogo" aria-labelledby="fuenteTituloDialogo">
-  <h2 id="fuenteTituloDialogo">Añadir fuente</h2>
-  <ol id="asistentePasos" class="asistente-pasos" aria-label="Pasos para añadir una fuente">
-    <li data-indicador="1" class="activo">1 · Dirección</li>
-    <li data-indicador="2">2 · Tour guiado</li>
-    <li data-indicador="3">3 · Ajustar</li>
-    <li data-indicador="4">4 · Probar y guardar</li>
-  </ol>
-
+  <div class="asistente-cabecera">
+    <h2 id="fuenteTituloDialogo">Añadir fuente</h2>
+    <p id="asistenteProgreso" class="asistente-progreso">Paso 1 de 7</p>
+    <div class="asistente-barra" aria-hidden="true"><span id="asistenteBarraRelleno"></span></div>
+    <ol id="asistentePuntos" class="asistente-puntos" aria-hidden="true">
+      <li class="activo"></li><li></li><li></li><li></li><li></li><li></li><li></li>
+    </ol>
+  </div>
+  <div class="asistente-cuerpo">
   <section class="asistente-paso" data-paso="1">
-    <p class="selector-obra">Pega la dirección de la página donde esa web muestra sus últimas novedades (no una ficha ni un capítulo).</p>
-    <label class="fuente-campo">URL de novedades
+    <h3 class="asistente-pregunta">¿Dónde están las novedades?</h3>
+    <p class="asistente-ayuda">Pega la dirección de la página donde esa web muestra lo último que ha salido. Por ejemplo <strong>https://animeav1.com/</strong> o <strong>https://manhwaweb.com/</strong>. No pegues una ficha ni un capítulo concreto.</p>
+    <label class="fuente-campo asistente-campo-grande">Dirección de la página
       <input id="fuenteUrl" type="url" placeholder="https://ejemplo.com/novedades" autocomplete="off" inputmode="url" />
     </label>
     <p id="fuenteAvisoUrl" class="fuente-aviso" role="status" hidden></p>
-    <label class="fuente-campo">Tipo de contenido
+    <label class="fuente-campo asistente-campo-grande">¿Qué hay ahí?
       <select id="fuenteTipo">
         <option value="ANIME">Anime</option>
         <option value="MANGA">Manga</option>
@@ -77,37 +79,29 @@
         <option value="NOVELA">Novela</option>
       </select>
     </label>
-    <p class="selector-obra">El tipo se intenta detectar de la dirección; cámbialo si no acierta. Solo páginas públicas: no se salta ningún inicio de sesión ni bloqueo.</p>
+    <p class="asistente-ayuda">Solo páginas públicas: no se salta ningún inicio de sesión ni bloqueo.</p>
   </section>
 
   <section class="asistente-paso" data-paso="2" hidden>
     <div id="tourCaja">
-      <div class="tour-bocadillo" role="status" aria-live="polite">
-        <p id="tourProgreso" class="tour-progreso">Paso 1 de 6</p>
-        <div class="tour-barra" aria-hidden="true"><span id="tourBarraRelleno"></span></div>
-        <h3 id="tourTitulo">Toca una tarjeta de serie</h3>
-        <p id="tourTexto" class="selector-obra">Esta es la página que has elegido, en solo lectura. Toca una de sus novedades.</p>
-        <p id="tourEntendido" class="tour-entendido" hidden></p>
-        <p id="tourAviso" class="fuente-aviso" role="alert" hidden></p>
-        <div class="fuente-botones tour-botones">
-          <button type="button" id="tourAtras" class="selector-cancelar" hidden>Atrás</button>
-          <button type="button" id="tourSaltar" class="selector-cancelar" hidden>Saltar</button>
-          <button type="button" id="tourSiguiente" class="fuente-guardar" hidden>Está bien, seguir</button>
-          <button type="button" id="tourZoom" class="selector-cancelar" aria-pressed="false">Ampliar</button>
-        </div>
-      </div>
-      <div id="tourPagina" class="tour-pagina" aria-label="Página elegida en solo lectura. Toca los elementos que pide el tour."></div>
-      <p id="tourSinPagina" class="fuente-aviso" role="status" hidden></p>
-    </div>
-    <details id="tourAlternativas" class="ia-panel">
-      <summary>Otras formas de elegir (sin tocar la página)</summary>
-      <p class="selector-obra">Grupos que la app ha detectado en la página. Elige uno si prefieres no tocarla o si usas teclado o lector de pantalla.</p>
+      <h3 id="tourTitulo" class="asistente-pregunta">¿Cuáles son las series?</h3>
+      <p id="tourTexto" class="asistente-ayuda">Toca el conjunto que sean las novedades.</p>
+      <p id="tourEntendido" class="tour-entendido" hidden></p>
+      <p id="tourAviso" class="fuente-aviso" role="alert" hidden></p>
+      <div id="ejemploAmpliado" class="ejemplo-ampliado" hidden></div>
+      <div id="opcionesSiguiente" class="opciones-siguiente" hidden></div>
       <p id="candidatosEstado" class="fuente-prueba" role="status"></p>
       <div id="candidatos" class="candidatos"></div>
-    </details>
+      <h4 id="tourPaginaTitulo" class="asistente-subtitulo">O toca una tarjeta en la página</h4>
+      <div id="tourPagina" class="tour-pagina" aria-label="Página elegida en solo lectura. Toca los elementos que pide el paso."></div>
+      <p id="tourSinPagina" class="fuente-aviso" role="status" hidden><span id="tourSinPaginaTexto"></span> <button type="button" id="tourReintentar">Reintentar</button></p>
+      <div class="fuente-botones tour-botones">
+        <button type="button" id="tourZoom" class="selector-cancelar" aria-pressed="false">Ampliar la página</button>
+      </div>
+    </div>
     <details id="iaPanel" class="ia-panel">
       <summary>Que lo detecte la IA (opcional)</summary>
-      <p class="selector-obra">Sin IA el tour ya funciona. Si conectas una, se le envía <strong>solo un extracto limpio y recortado del HTML público</strong> de esa página de novedades: ni tu lista, ni tu cuenta, ni cookies. La clave se guarda solo en este dispositivo, nunca en el repo ni en la exportación de ajustes. Su propuesta se te enseñará en el tour, resaltada sobre la página, para que la confirmes tocando.</p>
+      <p class="selector-obra">Si conectas una IA, se le envía <strong>solo un extracto limpio y recortado del HTML público</strong> de esa página: ni tu lista, ni tu cuenta, ni cookies. La clave se guarda solo en este dispositivo. Su propuesta se te enseñará en estos pasos para que la confirmes tocando.</p>
       <label class="fuente-campo">Dirección del servicio (compatible con OpenAI)
         <input id="iaEndpoint" type="url" placeholder="https://api.openai.com/v1" autocomplete="off" />
       </label>
@@ -125,34 +119,38 @@
     </details>
   </section>
 
-  <section class="asistente-paso" data-paso="3" hidden>
-    <p class="selector-obra">Así quedarán las novedades en Descubrir. Si algo no encaja, vuelve al paso concreto del tour sin empezar de cero.</p>
-    <div id="tourCorregir" class="fuente-botones tour-corregir"></div>
-    <p id="tourAvisosPrevia" class="fuente-aviso" role="status" hidden></p>
-    <label class="fuente-campo">Nombre de la fuente
+  <section class="asistente-paso" data-paso="7" hidden>
+    <h3 class="asistente-pregunta">Así quedará en Descubrir</h3>
+    <p class="asistente-ayuda">Si algo no encaja, vuelve atrás o corrige ese paso sin empezar de cero.</p>
+    <div id="asistentePreviaFinal" class="asistente-previa previa-grande"></div>
+    <p id="fuentePrueba" class="fuente-prueba" role="status"></p>
+    <button type="button" id="fuenteProbar" class="selector-cancelar">Probar de nuevo</button>
+    <label class="fuente-campo asistente-campo-grande">Nombre de la fuente
       <input id="fuenteNombre" type="text" placeholder="Ej.: Mi fuente" autocomplete="off" />
     </label>
-    <label class="fuente-campo">Título
-      <select id="campoTitulo"></select>
-    </label>
-    <label class="fuente-campo">Enlace
-      <select id="campoEnlace"></select>
-    </label>
-    <label class="fuente-campo">Portada
-      <select id="campoPortada"></select>
-    </label>
-    <label class="fuente-campo">Capítulo
-      <select id="campoCapitulo"></select>
-    </label>
-    <label class="fuente-campo">Cuándo
-      <select id="campoCuando"></select>
-    </label>
-    <h3 class="asistente-subtitulo">Vista previa</h3>
-    <div id="asistentePrevia" class="asistente-previa"></div>
+    <div id="tourCorregir" class="fuente-botones tour-corregir"></div>
+    <p id="tourAvisosPrevia" class="fuente-aviso" role="status" hidden></p>
+    <label class="fuente-check"><input id="fuenteGuardarIgual" type="checkbox" /> Guardar aunque no se detecten novedades útiles</label>
     <details class="fuente-receta-detalle">
-      <summary>Avanzado: selectores CSS</summary>
+      <summary>Avanzado</summary>
+      <label class="fuente-campo">Título
+        <select id="campoTitulo"></select>
+      </label>
+      <label class="fuente-campo">Enlace
+        <select id="campoEnlace"></select>
+      </label>
+      <label class="fuente-campo">Portada
+        <select id="campoPortada"></select>
+      </label>
+      <label class="fuente-campo">Capítulo
+        <select id="campoCapitulo"></select>
+      </label>
+      <label class="fuente-campo">Cuándo
+        <select id="campoCuando"></select>
+      </label>
+      <div id="asistentePrevia" class="asistente-previa"></div>
       <fieldset class="fuente-receta">
-        <legend>Receta (selectores CSS)</legend>
+        <legend>Selectores CSS</legend>
         <label class="fuente-campo">Cada novedad
           <input id="recetaItem" type="text" placeholder=".novedad, article, li" autocomplete="off" />
         </label>
@@ -177,19 +175,12 @@
       </fieldset>
     </details>
   </section>
-
-  <section class="asistente-paso" data-paso="4" hidden>
-    <p class="selector-obra">Última comprobación con la página real antes de guardar.</p>
-    <p id="fuentePrueba" class="fuente-prueba" role="status"></p>
-    <div id="asistentePreviaFinal" class="asistente-previa"></div>
-    <label class="fuente-check"><input id="fuenteGuardarIgual" type="checkbox" /> Guardar aunque la prueba no detecte novedades útiles</label>
-  </section>
-
   <p id="fuenteError" class="fuente-error" role="alert"></p>
+  </div>
   <div class="fuente-botones asistente-botones">
     <button type="button" id="asistenteAtras" class="selector-cancelar" hidden>Atrás</button>
-    <button type="button" id="asistenteSiguiente" class="fuente-guardar">Analizar página</button>
-    <button type="button" id="fuenteProbar" class="selector-cancelar" hidden>Probar de nuevo</button>
+    <button type="button" id="tourSaltar" class="selector-cancelar" hidden>Saltar</button>
+    <button type="button" id="asistenteSiguiente" class="fuente-guardar">Seguir</button>
     <button type="button" id="fuenteGuardar" class="fuente-guardar" hidden>Guardar fuente</button>
     <button type="button" id="fuenteBorrar" class="selector-cancelar peligro" hidden>Eliminar</button>
     <button type="button" id="fuenteCancelar" class="selector-cancelar">Cancelar</button>

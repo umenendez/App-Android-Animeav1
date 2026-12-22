@@ -1,4 +1,4 @@
-# AnimeAV1 Biblioteca 1.7.0
+# AnimeAV1 Biblioteca 1.7.1
 
 Una sola PWA instalable con tres paneles, en este orden al deslizar:
 
@@ -34,7 +34,10 @@ Una sola PWA instalable con tres paneles, en este orden al deslizar:
    entendido. Sin selectores CSS a la vista (quedan en «Avanzado»),
    con aviso si tocas un menú o un comentario, vista previa antes
    de guardar y corrección paso a paso. La IA opcional propone y su
-   propuesta se confirma en el mismo tour.
+   propuesta se confirma en el mismo tour. Si la página exige
+   JavaScript (como Manhwaweb), devuelve JSON o es un feed, el tour
+   se hace sobre una vista sustituta con las novedades reales
+   detectadas, tocable igual que la página original.
    **Descubrir es infinito** (v1.6.0): al bajar se cargan más páginas
    sin duplicados —AnimeAV1 continúa con su catálogo por últimos
    lanzamientos tras los episodios de la portada, Manhwaweb pide las
@@ -154,7 +157,7 @@ consultas públicas; Sheets/Drive/D1/push solo si los activas.
   — Biblioteca (Pdf Reader).
 - `panel-bridge.js` — gesto de borde y mensajes entre paneles.
 - `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v13).
-- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.7.0
+- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.7.1
   **no exige redesplegarlo**: es compatible con el Worker v1.3.1 ya
   redesplegado (el arreglo va solo en la PWA). Si aún no redesplegaste
   el de la v1.3.1, hazlo para que la pestaña Manhwaweb funcione; tus

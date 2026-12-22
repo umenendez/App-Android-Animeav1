@@ -1,5 +1,37 @@
 # Cambios
 
+## 1.7.1 — diciembre de 2026
+
+Corrección del tour guiado con Manhwaweb y AnimeAV1, que en la
+v1.7.0 podía decir «Esta página no se puede mostrar aquí». Sin
+cambios de formato incompatibles y sin redesplegar el Worker.
+
+- **Manhwaweb ya entra en el tour.** Su portada es una app web
+  (SPA) que llega vacía sin JavaScript; ahora, si pegas
+  manhwaweb.com, la app lee las novedades de su API pública —la
+  misma que usa Descubrir— y el tour se hace sobre una vista
+  sustituta con las tarjetas reales detectadas: tocar tarjeta,
+  título, portada, capítulo y siguiente funciona igual, y la
+  fuente guardada carga en Descubrir desde esa API y pagina.
+- **AnimeAV1 se muestra tal cual** y el título tocado ya no se
+  confunde con «Episodio N» al inferir el selector.
+- **Generalizado:** cualquier página que exija JavaScript, devuelva
+  JSON o sea un feed RSS/Atom ofrece la vista sustituta con lo
+  detectado antes que el mensaje de error. Ese mensaje queda solo
+  cuando no hay nada seleccionable, dice el motivo concreto
+  (vacía, JSON sin novedades, feed sin entradas, bloqueada) y
+  ofrece reintentar, IA o seguir a mano en Avanzado.
+- **Añadir fuentes es ahora un asistente por pasos** a pantalla
+  completa, una pregunta por pantalla con progreso «Paso X de 7»:
+  dirección, ¿cuáles son las series? (conjuntos grandes con
+  portadas reales o tocar la página), título, portada y capítulo
+  sobre una tarjeta de ejemplo ampliada con opciones numeradas,
+  botón para ver más antiguas y previa final tal cual quedará en
+  Descubrir. Botones grandes abajo (Atrás, Saltar, Seguir), sin
+  jerga en el flujo normal; lo técnico queda en Avanzado.
+- Versión visible 1.7.1 y caché del service worker
+  `anime-biblioteca-v16`. **No hace falta redesplegar el Worker.**
+
 ## 1.7.0 — diciembre de 2026
 
 Añadir fuentes es ahora un tour guiado tocando la página elegida:
