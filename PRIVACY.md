@@ -1,9 +1,9 @@
 # Política de privacidad de AnimeAV1 Biblioteca
 
-Última actualización: diciembre de 2026 (versión 1.2.0).
+Última actualización: diciembre de 2026 (versión 1.3.1).
 
 AnimeAV1 Biblioteca es una aplicación web personal con tres paneles:
-Descubrir y calendario, AnimeAV1 Tracker y Biblioteca (lector de PDFs).
+Descubrir (últimas novedades), AnimeAV1 Tracker y Biblioteca (lector de PDFs).
 No hay analíticas ni publicidad, y no se venden datos. Cada servicio
 externo solo se usa si tú lo activas, como se detalla abajo.
 
@@ -24,20 +24,20 @@ cachés del service worker) se guardan, según lo que uses:
   atajos) en la clave `animeBibliotecaPrefsV1`. Es solo aspecto y
   comportamiento de la interfaz: no contiene tu lista ni tu biblioteca,
   y exportarla en JSON solo comparte esos ajustes.
-- Cachés de portadas y de datos públicos de AniList (temporada,
-  tendencias y calendario) para abrir más rápido y sin conexión.
+- Cachés de portadas y de las últimas novedades de cada fuente de Descubrir para abrir más rápido y sin conexión.
 
 Si borras los datos del sitio o desinstalas la app, todo esto se pierde;
 exporta tus listas y tu biblioteca a JSON si quieres una copia.
 
 ## Servicios externos
 
-- **AniList** (panel Descubrir): consultas públicas a su API GraphQL
-  (temporada, tendencias, búsqueda y próximos capítulos). No se usa
-  ninguna cuenta de AniList. Para el calendario y las recomendaciones,
-  la app puede enviar los identificadores de AniList de las series que
-  sigues para pedir sus próximos capítulos; tus notas y géneros se usan
-  en tu dispositivo para ordenar las recomendaciones.
+- **Fuentes de Descubrir** (AnimeAV1, Manhwaweb y las que añadas): la app
+  lee las novedades públicas de cada fuente desde tu navegador
+  (AnimeAV1 y Manhwaweb a través del proxy de tu propio Worker de
+  Cloudflare, porque no dan CORS; de Manhwaweb se consulta su API
+  pública de últimos capítulos). No se envía tu lista ni tus datos a
+  esas fuentes.
+
 - **Google Sheets** (AnimeAV1, si conectas una hoja): con tu permiso, la
   app lee y escribe únicamente en la hoja cuyo enlace le indicas.
 - **Google Drive** (Biblioteca, si lo conectas): con tu permiso, la app

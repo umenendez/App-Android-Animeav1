@@ -524,11 +524,6 @@
   const dialogo = document.getElementById('personalizacion');
   const $p = (id) => document.getElementById(id);
   const NOMBRES_PANEL = { descubrir: 'Descubrir', anime: 'Anime', biblioteca: 'Biblioteca' };
-  const NOMBRES_SECCION = {
-    calendario: 'Próximos capítulos', paraTi: 'Para ti', temporada: 'Temporada actual',
-    proxima: 'Próxima temporada', tendenciasAnime: 'Tendencias de anime',
-    tendenciasManga: 'Manga y manhwa en tendencia',
-  };
   const NOMBRES_ACCION = {
     actualizar: 'Actualizar datos ⟳', personalizar: 'Personalizar ⚙',
     anime: 'Ir a mi lista (Anime)', biblioteca: 'Ir a Biblioteca',
@@ -723,7 +718,7 @@
     $p('persBorde').checked = prefs.tarjetas.borde;
     $p('persMenuContextual').checked = prefs.menus.contextual;
     $p('persMenuAnadir').checked = prefs.menus.anadir;
-    $p('persMenuAnilist').checked = prefs.menus.anilist;
+    $p('persMenuFuente').checked = prefs.menus.fuente;
     $p('persMenuCopiar').checked = prefs.menus.copiar;
     $p('persAtajoAnterior').textContent = prefs.atajos.anterior || 'Sin atajo';
     $p('persAtajoSiguiente').textContent = prefs.atajos.siguiente || 'Sin atajo';
@@ -734,8 +729,7 @@
     });
     pintarLista($p('persOrdenPaneles'), prefs.orden.map((id) => ({ id })), NOMBRES_PANEL,
       (copia) => guardarPrefs({ ...prefs, orden: copia.map((x) => x.id) }));
-    pintarLista($p('persSecciones'), prefs.descubrir.secciones, NOMBRES_SECCION,
-      (copia) => guardarPrefs({ ...prefs, descubrir: { secciones: copia } }));
+    $p('persFuenteInicial').value = ['animeav1', 'manhwaweb'].includes(prefs.descubrir.fuente) ? prefs.descubrir.fuente : 'animeav1';
     pintarLista($p('persAcciones'), prefs.accionesRapidas, NOMBRES_ACCION,
       (copia) => guardarPrefs({ ...prefs, accionesRapidas: copia }));
     const pa = prefs.paneles.anime;
@@ -814,10 +808,11 @@
     alMoverRango(id, (v) => guardarPrefs({ ...prefs, portadas: { ...prefs.portadas, [k]: v } }));
   });
   alMoverRango('persRadio', (v) => guardarPrefs({ ...prefs, tarjetas: { ...prefs.tarjetas, radio: v } }));
+  alCambiar('persFuenteInicial', (el) => guardarPrefs({ ...prefs, descubrir: { fuente: el.value } }));
   alCambiar('persSombra', (el) => guardarPrefs({ ...prefs, tarjetas: { ...prefs.tarjetas, sombra: el.checked } }));
   alCambiar('persBorde', (el) => guardarPrefs({ ...prefs, tarjetas: { ...prefs.tarjetas, borde: el.checked } }));
   [['persMenuContextual', 'contextual'], ['persMenuAnadir', 'anadir'],
-    ['persMenuAnilist', 'anilist'], ['persMenuCopiar', 'copiar']].forEach(([id, k]) => {
+    ['persMenuFuente', 'fuente'], ['persMenuCopiar', 'copiar']].forEach(([id, k]) => {
     alCambiar(id, (el) => guardarPrefs({ ...prefs, menus: { ...prefs.menus, [k]: el.checked } }));
   });
   const columnasDeSelect = (v) => (v === '' ? null : v === 'auto' ? 'auto' : Number(v));
@@ -911,7 +906,10 @@
   // Exportar / importar / restablecer: solo preferencias, nunca datos.
   const estadoPers = (msg) => { $p('persEstado').textContent = msg; };
   $p('persExportar').addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify(prefs, null, 2)], { type: 'application/json' });
+    let aliasDesc = {}, fuentesDesc = null;
+    try { aliasDesc = JSON.parse(localStorage.getItem('descubrirAliasV1') || '{}') || {}; } catch (e) {}
+    try { fuentesDesc = JSON.parse(localStorage.getItem('descubrirFuentesV1') || 'null'); } catch (e) {}
+    const blob = new Blob([JSON.stringify({ ...prefs, descubrirAlias: aliasDesc, descubrirFuentes: fuentesDesc }, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = 'anime-biblioteca-personalizacion.json';
@@ -931,6 +929,38 @@
       const validas = Prefs.validar(entrada);
       if (!confirm('¿Aplicar los ajustes importados? Se validan y lo que no encaje vuelve al valor de AnimeAV1.')) return;
       guardarPrefs(validas);
+      if (entrada.descubrirAlias && typeof entrada.descubrirAlias === 'object'
+        && !Array.isArray(entrada.descubrirAlias)) {
+        const limpios = {};
+        for (const [k, v] of Object.entries(entrada.descubrirAlias).slice(0, 2000)) {
+          if (/^(ANIME|MANGA):\d+$/.test(k) && v && typeof v === 'object'
+            && typeof v.titulo === 'string') {
+            limpios[k] = { listaId: String(v.listaId || '').slice(0, 200),
+              titulo: v.titulo.slice(0, 300), url: String(v.url || '').slice(0, 2000) };
+          }
+        }
+        try { localStorage.setItem('descubrirAliasV1', JSON.stringify(limpios)); } catch (e) {}
+      }
+      if (entrada.descubrirFuentes && typeof entrada.descubrirFuentes === 'object'
+        && !Array.isArray(entrada.descubrirFuentes)) {
+        const manuales = (Array.isArray(entrada.descubrirFuentes.manuales)
+          ? entrada.descubrirFuentes.manuales : []).slice(0, 30).filter((f) =>
+          f && typeof f === 'object' && typeof f.nombre === 'string'
+          && /^https?:\/\//.test(String(f.url || ''))).map((f) => ({
+            id: String(f.id || '').replace(/[^a-z0-9-]/gi, '').slice(0, 40) || 'manual',
+            nombre: f.nombre.slice(0, 60), url: String(f.url).slice(0, 2000),
+            tipo: ['ANIME', 'MANGA', 'MANHWA', 'NOVELA'].includes(f.tipo) ? f.tipo : 'MANHWA',
+            manual: true,
+            receta: Object.fromEntries(['item', 'titulo', 'enlace', 'portada', 'capitulo', 'cuando']
+              .map((k) => [k, String(f.receta?.[k] || '').slice(0, 200)]).filter(([, v]) => v)),
+          }));
+        const orden = (Array.isArray(entrada.descubrirFuentes.orden)
+          ? entrada.descubrirFuentes.orden : []).filter((x) => typeof x === 'string').slice(0, 40);
+        try {
+          localStorage.setItem('descubrirFuentesV1',
+            JSON.stringify({ manuales, orden, activa: '' }));
+        } catch (e) {}
+      }
       estadoPers('Ajustes importados y aplicados.');
     } catch (err) {
       estadoPers('No se pudo importar: el fichero no es un JSON de ajustes válido.');

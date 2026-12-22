@@ -30,15 +30,8 @@ h1{font-size:15px;margin:0}
 #buscador{flex:1;min-width:0;height:44px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:0 12px}
 .icon-btn{flex:none;width:44px;height:44px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:var(--muted);font-size:17px}
 .icon-btn[aria-busy="true"]{opacity:.55}
-#filtros{display:flex;gap:6px;align-items:center;overflow-x:auto;padding:10px 0 4px;scrollbar-width:none}
-#filtros::-webkit-scrollbar{display:none}
-.chip{flex:none;min-height:40px;padding:8px 14px;border-radius:999px;border:1px solid var(--border);background:var(--surface);font-size:12.5px}
-.chip.activo{background:var(--accent-fill);border-color:transparent;color:#fff;font-weight:700}
-.genero-label{flex:none;color:var(--muted);font-size:12px;margin-left:4px}
-#genero{flex:none;min-height:40px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:0 8px}
 #estado{color:var(--muted);font-size:12px;min-height:17px;margin:6px 0 0}
 h2{font-size:13px;margin:18px 0 8px}
-.nota-seccion{color:var(--muted);font-size:12px;margin:0 0 8px}
 .rejilla{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
 @media(min-width:700px){.rejilla{grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}}
 .tarjeta{display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden;min-width:0}
@@ -54,16 +47,6 @@ h2{font-size:13px;margin:18px 0 8px}
 .anadir:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
 .anadir:disabled{opacity:.65}
 .anadir[aria-disabled="true"]{opacity:.65}
-.calendario{display:flex;flex-direction:column;gap:6px}
-.dia{font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-top:6px}
-.cap{display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:7px 10px}
-.cap img{width:34px;height:51px;object-fit:cover;border-radius:7px;background:var(--field);flex:none}
-.cap .que{flex:1;min-width:0}
-.cap .que b{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.cap .que span{font-size:11.5px;color:var(--muted)}
-.cap .cuando{text-align:right;flex:none}
-.cap .cuando b{display:block;font-size:12.5px;color:var(--accent)}
-.cap .cuando span{font-size:11.5px;color:var(--muted)}
 .vacio{color:var(--muted);background:var(--surface);border:1px dashed var(--border);border-radius:12px;padding:14px;margin:0}
 .creditos{color:var(--muted);font-size:11.5px;margin-top:22px}
 #toast{position:fixed;left:50%;bottom:calc(18px + var(--safe-bottom));transform:translateX(-50%);z-index:50;max-width:calc(100vw - 32px);padding:10px 16px;border-radius:99px;background:var(--surface);border:1px solid var(--border);box-shadow:0 24px 70px rgba(0,0,0,.32);font-size:12.5px;text-align:center}
@@ -83,8 +66,6 @@ body{font-size:var(--ab-fuente,13px);
 @media(min-width:700px){.rejilla{grid-template-columns:repeat(auto-fill,minmax(calc(128px * var(--ab-portada-descubrir,1)),1fr))}}
 .tarjeta{border-width:var(--ab-borde-tarjeta,1px);border-radius:var(--ab-radio-tarjeta,12px);box-shadow:var(--ab-sombra-tarjeta,none)}
 .info{padding:var(--ab-pad-tarjeta,7px)}
-.cap{border-width:var(--ab-borde-tarjeta,1px);border-radius:var(--ab-radio-tarjeta,12px);box-shadow:var(--ab-sombra-tarjeta,none)}
-.cap img{width:calc(34px * var(--ab-portada-descubrir,1));height:calc(51px * var(--ab-portada-descubrir,1))}
 .vacio{border-radius:var(--ab-radio-tarjeta,12px)}
 #accionesRapidas{display:flex;gap:6px;flex:none}
 #accionesRapidas .icon-btn[hidden]{display:none}
@@ -137,12 +118,12 @@ body{
 @supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
   .cabecera,#toast,#menuTarjeta{-webkit-backdrop-filter:blur(14px) saturate(1.5);backdrop-filter:blur(14px) saturate(1.5)}
 }
-#buscador,#genero{
+#buscador{
   background-color:var(--glass-strong);border-color:color-mix(in srgb,var(--accent-3) 18%,var(--border));
   border-radius:11px;box-shadow:inset 0 1px 0 var(--borde-luz);
   transition:border-color .16s ease,box-shadow .16s ease;
 }
-#buscador:focus,#genero:focus{border-color:var(--accent-2);box-shadow:var(--ring);outline:none}
+#buscador:focus{border-color:var(--accent-2);box-shadow:var(--ring);outline:none}
 .icon-btn{
   background:var(--glass);border-color:color-mix(in srgb,var(--accent-3) 18%,var(--border));
   border-radius:12px;box-shadow:inset 0 1px 0 var(--borde-luz);
@@ -152,15 +133,11 @@ body{
   box-shadow:0 5px 16px color-mix(in srgb,var(--accent-2) 30%,transparent)}
 .icon-btn:active{transform:scale(.94)}
 /* Chips como los de estado de Anime */
-.chip{
   background:var(--glass);border-color:color-mix(in srgb,var(--accent-3) 18%,var(--border));
   box-shadow:inset 0 1px 0 var(--borde-luz);
   transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease,color .16s ease;
 }
-.chip:hover{border-color:var(--accent-2);color:var(--text);
   box-shadow:0 3px 10px color-mix(in srgb,var(--accent-2) 28%,transparent)}
-.chip:active{transform:scale(.95)}
-.chip.activo{
   background:var(--grad);color:#fff;border-color:transparent;font-weight:650;
   box-shadow:0 5px 16px color-mix(in srgb,var(--accent-2) 50%,transparent),inset 0 1px 0 rgba(255,255,255,.35);
 }
@@ -204,13 +181,10 @@ h2{font-size:13px}
   box-shadow:0 5px 16px color-mix(in srgb,var(--accent-2) 30%,transparent)}
 .anadir:active:not(:disabled),.menu-btn:active{transform:scale(.95)}
 /* Calendario y vacíos de cristal */
-.cap{
   background:var(--glass-strong);border-color:color-mix(in srgb,var(--accent-3) 20%,var(--border));
   border-radius:var(--ab-radio-tarjeta,14px);
   box-shadow:var(--shadow-sm),inset 0 1px 0 var(--borde-luz);
 }
-.cap img{border-radius:8px;border:1px solid color-mix(in srgb,var(--accent-3) 20%,var(--border))}
-.cap .cuando b{color:var(--accent-2)}
 .vacio{
   background:var(--glass);border:1px dashed color-mix(in srgb,var(--accent-3) 35%,var(--border));
   border-radius:16px;box-shadow:inset 0 1px 0 var(--borde-luz);
@@ -235,8 +209,6 @@ h2{font-size:13px}
 .segmentado button:active{transform:scale(.96)}
 .segmentado button.activo{background:var(--grad);color:#fff;
   box-shadow:0 5px 16px color-mix(in srgb,var(--accent-2) 50%,transparent),inset 0 1px 0 rgba(255,255,255,.35)}
-#filtros{padding-top:8px}
-.titulo-sec{font-size:10.5px;opacity:.85}
 .acciones-tarjeta{align-items:center}
 .acciones-tarjeta .anadir{flex:none;width:44px;height:44px;min-height:44px;margin-left:auto;
   border-radius:999px;padding:0;display:grid;place-items:center;
@@ -279,3 +251,40 @@ h2{font-size:13px}
 .selector-cancelar{width:100%;min-height:48px;margin-top:12px;border-radius:999px;
   background:transparent;border:1px solid var(--border);color:var(--muted);font-weight:650}
 .selector-cancelar:hover{color:var(--text);border-color:var(--accent-2)}
+
+/* --- v1.2.1: franquicia reconocida y vínculo manual --- */
+.ya-tienes{font-size:11.5px;font-weight:650;color:var(--accent-2)}
+.vincular{background:none;border:0;padding:2px 0;font-size:11.5px;color:var(--muted);text-align:left;cursor:pointer;text-decoration:underline dotted}
+.vincular:hover{color:var(--accent-2)}
+.acciones-tarjeta .anadir.franquicia{border-color:var(--accent-2);color:var(--accent-2)}
+#vincularDialogo{width:min(420px,calc(100vw - 28px));border:1px solid color-mix(in srgb,var(--accent-3) 28%,var(--border));border-radius:18px;background:var(--glass-strong);color:var(--text);padding:16px}
+#vincularDialogo::backdrop{background:rgba(8,5,16,.55)}
+#vincularDialogo h2{font-size:16px;margin:0 0 4px}
+#vincularBuscador{width:100%;box-sizing:border-box;margin:8px 0;padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--field);color:var(--text)}
+
+.aviso-lista{margin:8px 12px;padding:10px 12px;border:1px solid var(--accent-2);border-radius:14px;background:var(--glass-strong);font-size:13px}
+/* --- v1.3.0: novedades por fuente y fuentes manuales (v1.3.1: Manhwaweb por la API del Worker) --- */
+.segmentado .fuente-anadir{flex:0 0 auto;color:var(--accent-2);font-weight:750}
+.estado-reintentar{font:inherit;font-weight:700;color:var(--accent-2);background:none;border:0;padding:0;cursor:pointer;text-decoration:underline}
+#fuenteDialogo,#gestionDialogo{width:min(460px,calc(100vw - 28px));max-height:calc(100dvh - 40px);overflow:auto;border:1px solid color-mix(in srgb,var(--accent-3) 28%,var(--border));border-radius:20px;padding:18px;background:var(--glass-strong);color:var(--text);box-shadow:0 28px 80px rgba(0,0,0,.4),inset 0 1px 0 var(--borde-luz)}
+#fuenteDialogo::backdrop,#gestionDialogo::backdrop{background:rgba(8,5,16,.55)}
+#fuenteDialogo h2,#gestionDialogo h2{font-size:16px;margin:0 0 4px}
+.fuente-campo{display:flex;flex-direction:column;gap:4px;font-size:12px;font-weight:650;color:var(--muted);margin:10px 0}
+.fuente-campo input,.fuente-campo select{min-height:44px;border:1px solid var(--border);border-radius:12px;background:var(--field);color:var(--text);padding:0 12px;font:inherit;font-weight:500}
+.fuente-receta{border:1px solid var(--border);border-radius:14px;margin:12px 0;padding:4px 12px 8px}
+.fuente-receta legend{font-size:12px;font-weight:700;color:var(--muted);padding:0 6px}
+.fuente-prueba{font-size:12.5px;color:var(--accent-2);min-height:17px}
+.fuente-error{font-size:12.5px;color:var(--accent);min-height:17px}
+.fuente-botones{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.fuente-botones .selector-cancelar{flex:1 1 auto;width:auto;margin-top:0;padding:0 16px}
+.fuente-guardar{flex:1 1 auto;min-height:48px;border-radius:999px;border:0;background:var(--grad);color:#fff;font-weight:750;padding:0 18px;box-shadow:0 6px 18px color-mix(in srgb,var(--accent-2) 45%,transparent)}
+.selector-cancelar.peligro{color:var(--accent)}
+.gestion-fila{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:52px;padding:8px 12px;border-radius:14px;background:var(--glass);border:1px solid color-mix(in srgb,var(--accent-3) 22%,var(--border))}
+.gestion-acciones{display:flex;gap:6px;flex:none}
+.btn-mini{min-width:44px;min-height:44px;border-radius:999px;border:1px solid var(--border);background:var(--field);color:var(--text);font-weight:650;padding:0 12px}
+.btn-mini:disabled{opacity:.45}
+
+
+.titulo a{color:inherit;text-decoration:none}
+.meta{white-space:normal}
+.acciones-tarjeta .anadir.franquicia{background:var(--glass);color:var(--accent-2);border-color:color-mix(in srgb,var(--accent-2) 55%,var(--border));box-shadow:var(--shadow-sm),inset 0 1px 0 var(--borde-luz)}

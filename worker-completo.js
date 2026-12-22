@@ -4,7 +4,8 @@
 //
 // 1) PROXY CORS: un navegador normal (a diferencia de una extensión con
 //    host_permissions) no puede leer el HTML de animeav1.com/animeflv.net
-//    si esos sitios no mandan cabeceras CORS. Este Worker pide la página
+//    ni la API de novedades de manhwaweb.com (api.manhwaweb.com) si esos
+//    sitios no mandan cabeceras CORS. Este Worker pide la página
 //    él mismo (sin esa restricción, porque es un servidor) y te la
 //    devuelve con las cabeceras que el navegador necesita.
 //    Ruta: /?url=<destino> (también /leer?url=<destino>). Solo https y solo
@@ -93,7 +94,11 @@
 
 const WORKER_VERSION = "1.35.7";
 
-const PERMITIDOS = ["animeav1.com", "animeflv.net", "www.animeflv.net"];
+// Dominios de texto/JSON que el proxy puede leer (también sus
+// subdominios, p. ej. api.manhwaweb.com; siempre https y revalidando
+// cada redirección). Debe coincidir con HOSTS_PROXY de descubrir.js:
+// al añadir un dominio hay que redesplegar este Worker.
+const PERMITIDOS = ["animeav1.com", "animeflv.net", "www.animeflv.net", "manhwaweb.com"];
 
 // Portadas de Manwhaweb
 const HOST_IMG_MW = /(^|\.)img\d+mw\.xyz$/i;

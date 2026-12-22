@@ -1,5 +1,88 @@
 # Cambios
 
+## 1.3.1 — diciembre de 2026
+
+- Arreglo de la pestaña **Manhwaweb**, que en la 1.3.0 no podía cargar:
+  manhwaweb.com no manda cabeceras CORS (comprobado) y además su
+  portada es una SPA, una cáscara HTML sin tarjetas. Ahora las
+  novedades se leen de la misma API pública JSON que usa su web
+  (`api.manhwaweb.com/latest/new-manhwa`, solo la lista «Principal»,
+  sin mezclar +18 ni raws) a través del proxy del Worker:
+  `manhwaweb.com` entra en `HOSTS_PROXY` (descubrir.js) y en
+  `PERMITIDOS` (worker-completo.js), manteniendo el resto de
+  protecciones del proxy (solo https, lista blanca revalidada en cada
+  redirección, límites de tamaño y tiempo).
+- **Hay que redesplegar el Worker**: pega `worker-completo.js` en tu
+  Worker de Cloudflare y Deploy (secrets, D1 y Cron intactos). Sin
+  redesplegar, AnimeAV1 sigue funcionando y Manhwaweb muestra un
+  aviso claro de Worker sin actualizar en vez de fallar en silencio.
+- Parser de AnimeAV1 corregido contra su portada real: la tarjeta es
+  un `<article>` y el enlace una capa vacía encima, así que antes las
+  tarjetas salían sin portada, sin «hace X» y con el título empezando
+  por «Ver». Ahora se leen título, episodio, portada y tiempo de la
+  tarjeta completa.
+- Versión visible 1.3.1 y caché del service worker
+  `anime-biblioteca-v9`. Sin cambios de datos, formatos ni
+  personalización.
+
+## 1.3.0 — diciembre de 2026
+
+- Descubrir se rehace como últimas novedades por fuente: pestañas
+  **AnimeAV1** (últimos episodios, vía el proxy del Worker ya existente
+  para animeav1.com) y **Manhwaweb** (últimos capítulos, lectura directa;
+  si CORS lo bloquea se avisa, se muestra lo guardado y se puede abrir la
+  fuente). Fuera calendario, temporada actual/próxima, tendencias y
+  «Para ti» (ya los tienes en otra app).
+- Fuentes manuales desde la app: «＋ Fuente» con nombre, URL, tipo
+  (anime/manga/manhwa/novela) y receta de selectores CSS con prueba
+  previa; editables, borrables y reordenables (≣), guardadas en este
+  dispositivo y exportables/importables con el JSON de ajustes.
+- Se conserva el reconocimiento: ✓ con tu nombre de la lista (p. ej.
+  «Chii Fuyo»), temporadas/franquicias con «Ya tienes…», distinción
+  anime vs manga/novela, botón + circular con selector de lista
+  (animes vs mangas/manhwas/novelas) y vínculo manual. Mientras carga
+  el matching no salen + falsos (estado de carga o reconocimiento
+  cacheado) y la búsqueda no se queda pegada al cambiar de fuente.
+- Caché de novedades por fuente con hora de actualización y uso sin
+  conexión; reintento acotado con cuenta atrás si una fuente limita
+  (429) y error final claro con botón Reintentar, nunca carga infinita.
+- Panel «Listas en la nube» coherente con la sesión: si tu lista ya
+  sincroniza, dice que falta autorizar solo ese acceso, no que inicies
+  sesión como si no hubiera ninguna.
+- Personalización: la fuente inicial sustituye a las secciones de
+  Descubrir; las preferencias antiguas se migran sin perder el resto.
+- Versión visible 1.3.0 y caché del service worker
+  `anime-biblioteca-v8`. Sin cambios de datos ni formatos de tus listas
+  ni de Biblioteca; no hace falta redesplegar el Worker de Cloudflare.
+
+## 1.2.1 — diciembre de 2026
+
+- Reconocimiento en Descubrir reforzado: ahora casa también por el slug
+  del enlace guardado (en animeav1.com/media/… va el romaji completo,
+  aunque tu título sea corto, como «Chii Fuyo»), por variantes romaji
+  (ou/o, shi/si, chi/ti…) y por parecido con umbral alto.
+- Temporadas reconocidas como franquicia: «Kusuriya no Hitorigoto 3rd
+  Season» se marca «Ya tienes Kusuriya no Hitorigoto» usando las
+  relaciones de AniList y la base sin sufijo de temporada; el botón +
+  permite añadir esa temporada como entrada separada sin fingir que ya
+  la tienes ni duplicar la base. En «Para ti» no se recomiendan
+  temporadas de franquicias que ya sigues.
+- Vínculo manual: en una tarjeta no reconocida, «¿Ya la tienes?
+  Vincular» deja elegir la entrada de tus listas y se recuerda en este
+  dispositivo (viaja con el JSON de ajustes, se puede desvincular y no
+  toca tus listas ni la sincronización).
+- El calendario busca por el slug cuando tu título es corto, y el
+  matching casa por tokens significativos compartidos cuando el romaji
+  de AniList no coincide literal con el slug de animeav1.com.
+- Si tu lista de Anime no está cargada en el dispositivo (sin sesión),
+  Descubrir lo avisa claramente y deshabilita el botón + en vez de
+  mostrar todo como no reconocido; el indicador de sincronización de
+  Anime ya no dice «Sincronizado» sin sesión ni mientras carga.
+- Cabecera de Anime sin corte por arriba en escritorio.
+- Versión visible 1.2.1 y caché del service worker
+  `anime-biblioteca-v7`. Sin cambios de datos ni formatos; no hace falta
+  redesplegar el Worker de Cloudflare.
+
 ## 1.2.0 — diciembre de 2026
 
 - Transición entre secciones fluida: los paneles vecinos se precargan en

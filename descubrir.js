@@ -1,116 +1,270 @@
-// Descubrir y calendario: datos públicos de AniList, caché local y
-// recomendaciones desde la lista de AnimeAV1 (mismo origen, vía carcasa).
+// Descubrir: últimas novedades por fuente (AnimeAV1, Manhwaweb y fuentes
+// manuales con receta), reconocimiento contra tus listas y caché offline.
 (() => {
   /*__PURE_START__*/
   const norm = (s) => String(s || '').toLowerCase().normalize('NFD')
     .replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
   // Nombre principal como en AnimeAV1: romaji, no el título en inglés.
   const tituloDe = (m) => m?.title?.romaji || m?.title?.english || m?.title?.native || 'Sin título';
-  const TEMPORADAS = ['WINTER', 'SPRING', 'SUMMER', 'FALL'];
-  const TEMP_ES = { WINTER: 'Invierno', SPRING: 'Primavera', SUMMER: 'Verano', FALL: 'Otoño' };
-  function temporadaActual(fecha = new Date()) {
-    const mes = fecha.getMonth();
-    const idx = mes <= 2 ? 0 : mes <= 5 ? 1 : mes <= 8 ? 2 : 3;
-    return { season: TEMPORADAS[idx], year: fecha.getFullYear(), idx };
-  }
-  function siguienteTemporada({ idx, year }) {
-    return idx === 3 ? { season: 'WINTER', year: year + 1 } : { season: TEMPORADAS[idx + 1], year };
-  }
-  // Géneros AniList -> español. Nunca se muestra ni se guarda un género en
-  // inglés sin traducir: lo que no está en esta tabla se omite.
-  const GENERO_ES = {
-    Action: 'Acción', Adventure: 'Aventura', Comedy: 'Comedia', Drama: 'Drama',
-    Ecchi: 'Ecchi', Fantasy: 'Fantasía', Horror: 'Terror',
-    'Mahou Shoujo': 'Mahou Shoujo', Mecha: 'Mecha', Music: 'Música',
-    Mystery: 'Misterio', Psychological: 'Psicológico', Romance: 'Romance',
-    'Sci-Fi': 'Ciencia ficción', 'Slice of Life': 'Slice of life',
-    Sports: 'Deportes', Supernatural: 'Sobrenatural', Thriller: 'Thriller',
-    'tag:Isekai': 'Isekai', 'tag:Shounen': 'Shounen', 'tag:Seinen': 'Seinen',
-    'tag:Shoujo': 'Shoujo', 'tag:Josei': 'Josei',
-  };
-  // Como se guardan en la lista (estilo del catálogo del usuario: mayúsculas).
-  const GENERO_GUARDAR = {
-    Action: 'ACCIÓN', Adventure: 'AVENTURA', Comedy: 'COMEDIA', Drama: 'DRAMA',
-    Ecchi: 'ECCHI', Fantasy: 'FANTASÍA', Horror: 'TERROR',
-    'Mahou Shoujo': 'MAHOU SHOUJO', Mecha: 'MECHA', Music: 'MÚSICA',
-    Mystery: 'MISTERIO', Psychological: 'PSICOLÓGICO', Romance: 'ROMANCE',
-    'Sci-Fi': 'CIENCIA FICCIÓN', 'Slice of Life': 'SLICE OF LIFE',
-    Sports: 'DEPORTES', Supernatural: 'SOBRENATURAL', Thriller: 'THRILLER',
-    'tag:Isekai': 'ISEKAI', 'tag:Shounen': 'SHOUNEN', 'tag:Seinen': 'SEINEN',
-    'tag:Shoujo': 'SHOUJO', 'tag:Josei': 'JOSEI',
-  };
-  // Género tal como lo escribe el usuario (español o inglés, con o sin
-  // acentos/mayúsculas) -> clave canónica AniList. Las etiquetas del
-  // catálogo que no son género (EL RESTO, MONOGATARI, (._.)…) no mapean.
-  const DESDE_USUARIO = {
-    accion: 'Action', action: 'Action', aventura: 'Adventure', adventure: 'Adventure',
-    comedia: 'Comedy', comedy: 'Comedy', drama: 'Drama', ecchi: 'Ecchi',
-    fantasia: 'Fantasy', fantasy: 'Fantasy', terror: 'Horror', horror: 'Horror',
-    'mahou shoujo': 'Mahou Shoujo', 'chicas magicas': 'Mahou Shoujo', mecha: 'Mecha',
-    musica: 'Music', musical: 'Music', music: 'Music', misterio: 'Mystery', mystery: 'Mystery',
-    psicologico: 'Psychological', psychological: 'Psychological', romance: 'Romance',
-    'ciencia ficcion': 'Sci-Fi', 'sci fi': 'Sci-Fi', scifi: 'Sci-Fi',
-    'slice of life': 'Slice of Life', 'recuentos de la vida': 'Slice of Life',
-    'vida cotidiana': 'Slice of Life', deportes: 'Sports', deporte: 'Sports', sports: 'Sports',
-    sobrenatural: 'Supernatural', supernatural: 'Supernatural',
-    thriller: 'Thriller', suspense: 'Thriller', suspenso: 'Thriller',
-    isekai: 'tag:Isekai', shounen: 'tag:Shounen', shonen: 'tag:Shounen',
-    seinen: 'tag:Seinen', shoujo: 'tag:Shoujo', shojo: 'tag:Shoujo', josei: 'tag:Josei',
-  };
-  const generoCanonico = (textoUsuario) => DESDE_USUARIO[norm(textoUsuario)] || null;
-  const TAGS_UTILES = new Set(['Isekai', 'Shounen', 'Seinen', 'Shoujo', 'Josei']);
-  function generosDeMedia(m) {
-    const out = [];
-    for (const g of m?.genres || []) if (GENERO_ES[g] && !out.includes(g)) out.push(g);
-    for (const t of m?.tags || []) {
-      if (t && TAGS_UTILES.has(t.name) && (typeof t.rank !== 'number' || t.rank >= 50)) {
-        const clave = 'tag:' + t.name;
-        if (!out.includes(clave)) out.push(clave);
-      }
-    }
-    return out;
-  }
-  const generosEsDeMedia = (m) => generosDeMedia(m).map((g) => GENERO_ES[g]);
-  // Cadena de géneros para guardar en AnimeAV1: español, estilo del catálogo,
-  // con la etiqueta de tipo que el usuario ya usa (MANGA / MANWHA, NOVELA,
-  // PELICULA) para que un manga nunca entre disfrazado de anime.
-  function generosParaGuardar(m) {
-    const partes = [];
-    if (m?.type === 'MANGA') partes.push(m.format === 'NOVEL' ? 'NOVELA' : 'MANGA / MANWHA');
-    else if (m?.format === 'MOVIE') partes.push('PELICULA');
-    for (const g of generosDeMedia(m)) {
-      const es = GENERO_GUARDAR[g];
-      if (es && !partes.includes(es)) partes.push(es);
-      if (partes.length >= 5) break;
-    }
-    return partes.join(', ');
-  }
   const idAniListDeUrl = (url) => {
     const mm = String(url || '').match(/anilist\.co\/(?:anime|manga)\/(\d+)/i);
     return mm ? Number(mm[1]) : null;
   };
+  // Normalización fuerte para casar títulos: además de acentos/signos,
+  // variantes romaji habituales (ou/o, shi/si, chi/ti, tsu/tu, ji/zi,
+  // wo/o, vocales largas). Se aplica igual a ambos lados.
+  const normFuerte = (s) => norm(s).split(' ').filter(Boolean).map((t) => t
+    .replace(/ou/g, 'o').replace(/uu/g, 'u').replace(/oo/g, 'o')
+    .replace(/shi/g, 'si').replace(/chi/g, 'ti').replace(/tsu/g, 'tu')
+    .replace(/ji/g, 'zi').replace(/^wo$/, 'o')
+    .replace(/n(?=[bmp])/g, 'm')).join(' ');
+  // Slug de un enlace guardado: en animeav1.com/media/<slug> el slug es el
+  // romaji completo con guiones, aunque el título visible sea corto
+  // («Chii Fuyo»). También sirve para otros sitios (manhwaweb, etc.).
+  function slugDeUrl(url) {
+    const crudo = String(url || '').trim();
+    if (!crudo) return '';
+    let ruta = crudo;
+    try { ruta = new URL(crudo).pathname; } catch (e) { ruta = crudo.split(/[?#]/)[0]; }
+    const partes = ruta.split('/').map((p) => {
+      try { return decodeURIComponent(p); } catch (e) { return p; }
+    }).filter(Boolean);
+    let slug = partes[partes.length - 1] || '';
+    // Segmentos genéricos de capítulo/episodio no son el título.
+    if (/^(capitulo|cap|episodio|episode|ver|leer|watch|read)[-_]?\d*$/i.test(slug)
+      && partes.length > 1) slug = partes[partes.length - 2];
+    slug = slug.replace(/\.(html?|php)$/i, '')
+      .replace(/[-_](capitulo|cap|episodio|episode)[-_]\d+.*$/i, '')
+      .replace(/[-_]\d{6,}.*$/, '') // id numérico largo del sitio + capítulo
+      .replace(/[-_]\d+$/, '');
+    const texto = slug.replace(/[-_]+/g, ' ').trim();
+    return texto.split(' ').filter(Boolean).length >= 2 ? texto : '';
+  }
+  // Todas las señales de una entrada de AnimeAV1: título visible, slug del
+  // enlace (y del último capítulo) y cualquier otro campo de título/enlace.
+  function senalesEntrada(a) {
+    const out = [];
+    if (!a || typeof a !== 'object') return out;
+    for (const [clave, valor] of Object.entries(a)) {
+      if (typeof valor !== 'string' || !valor.trim()) continue;
+      if (/cover|portada|genre|genero|status|score/i.test(clave)) continue;
+      if (/title|titulo|nombre|alias|sinonimo/i.test(clave)) out.push(valor);
+      else if (/url|enlace|link/i.test(clave)) {
+        const slug = slugDeUrl(valor);
+        if (slug) out.push(slug);
+      }
+    }
+    return [...new Set(out)];
+  }
+  const idsEntrada = (a) => {
+    const ids = new Set();
+    if (Number.isInteger(a?.anilistId)) ids.add(a.anilistId);
+    for (const [clave, valor] of Object.entries(a || {})) {
+      if (typeof valor === 'string' && /url|enlace|link/i.test(clave)) {
+        const id = idAniListDeUrl(valor);
+        if (id) ids.add(id);
+      }
+    }
+    return ids;
+  };
+  // Base de franquicia: quita sufijos de temporada/parte/cour y romanos
+  // finales («Kusuriya no Hitorigoto 3rd Season» -> «kusuriya no hitorigoto»).
+  // No quita números que son parte del título («Mob Psycho 100»).
+  function baseFranquicia(titulo) {
+    let t = normFuerte(titulo);
+    const antes = t;
+    t = t.replace(/\s+(?:\d+(?:st|nd|rd|th)\s+)?(?:season|temporada)\s*\d*$/, '')
+      .replace(/\s+(?:season|temporada)\s+\d+$/, '')
+      // «One Punch Man 3 Part 2»: el número antes de Part es la temporada.
+      .replace(/\s+\d+\s+(?:part|parte|cour)\s+\d+$/, '')
+      .replace(/\s+(?:part|parte|cour)\s+\d+$/, '')
+      .replace(/\s+(?:final\s+season|season\s+final)$/, '');
+    if (t === antes) {
+      const m = t.match(/^(.*\S)\s+(ii|iii|iv|v|vi)$/);
+      if (m && m[1].split(' ').length >= 2) t = m[1];
+    }
+    return t.trim();
+  }
   const titulosDe = (m) => [m?.title?.romaji, m?.title?.english, m?.title?.native,
     ...(Array.isArray(m?.synonyms) ? m.synonyms : [])]
-    .map(norm).filter(Boolean);
-  // ¿En qué listas del usuario está ya esta obra? Casa por ID de AniList
-  // o por cualquier título/sinónimo normalizado: «Kusuriya no Hitorigoto»
-  // y «The Apothecary Diaries» son la misma.
-  function buscarEnListas(m, listas) {
-    if (!m || !Array.isArray(listas)) return [];
-    const titulos = new Set(titulosDe(m));
-    const out = [];
-    for (const lista of listas) {
-      const serie = (lista?.series || []).find((a) => a && !a.isGroup
-        && typeof a.title === 'string'
-        && ((Number.isInteger(a.anilistId) && a.anilistId === m.id)
-          || idAniListDeUrl(a.url) === m.id || titulos.has(norm(a.title))));
-      if (serie) out.push({ lista, serie });
+    .filter((t) => typeof t === 'string' && t.trim());
+  // Relaciones AniList que son la misma franquicia (otra temporada).
+  const RELACIONES_FRANQUICIA = new Set(['PREQUEL', 'SEQUEL', 'PARENT']);
+  const relacionesDe = (m) => (Array.isArray(m?.relations?.edges) ? m.relations.edges : [])
+    .filter((e) => e?.node && RELACIONES_FRANQUICIA.has(e.relationType))
+    .map((e) => e.node);
+  // Categoría de formato: el anime y el manga de la misma obra NO son la
+  // misma entrada. «Kusuriya» manga/novela no debe salir ✓ por tener el
+  // anime, ni al revés; se marca «Ya tienes el anime/el manga» y se deja
+  // añadir el otro formato a su lista.
+  function categoriaMedia(m) {
+    if (m?.type === 'MANGA') return m.format === 'NOVEL' ? 'NOVELA' : 'MANGA';
+    if (m?.type === 'ANIME') return 'ANIME';
+    return null;
+  }
+  function categoriaEntrada(serie, lista) {
+    const tipo = String(serie?.tipo || serie?.type || '').toUpperCase();
+    const formato = String(serie?.format || serie?.formato || '').toUpperCase();
+    if (tipo === 'MANGA' || formato === 'MANGA' || formato === 'ONE_SHOT') return 'MANGA';
+    if (formato === 'NOVEL' || formato === 'NOVELA') return 'NOVELA';
+    if (tipo === 'ANIME' || ['TV', 'TV_SHORT', 'MOVIE', 'OVA', 'ONA', 'SPECIAL'].includes(formato)) return 'ANIME';
+    const generos = norm(serie?.genre || serie?.genero || '');
+    if (/(^| )novela( |$)/.test(generos)) return 'NOVELA';
+    if (/manga|manhwa|manhua/.test(generos)) return 'MANGA';
+    const url = String(serie?.url || '');
+    if (/anilist\.co\/manga\//i.test(url)) return 'MANGA';
+    if (/anilist\.co\/anime\//i.test(url) || /animeav1\.com\//i.test(url)) return 'ANIME';
+    const nombreLista = norm(lista?.name || '');
+    if (/manga|manhwa|manhua|novela/.test(nombreLista) && !/anime/.test(nombreLista)) return 'LECTURA';
+    if (/anime/.test(nombreLista) && !/manga|manhwa|novela/.test(nombreLista)) return 'ANIME';
+    // Lista mixta sin etiqueta de formato: las entradas de lectura de
+    // Unax llevan MANGA / MANWHA o NOVELA en géneros; sin eso, es anime.
+    return 'ANIME';
+  }
+  const formatoCompatible = (m, serie, lista) => {
+    const cm = categoriaMedia(m), ce = categoriaEntrada(serie, lista);
+    if (!cm || !ce) return true;
+    if (ce === 'LECTURA') return cm === 'MANGA' || cm === 'NOVELA';
+    return cm === ce;
+  };
+  const nombreCategoria = (c) => ({ ANIME: 'el anime', MANGA: 'el manga', NOVELA: 'la novela', LECTURA: 'la versión de lectura' }[c] || 'otra versión');
+  function distanciaEdicion(a, b) {
+    const dp = Array.from({ length: a.length + 1 }, (_, i) => i);
+    for (let j = 1; j <= b.length; j++) {
+      let prev = dp[0]; dp[0] = j;
+      for (let i = 1; i <= a.length; i++) {
+        const tmp = dp[i];
+        dp[i] = Math.min(dp[i] + 1, dp[i - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+        prev = tmp;
+      }
     }
-    return out;
+    return dp[a.length];
+  }
+  // Índice de matching construido una vez por carga de listas: por ID, por
+  // título/slug exacto normalizado y por base de franquicia.
+  function construirIndice(listas, alias = {}) {
+    const porId = new Map(), porTitulo = new Map(), porBase = new Map(), entradas = [];
+    const mete = (mapa, clave, ref) => {
+      if (!clave) return;
+      if (!mapa.has(clave)) mapa.set(clave, []);
+      mapa.get(clave).push(ref);
+    };
+    for (const lista of Array.isArray(listas) ? listas : []) {
+      for (const serie of lista?.series || []) {
+        if (!serie || serie.isGroup || typeof serie.title !== 'string') continue;
+        const ref = { lista, serie };
+        entradas.push(ref);
+        idsEntrada(serie).forEach((id) => mete(porId, id, ref));
+        for (const senal of senalesEntrada(serie)) {
+          mete(porTitulo, normFuerte(senal), ref);
+          const base = baseFranquicia(senal);
+          if (base && base !== normFuerte(senal)) mete(porBase, base, ref);
+          else if (base) mete(porBase, base, ref);
+        }
+      }
+    }
+    return { porId, porTitulo, porBase, entradas, alias: alias || {} };
+  }
+  const claveAlias = (m) => (m?.type || '') + ':' + (m?.id ?? '');
+  // Reconocimiento completo: exacta = esa obra está; franquicia = tiene otra
+  // temporada de la misma serie. Devuelve referencias {lista, serie, via}.
+  function reconocerEnIndice(m, indice) {
+    const vacio = { exacta: [], franquicia: [], otroFormato: [] };
+    if (!m || !indice) return vacio;
+    const exacta = new Map(), franquicia = new Map(), otroFormato = new Map();
+    const claveRef = (r) => (r.lista?.id || '') + '|' + normFuerte(r.serie.title)
+      + '|' + String(r.serie.url || '');
+    // Lo que casa por título pero es otro formato (tiene el anime, la
+    // tarjeta es el manga) no es exacta: va a otroFormato.
+    const anade = (mapa, refs, via, forzar = false) => (refs || []).forEach((r) => {
+      const destino = !forzar && !formatoCompatible(m, r.serie, r.lista) ? otroFormato : mapa;
+      if (!destino.has(claveRef(r))) destino.set(claveRef(r), { ...r, via });
+    });
+    // 1) Vínculo manual guardado (manda aunque sea otro formato: lo eligió él).
+    const alias = indice.alias[claveAlias(m)];
+    if (alias) {
+      const ref = indice.entradas.find((r) =>
+        (alias.listaId ? r.lista?.id === alias.listaId : true)
+        && normFuerte(r.serie.title) === normFuerte(alias.titulo || ''));
+      if (ref) anade(exacta, [ref], 'vinculo', true);
+    }
+    // 2) ID de AniList (campo o enlace) y títulos/slugs exactos.
+    anade(exacta, indice.porId.get(m.id), 'id');
+    const titulosMedia = titulosDe(m);
+    for (const t of titulosMedia) anade(exacta, indice.porTitulo.get(normFuerte(t)), 'titulo');
+    // 3) Franquicia: relaciones AniList y base sin sufijo de temporada.
+    for (const rel of relacionesDe(m)) {
+      anade(franquicia, indice.porId.get(rel.id), 'relacion');
+      for (const t of titulosDe(rel)) {
+        anade(franquicia, indice.porTitulo.get(normFuerte(t)), 'relacion');
+      }
+    }
+    for (const t of [...titulosMedia, ...relacionesDe(m).flatMap(titulosDe)]) {
+      const base = baseFranquicia(t);
+      if (base && base !== normFuerte(t)) anade(franquicia, indice.porBase.get(base), 'temporada');
+    }
+    // 4) Respaldo difuso con umbral alto: tokens contenidos o edición
+    //    cercana, solo si hay un único candidato claro.
+    if (!exacta.size) {
+      const candidatos = [];
+      const titulosNorm = titulosMedia.map(normFuerte);
+      for (const ref of indice.entradas) {
+        let mejor = 0;
+        for (const senal of senalesEntrada(ref.serie)) {
+          const ns = normFuerte(senal);
+          for (const nt of titulosNorm) {
+            // Otra temporada de lo que ya tiene no es la obra exacta:
+            // eso lo marca la vía de franquicia, no el respaldo difuso.
+            if (nt !== ns && baseFranquicia(nt) === ns) continue;
+            const ta = new Set(ns.split(' ')), tb = new Set(nt.split(' '));
+            const comunes = [...ta].filter((x) => tb.has(x)).length;
+            const jaccard = comunes / new Set([...ta, ...tb]).size;
+            const contenido = comunes === Math.min(ta.size, tb.size)
+              && Math.min(ta.size, tb.size) >= 2 ? 0.9 : 0;
+            const ca = ns.replace(/ /g, ''), cb = nt.replace(/ /g, '');
+            const edicion = Math.min(ca.length, cb.length) >= 6
+              ? 1 - distanciaEdicion(ca, cb) / Math.max(ca.length, cb.length) : 0;
+            // Tokens significativos compartidos: el romaji de AniList
+            // («Tsuihou Sareta Cheat Fuyo Majutsushi wa, Saikyou no
+            // Boukensha ni Naru») no coincide literal con el slug largo
+            // de animeav1.com, pero comparte el arranque distintivo.
+            const vacias = new Set(['wa','no','wo','o','ni','na','shi','si','ore','ga','to','de','mo','ya','kara','made','suru','naru','aru','iru']);
+            const sig = (set) => [...set].filter((x) => x.length >= 4 && !vacias.has(x));
+            const sigMedia = sig(tb), sigEntrada = new Set(sig(ta));
+            const compartidos = sigMedia.filter((x) => sigEntrada.has(x));
+            const porTokens = sigMedia.length >= 4 && compartidos.length >= 4
+              && compartidos.length / sigMedia.length >= 0.6
+              && sigMedia.slice(0, 3).every((x) => sigEntrada.has(x)) ? 0.92 : 0;
+            mejor = Math.max(mejor, jaccard, contenido, porTokens, edicion >= 0.88 ? edicion : 0);
+          }
+        }
+        if (mejor >= 0.88) candidatos.push({ ref, mejor });
+      }
+      candidatos.sort((a, b) => b.mejor - a.mejor);
+      if (candidatos.length === 1
+        || (candidatos.length > 1 && candidatos[0].mejor - candidatos[1].mejor >= 0.08)) {
+        anade(exacta, [candidatos[0].ref], 'parecido');
+      }
+    }
+    // Lo exacto manda: una entrada exacta no se repite como franquicia
+    // ni como otro formato.
+    for (const k of exacta.keys()) { franquicia.delete(k); otroFormato.delete(k); }
+    return {
+      exacta: [...exacta.values()],
+      franquicia: [...franquicia.values()],
+      otroFormato: [...otroFormato.values()],
+    };
+  }
+  function reconocerEnListas(m, listas, alias = {}) {
+    return reconocerEnIndice(m, construirIndice(listas, alias));
+  }
+  // ¿En qué listas está ya esta obra exacta? (compatibilidad v1.2.0)
+  function buscarEnListas(m, listas, alias = {}) {
+    return reconocerEnListas(m, listas, alias).exacta;
   }
   // Nombre tal como lo tiene Unax en AnimeAV1 si ya la tiene; si no, romaji.
-  function nombreVisible(m, listas) {
-    return buscarEnListas(m, listas)[0]?.serie?.title || tituloDe(m);
+  function nombreVisible(m, listas, alias = {}) {
+    return buscarEnListas(m, listas, alias)[0]?.serie?.title || tituloDe(m);
   }
   // Lista destino preseleccionada: última elegida para ese tipo de obra,
   // si no la activa, si no la primera.
@@ -128,28 +282,10 @@
     });
     return porNombre || listas.find((l) => l.activa) || listas[0];
   }
-  // Duplicado por ID de AniList (campo o URL guardada) o por cualquier título.
-  function esDuplicado(m, lista) {
+  // Duplicado exacto en una lista suelta (matching reforzado).
+  function esDuplicado(m, lista, alias = {}) {
     if (!m || !Array.isArray(lista)) return false;
-    const titulos = new Set(titulosDe(m));
-    return lista.some((a) => {
-      if (!a || a.isGroup || typeof a.title !== 'string') return false;
-      if (Number.isInteger(a.anilistId) && a.anilistId === m.id) return true;
-      if (idAniListDeUrl(a.url) === m.id) return true;
-      return titulos.has(norm(a.title));
-    });
-  }
-  // Parecido entre títulos 0..1 para validar el resultado del calendario.
-  function coincidenciaTitulo(a, b) {
-    const na = norm(a), nb = norm(b);
-    if (!na || !nb) return 0;
-    if (na === nb) return 1;
-    const ta = new Set(na.split(' ')), tb = new Set(nb.split(' '));
-    const comunes = [...ta].filter((t) => tb.has(t)).length;
-    if (!comunes) return 0;
-    const jaccard = comunes / new Set([...ta, ...tb]).size;
-    const contenido = comunes === Math.min(ta.size, tb.size) ? 0.85 : 0;
-    return Math.max(jaccard, contenido);
+    return reconocerEnListas(m, [{ id: '', name: '', series: lista }], alias).exacta.length > 0;
   }
   const FORMATOS_ES = {
     TV: 'TV', TV_SHORT: 'TV corto', MOVIE: 'Película', OVA: 'OVA', ONA: 'ONA',
@@ -178,173 +314,276 @@
     const lista = c.lista.filter((a) => a && typeof a === 'object' && typeof a.title === 'string');
     return lista.length ? lista : null;
   }
-  function validarDatosCache(guardado, ahora = Date.now()) {
-    if (!guardado || typeof guardado !== 'object' || !guardado.datos) return null;
-    if (!tsValido(guardado.ts, ahora, 30 * 24 * 3600 * 1000)) return null;
-    const datos = {};
-    for (const k of ['temporada', 'proxima', 'tendenciasAnime', 'tendenciasManga']) {
-      if (!Array.isArray(guardado.datos[k])) return null;
-      datos[k] = guardado.datos[k].filter(esMediaValida);
+  // Reintento ante 429 acotado: segundos a esperar o null si ya no se
+  // reintenta (nunca carga infinita). Retry-After se respeta con techo.
+  function planReintento429(retryAfterSeg, intento, maxReintentos = 2, esperaMaxSeg = 15) {
+    if (intento >= maxReintentos) return null;
+    const pedido = Number(retryAfterSeg);
+    const base = Number.isFinite(pedido) && pedido > 0 ? pedido : 5 * (intento + 1);
+    return Math.min(esperaMaxSeg, Math.max(1, Math.ceil(base)));
+  }
+  // Caché de reconocimiento (type:id -> {titulo, estado, base, ts}): al
+  // recargar, las tarjetas ya reconocidas no salen con + ni con el nombre
+  // largo mientras la lista termina de cargar.
+  function validarCacheReconocidos(guardado, ahora = Date.now()) {
+    if (!guardado || typeof guardado !== 'object' || Array.isArray(guardado)) return {};
+    const out = {};
+    for (const [clave, v] of Object.entries(guardado)) {
+      if (!/^(ANIME|MANGA):\d+$/.test(clave) || !v || typeof v !== 'object') continue;
+      if (!['exacta', 'franquicia', 'otro'].includes(v.estado)) continue;
+      if (typeof v.titulo !== 'string' || !v.titulo.trim()) continue;
+      if (!tsValido(v.ts, ahora, 90 * 24 * 3600 * 1000)) continue;
+      out[clave] = { titulo: v.titulo, estado: v.estado, base: String(v.base || ''), ts: v.ts };
     }
-    return { datos, ts: guardado.ts, temporadaClave: String(guardado.temporadaClave || '') };
+    return out;
+  }
+
+  // --- Fuentes de novedades (AnimeAV1, Manhwaweb y manuales) ---
+  const TIPOS_FUENTE = ['ANIME', 'MANGA', 'MANHWA', 'NOVELA'];
+  function urlFuenteValida(u) {
+    try {
+      const x = new URL(String(u || '').trim());
+      return (x.protocol === 'https:' || x.protocol === 'http:')
+        && !x.username && !x.password && !!x.hostname ? x.href : '';
+    } catch (e) { return ''; }
+  }
+  function validarFuente(f) {
+    if (!f || typeof f !== 'object') return null;
+    const nombre = String(f.nombre || '').trim().slice(0, 60);
+    const url = urlFuenteValida(f.url);
+    if (!nombre || !url) return null;
+    const tipo = TIPOS_FUENTE.includes(f.tipo) ? f.tipo : 'ANIME';
+    const receta = {};
+    for (const k of ['item', 'titulo', 'enlace', 'portada', 'capitulo', 'cuando']) {
+      const v = String(f.receta?.[k] || '').trim().slice(0, 200);
+      if (v) receta[k] = v;
+    }
+    return {
+      id: String(f.id || '').replace(/[^a-z0-9-]/gi, '').slice(0, 40) || 'fuente',
+      nombre, url, tipo, receta, manual: f.manual !== false,
+    };
+  }
+  const hashTexto = (s) => {
+    let h = 5381;
+    for (const c of String(s || '')) h = ((h << 5) + h + c.charCodeAt(0)) >>> 0;
+    return h || 1;
+  };
+  function extraerCapitulo(texto, url = '') {
+    const t = String(texto || '');
+    const m = t.match(/(?:episodio|cap[ií]tulo|cap\.?|episode|chapter)\s*(\d+(?:[.,]\d+)?)/i)
+      || String(url).match(/\/(\d+(?:[.,]\d+)?)\/?(?:[?#].*)?$/)
+      || String(url).match(/[-_](\d+(?:[.,]\d+)?)(?:_\d+)?\/?(?:[?#].*)?$/);
+    return m ? m[1].replace(',', '.') : '';
+  }
+  function tituloDesdeSlug(url) {
+    const slug = slugDeUrl(url);
+    return slug ? slug.replace(/\b\w/g, (c) => c.toUpperCase()) : '';
+  }
+  // Item de novedades normalizado y seguro: solo http/https, textos acotados.
+  function normalizarItemFuente(crudo, fuente) {
+    if (!crudo || typeof crudo !== 'object') return null;
+    const url = urlFuenteValida(crudo.url);
+    const titulo = String(crudo.titulo || '').replace(/\s+/g, ' ').trim().slice(0, 220);
+    if (!url || !titulo) return null;
+    const fichaUrl = urlFuenteValida(crudo.fichaUrl) || url;
+    const portada = urlFuenteValida(crudo.portada);
+    return {
+      titulo,
+      capitulo: String(crudo.capitulo || extraerCapitulo(crudo.texto || '', url)).slice(0, 20),
+      cuando: String(crudo.cuando || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+      url, fichaUrl,
+      portada: portada && /\.(jpe?g|png|webp|avif)(\?|$)/i.test(portada) ? portada : '',
+      tipo: fuente?.tipo || 'ANIME',
+      fuenteId: fuente?.id || '',
+    };
+  }
+  // «hace X» a partir de una marca de tiempo (ms), como lo pintan las
+  // fuentes. Inválida o futura -> '' (sin inventar).
+  function haceCuanto(ts, ahora = Date.now()) {
+    const t = Number(ts);
+    if (!Number.isFinite(t) || t <= 0 || t > ahora) return '';
+    const min = Math.floor((ahora - t) / 60000);
+    if (min < 1) return 'hace un minuto';
+    if (min < 60) return `hace ${min} minuto${min === 1 ? '' : 's'}`;
+    const h = Math.floor(min / 60);
+    if (h < 24) return h === 1 ? 'hace una hora' : `hace ${h} horas`;
+    const d = Math.floor(h / 24);
+    if (d < 7) return d === 1 ? 'hace un día' : `hace ${d} días`;
+    const sem = Math.floor(d / 7);
+    return sem === 1 ? 'hace una semana' : `hace ${sem} semanas`;
+  }
+  // Manhwaweb es una SPA: su portada HTML es una cáscara vacía sin
+  // tarjetas y sin CORS, así que las novedades se leen de la misma API
+  // pública JSON que usa su propio frontend (api.manhwaweb.com, ruta
+  // /latest/new-manhwa), a través del proxy del Worker. Forma real
+  // comprobada el 22-12-2026: { manhwas: { manhwas_esp: [ { name_manhwa,
+  // chapter, create (ms), img, id_rel/id_manhwa, _tipo } ], _manhwas
+  // (+18), manhwas_raw } }. Solo se usa «manhwas_esp» (la pestaña
+  // «Principal» de su web); ni el +18 ni los raws se mezclan.
+  function itemsManhwawebJson(datos, fuente, ahora = Date.now()) {
+    const lista = datos?.manhwas?.manhwas_esp;
+    if (!Array.isArray(lista)) return [];
+    const tipoDe = (t) => t === 'novela' ? 'NOVELA' : t === 'manhwa' ? 'MANHWA' : 'MANGA';
+    const vistos = new Set(), items = [];
+    for (const n of lista) {
+      if (!n || typeof n !== 'object') continue;
+      const id = String(n.id_rel ?? n.id_manhwa ?? '').trim();
+      if (!id || /[\s/?#]/.test(id)) continue;
+      const url = 'https://manhwaweb.com/manhwa/' + encodeURIComponent(id);
+      if (vistos.has(url)) continue;
+      const capitulo = (typeof n.chapter === 'number' && Number.isFinite(n.chapter))
+        ? String(n.chapter) : extraerCapitulo(String(n.chapter || ''), '');
+      if (!capitulo) continue; // sin capítulo no se inventa desde el id
+      const item = normalizarItemFuente({
+        titulo: n.name_manhwa, capitulo, cuando: haceCuanto(n.create, ahora),
+        url, fichaUrl: url, portada: n.img,
+      }, { ...(fuente || {}), tipo: tipoDe(String(n._tipo || '').toLowerCase()) });
+      if (!item || !item.capitulo) continue;
+      vistos.add(url);
+      items.push(item);
+      if (items.length >= 60) break;
+    }
+    return items;
   }
   /*__PURE_END__*/
 
   const $ = (id) => document.getElementById(id);
   const enCarcasa = window.parent !== window;
-  // Datos de prueba solo en local: en producción ?mock no hace nada.
   const MOCK = new URLSearchParams(location.search).has('mock')
     && ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
-  const CACHE = 'descubrirCacheV1';
-  const CACHE_CALENDARIO = 'descubrirCalendarioV1';
-  const FORMATOS_ANIME = '[TV, TV_SHORT, MOVIE, OVA, ONA, SPECIAL]';
-  const FORMATOS_MANGA = '[MANGA, NOVEL, ONE_SHOT]';
-  let datos = null;
-  let miLista = []; // serie de la lista activa (calendario/recomendaciones)
-  let misListas = []; // todas: [{id,name,activa,total,series}]
-  let tipoFiltro = 'TODO';
-  let generoFiltro = ''; // clave canónica (género AniList o tag:…)
-  let ultimosResultados = null;
-  let toastTimer = 0;
-  const anadiendo = new Set(); // claves type:id en curso
-  // Personalización compartida (theme.js): secciones, acciones rápidas,
-  // menú de tarjetas; tema/acento/densidad/portadas van por variables --ab-*.
-  const PrefsDesc = window.AnimeBibliotecaPrefs;
-  let prefsDesc = PrefsDesc ? PrefsDesc.leer() : null;
-  const seccionActiva = (id) => !prefsDesc
-    || prefsDesc.descubrir.secciones.find((x) => x.id === id)?.activa !== false;
-  // Menú superior de Descubrir: qué sección se ve. «Todo» respeta el orden
-  // y las secciones activas de ⚙; una vista concreta muestra solo esa
-  // (si está desactivada en ⚙, se avisa en vez de enseñar un vacío).
-  let vistaDesc = prefsDesc?.descubrir?.vista || 'todo';
-  const vistaPermite = (id) => vistaDesc === 'todo' || vistaDesc === id
-    || (vistaDesc === 'tendencias' && id.startsWith('tendencias'));
-  const seccionVisible = (id) => seccionActiva(id) && vistaPermite(id);
-  function aplicarVista() {
-    document.querySelectorAll('#menuVista [data-vista]').forEach((b) => {
-      const activa = b.dataset.vista === vistaDesc;
-      b.classList.toggle('activo', activa);
-      b.setAttribute('aria-selected', String(activa));
-      b.tabIndex = activa ? 0 : -1;
-    });
-    const cal = document.querySelector('[data-sec="calendario"]');
-    if (cal) cal.hidden = !seccionVisible('calendario');
-    if (datos) pintarTodo();
-    else {
-      document.querySelectorAll('#contenido [data-sec]').forEach((sec) => {
-        if (sec.dataset.sec !== 'calendario') sec.hidden = !seccionVisible(sec.dataset.sec);
-      });
-    }
-  }
-  const menuActivo = () => !!prefsDesc?.menus.contextual
-    && (prefsDesc.menus.anadir || prefsDesc.menus.anilist || prefsDesc.menus.copiar);
-  const ambiguos = new Set();  // timeout sin confirmar: no reintentar a ciegas
-  const enListaKeys = new Set();
-
+  const WORKER = String(window.PWA_CONFIG?.workerUrl || '').replace(/\/+$/, '');
+  // Dominios que se leen a través del proxy del Worker (sin CORS en el
+  // origen). El Worker debe permitir los mismos en su lista PERMITIDOS:
+  // si no se redespliega tras añadir uno, responde 403 y se avisa.
+  const HOSTS_PROXY = ['animeav1.com', 'animeflv.net', 'www.animeflv.net', 'manhwaweb.com'];
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const claveMedia = (m) => m.type + ':' + m.id;
+  const fechaCorta = (ts) => new Date(ts).toLocaleString('es-ES',
+    { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  let toastTimer = 0;
   function toast(msg) {
     const t = $('toast'); t.textContent = msg; t.hidden = false;
     clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 4000);
   }
   function estado(msg) { $('estado').textContent = msg || ''; }
-  const fechaCorta = (ts) => new Date(ts).toLocaleString('es-ES',
-    { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-
-  // --- AniList con timeout, aborto, backoff ante 429 y datos parciales ---
-  async function anilist(query, variables = {}, { signal = null, reintento = 0 } = {}) {
-    if (MOCK) return mockAnilist(query, variables);
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(new Error('timeout')), 15000);
-    const alAbortar = () => ctrl.abort(signal.reason);
-    if (signal) {
-      if (signal.aborted) ctrl.abort(signal.reason);
-      else signal.addEventListener('abort', alAbortar, { once: true });
+  function estadoConReintento(msg, alReintentar, urlFuente = '') {
+    const caja = $('estado');
+    caja.textContent = '';
+    const texto = document.createElement('span');
+    texto.textContent = msg + ' ';
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'estado-reintentar'; b.textContent = 'Reintentar';
+    b.addEventListener('click', alReintentar);
+    caja.append(texto, b);
+    if (urlFuente) {
+      const a = document.createElement('a');
+      a.href = urlFuente; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      a.className = 'estado-reintentar'; a.textContent = 'Abrir la fuente ↗';
+      caja.append(document.createTextNode(' '), a);
     }
+  }
+
+  // --- Fuentes: dos por defecto + manuales guardadas en este dispositivo ---
+  const FUENTES_DEFECTO = [
+    { id: 'animeav1', nombre: 'AnimeAV1', url: 'https://animeav1.com/', tipo: 'ANIME', manual: false,
+      receta: { item: 'a[href*="/media/"]' } },
+    // url = página que se abre; api = de dónde se leen las novedades
+    // (su portada es una SPA sin tarjetas en el HTML, ver arriba).
+    { id: 'manhwaweb', nombre: 'Manhwaweb', url: 'https://manhwaweb.com/', tipo: 'MANHWA', manual: false,
+      api: 'https://api.manhwaweb.com/latest/new-manhwa',
+      receta: { item: 'a[href*="/leer/"], a[href*="/manhwa/"], a[href*="/manga/"]' } },
+  ];
+  const CLAVE_FUENTES = 'descubrirFuentesV1';
+  let estadoFuentes = (() => {
     try {
-      const r = await fetch('https://graphql.anilist.co', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ query, variables }),
-        signal: ctrl.signal,
-      });
-      if (r.status === 429 && reintento < 2) {
-        const espera = Math.min(30, Number(r.headers.get('Retry-After')) || 5) * 1000;
-        estado('AniList pide esperar un poco; reintentando…');
-        await new Promise((res, rej) => {
-          const tt = setTimeout(res, espera);
-          ctrl.signal.addEventListener('abort', () => { clearTimeout(tt); rej(ctrl.signal.reason); }, { once: true });
-        });
-        return anilist(query, variables, { signal, reintento: reintento + 1 });
-      }
-      const j = await r.json().catch(() => null);
-      // Datos parciales: si AniList devuelve data aunque haya errors en
-      // alguna parte (p. ej. un alias del calendario), se aprovecha.
-      if (j?.data) return j.data;
-      if (!r.ok) throw new Error('AniList respondió ' + r.status);
-      throw new Error(j?.errors?.[0]?.message || 'Error de AniList');
-    } finally {
-      clearTimeout(t);
-      if (signal) signal.removeEventListener('abort', alAbortar);
-    }
-  }
-  const CAMPOS = `id type format countryOfOrigin isAdult season seasonYear averageScore popularity genres
-    tags { name rank }
-    title { romaji english native } synonyms coverImage { large medium }
-    startDate { year month day } nextAiringEpisode { airingAt episode } siteUrl`;
-
-  let promesaDescubrir = null;
-  function cargarDescubrir(forzar = false) {
-    if (promesaDescubrir) return promesaDescubrir; // refresh sin duplicar
-    promesaDescubrir = (async () => {
-      const act = temporadaActual(), prox = siguienteTemporada(act);
-      const claveTemporada = act.season + '-' + act.year;
-      $('titTemporada').textContent = `Temporada actual · ${TEMP_ES[act.season]} ${act.year}`;
-      try {
-        const guardado = validarDatosCache(JSON.parse(localStorage.getItem(CACHE) || 'null'));
-        if (guardado && !forzar) {
-          datos = guardado.datos;
-          pintarTodo();
-          if (guardado.temporadaClave === claveTemporada
-            && Date.now() - guardado.ts < 6 * 3600 * 1000) {
-            estado('Datos de AniList guardados ' + fechaCorta(guardado.ts) + '.');
-            return;
-          }
-          estado('Mostrando datos guardados; actualizando…');
-        }
-      } catch (e) {}
-      try {
-        const d = await anilist(`query ($s: MediaSeason, $y: Int, $s2: MediaSeason, $y2: Int) {
-          temporada: Page(perPage: 24) { media(type: ANIME, season: $s, seasonYear: $y, isAdult: false, format_in: ${FORMATOS_ANIME}, sort: POPULARITY_DESC) { ${CAMPOS} } }
-          proxima: Page(perPage: 24) { media(type: ANIME, season: $s2, seasonYear: $y2, isAdult: false, format_in: ${FORMATOS_ANIME}, sort: POPULARITY_DESC) { ${CAMPOS} } }
-          tendenciasAnime: Page(perPage: 24) { media(type: ANIME, isAdult: false, format_in: ${FORMATOS_ANIME}, sort: TRENDING_DESC) { ${CAMPOS} } }
-          tendenciasManga: Page(perPage: 24) { media(type: MANGA, isAdult: false, format_in: ${FORMATOS_MANGA}, sort: TRENDING_DESC) { ${CAMPOS} } }
-        }`, { s: act.season, y: act.year, s2: prox.season, y2: prox.year });
-        const nuevos = {
-          temporada: (d.temporada?.media || []).filter(esMediaValida),
-          proxima: (d.proxima?.media || []).filter(esMediaValida),
-          tendenciasAnime: (d.tendenciasAnime?.media || []).filter(esMediaValida),
-          tendenciasManga: (d.tendenciasManga?.media || []).filter(esMediaValida),
+      const o = JSON.parse(localStorage.getItem(CLAVE_FUENTES) || 'null');
+      if (o && typeof o === 'object') {
+        return {
+          manuales: (Array.isArray(o.manuales) ? o.manuales : []).map(validarFuente).filter(Boolean).slice(0, 30),
+          orden: Array.isArray(o.orden) ? o.orden.filter((x) => typeof x === 'string') : [],
+          activa: typeof o.activa === 'string' ? o.activa : '',
         };
-        if (!Object.values(nuevos).some((l) => l.length)) throw new Error('AniList devolvió datos vacíos');
-        datos = nuevos;
-        try {
-          localStorage.setItem(CACHE, JSON.stringify({ ts: Date.now(), temporadaClave: claveTemporada, datos }));
-        } catch (e) {}
-        estado('Datos de AniList actualizados.');
-        pintarTodo();
-      } catch (e) {
-        estado(datos
-          ? 'Sin conexión con AniList: se muestran los últimos datos guardados.'
-          : 'No se pudo contactar con AniList. Revisa tu conexión y pulsa ⟳.');
-        if (!datos) { datos = { temporada: [], proxima: [], tendenciasAnime: [], tendenciasManga: [] }; pintarTodo(); }
       }
-    })().finally(() => { promesaDescubrir = null; });
-    return promesaDescubrir;
+    } catch (e) {}
+    return { manuales: [], orden: [], activa: '' };
+  })();
+  const guardarFuentes = () => {
+    try { localStorage.setItem(CLAVE_FUENTES, JSON.stringify(estadoFuentes)); } catch (e) {}
+  };
+  function fuentes() {
+    const todas = [...FUENTES_DEFECTO, ...estadoFuentes.manuales];
+    const pos = (id) => {
+      const i = estadoFuentes.orden.indexOf(id);
+      return i < 0 ? 1000 + todas.findIndex((f) => f.id === id) : i;
+    };
+    return todas.sort((a, b) => pos(a.id) - pos(b.id));
   }
+  const PrefsDesc = window.AnimeBibliotecaPrefs;
+  let prefsDesc = PrefsDesc ? PrefsDesc.leer() : null;
+  let fuenteActivaId = estadoFuentes.activa || prefsDesc?.descubrir?.fuente || 'animeav1';
+  if (!fuentes().some((f) => f.id === fuenteActivaId)) fuenteActivaId = 'animeav1';
+  const fuenteActiva = () => fuentes().find((f) => f.id === fuenteActivaId) || FUENTES_DEFECTO[0];
+  const menuActivo = () => !!prefsDesc?.menus.contextual
+    && (prefsDesc.menus.anadir || prefsDesc.menus.fuente || prefsDesc.menus.copiar);
 
-  // --- Mi lista de AnimeAV1 (vía carcasa; respaldo: caché local validada) ---
+  // --- Listas de AnimeAV1 (vía carcasa; respaldo: caché local validada) ---
+  let miLista = [], misListas = [], listaCargada = null, matchingListo = false;
+  const anadiendo = new Set(), ambiguos = new Set(), enListaKeys = new Set();
+  const CLAVE_ALIAS = 'descubrirAliasV1';
+  let aliasDesc = (() => {
+    try {
+      const o = JSON.parse(localStorage.getItem(CLAVE_ALIAS) || '{}');
+      return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+    } catch (e) { return {}; }
+  })();
+  let indiceCache = null, indiceListasRef = null;
+  const guardarAlias = () => {
+    try { localStorage.setItem(CLAVE_ALIAS, JSON.stringify(aliasDesc)); } catch (e) {}
+    indiceCache = null;
+  };
+  function indice() {
+    if (!indiceCache || indiceListasRef !== misListas) {
+      indiceCache = construirIndice(misListas, aliasDesc);
+      indiceListasRef = misListas;
+    }
+    return indiceCache;
+  }
+  // Item de novedades -> pseudo-media para el matching de v1.2.x.
+  function mediaDeItem(item) {
+    const tipo = item.tipo === 'ANIME' ? 'ANIME' : 'MANGA';
+    return {
+      id: hashTexto(item.fichaUrl || item.url), type: tipo,
+      format: item.tipo === 'NOVELA' ? 'NOVEL' : tipo === 'MANGA' ? 'MANGA' : 'TV',
+      title: { romaji: item.titulo, english: '', native: '' },
+      synonyms: [slugDeUrl(item.fichaUrl), slugDeUrl(item.url)].filter(Boolean),
+      relations: { edges: [] }, siteUrl: item.url, coverImage: { large: item.portada },
+      _item: item,
+    };
+  }
+  const claveMedia = (m) => m.type + ':' + m.id;
+  const reconocer = (m) => reconocerEnIndice(m, indice());
+  const CLAVE_RECONOCIDOS = 'descubrirReconocidosV1';
+  let cacheReconocidos = (() => {
+    try { return validarCacheReconocidos(JSON.parse(localStorage.getItem(CLAVE_RECONOCIDOS) || 'null')); }
+    catch (e) { return {}; }
+  })();
+  const porId = new Map();
+  function guardarCacheReconocidos() {
+    if (!matchingListo || listaCargada === false) return;
+    const ahora = Date.now();
+    for (const m of porId.values()) {
+      const rec = reconocer(m), clave = claveMedia(m);
+      if (rec.exacta.length) cacheReconocidos[clave] = { titulo: rec.exacta[0].serie.title, estado: 'exacta', base: '', ts: ahora };
+      else if (rec.franquicia.length) cacheReconocidos[clave] = { titulo: tituloDe(m), estado: 'franquicia', base: rec.franquicia[0].serie.title, ts: ahora };
+      else if (rec.otroFormato.length) cacheReconocidos[clave] = { titulo: tituloDe(m), estado: 'otro', base: rec.otroFormato[0].serie.title, ts: ahora };
+      else delete cacheReconocidos[clave];
+    }
+    cacheReconocidos = Object.fromEntries(
+      Object.entries(cacheReconocidos).sort((a, b) => b[1].ts - a[1].ts).slice(0, 400));
+    try { localStorage.setItem(CLAVE_RECONOCIDOS, JSON.stringify(cacheReconocidos)); } catch (e) {}
+  }
+  function pintarAvisoLista() { $('avisoLista').hidden = listaCargada !== false; }
+
   let peticionId = 0;
   const pendientes = new Map();
   addEventListener('message', (e) => {
@@ -374,77 +613,433 @@
       return c ? `${c.url || ''}|${c.hoja || ''}` : null;
     } catch (e) { return null; }
   };
+  try {
+    const sembrada = validarListaCache(
+      JSON.parse(localStorage.getItem('listaCache') || 'null'), claveListaEsperada());
+    if (sembrada) {
+      miLista = sembrada;
+      misListas = [{ id: '', name: 'Mi lista', activa: true,
+        total: sembrada.filter((a) => !a.isGroup).length, series: sembrada }];
+    }
+  } catch (e) {}
   let promesaLista = null;
   function cargarMiLista() {
     if (promesaLista) return promesaLista;
     promesaLista = (async () => {
+      const listo = (ok) => {
+        matchingListo = true; indiceCache = null;
+        pintarAvisoLista(); pintarItems(); guardarCacheReconocidos();
+        return ok;
+      };
       const r = await pedirAAnime('anime-listas');
       if (r?.ok && Array.isArray(r.listas) && r.listas.length) {
-        misListas = r.listas;
+        listaCargada = true; misListas = r.listas;
         miLista = (r.listas.find((l) => l.activa) || r.listas[0]).series || [];
-        return true;
+        return listo(true);
       }
       const r2 = await pedirAAnime('anime-lista');
       if (r2?.ok && Array.isArray(r2.lista)) {
-        miLista = r2.lista;
-        misListas = [{ id: '', name: 'Mi lista', activa: true, total: r2.lista.filter((a) => !a.isGroup).length, series: r2.lista }];
-        return true;
+        listaCargada = true; miLista = r2.lista;
+        misListas = [{ id: '', name: 'Mi lista', activa: true,
+          total: r2.lista.filter((a) => !a.isGroup).length, series: r2.lista }];
+        return listo(true);
       }
-      try {
-        const lista = validarListaCache(
-          JSON.parse(localStorage.getItem('listaCache') || 'null'), claveListaEsperada());
-        if (lista) { miLista = lista; return true; }
-      } catch (e) {}
-      return false;
+      if (misListas.length) { listaCargada = true; return listo(true); }
+      listaCargada = false;
+      return listo(false);
     })().finally(() => { promesaLista = null; });
     return promesaLista;
   }
-  const enMiLista = (m) => enListaKeys.has(claveMedia(m))
-    || buscarEnListas(m, misListas).length > 0 || esDuplicado(m, miLista);
   const enTodasLasListas = (m) => misListas.length > 0
-    && buscarEnListas(m, misListas).length >= misListas.length;
+    && reconocer(m).exacta.length >= misListas.length;
 
-  // --- Pintar tarjetas ---
-  const porId = new Map();
+  // --- Lectura de la fuente: directo, o proxy del Worker si el dominio
+  // está en HOSTS_PROXY (AnimeAV1 y Manhwaweb no dan CORS) ---
+  async function traerTexto(url, { signal = null, reintento = 0 } = {}) {
+    if (MOCK) return mockFuente(url);
+    const host = new URL(url).hostname;
+    const viaProxy = WORKER && HOSTS_PROXY.some((h) => host === h || host.endsWith('.' + h));
+    const destino = viaProxy ? `${WORKER}/leer?url=${encodeURIComponent(url)}` : url;
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(new Error('timeout')), 15000);
+    const alAbortar = () => ctrl.abort(signal.reason);
+    if (signal) {
+      if (signal.aborted) ctrl.abort(signal.reason);
+      else signal.addEventListener('abort', alAbortar, { once: true });
+    }
+    try {
+      const r = await fetch(destino, { signal: ctrl.signal, credentials: 'omit', redirect: 'follow' });
+      if (r.status === 429) {
+        const esperaSeg = planReintento429(r.headers.get('Retry-After'), reintento, 1, 10);
+        if (esperaSeg === null) {
+          const e = new Error('La fuente está limitando las peticiones (429)');
+          e.code = 'FUENTE_429'; throw e;
+        }
+        await new Promise((res, rej) => {
+          let quedan = esperaSeg;
+          estado(`La fuente pide esperar un poco; reintentando en ${quedan} s…`);
+          const tic = setInterval(() => {
+            quedan--;
+            if (quedan > 0) estado(`La fuente pide esperar un poco; reintentando en ${quedan} s…`);
+          }, 1000);
+          const tt = setTimeout(() => { clearInterval(tic); res(); }, esperaSeg * 1000);
+          ctrl.signal.addEventListener('abort', () => {
+            clearTimeout(tt); clearInterval(tic); rej(ctrl.signal.reason);
+          }, { once: true });
+        });
+        return traerTexto(url, { signal, reintento: reintento + 1 });
+      }
+      const texto = await r.text();
+      if (texto.length > 3 * 1024 * 1024) throw new Error('La página de la fuente es demasiado grande');
+      const upstream = Number(r.headers.get('X-Proxy-Upstream-Status'));
+      if (viaProxy && upstream && upstream >= 400) {
+        throw new Error('La fuente respondió ' + upstream);
+      }
+      if (!r.ok) {
+        // Worker sin redesplegar tras añadir un dominio a HOSTS_PROXY.
+        if (viaProxy && r.status === 403) {
+          const e = new Error('Tu Worker todavía no permite leer esta fuente: redespliega worker-completo.js en Cloudflare (v1.3.1) y reintenta.');
+          e.code = 'WORKER_SIN_ACTUALIZAR'; throw e;
+        }
+        throw new Error('La fuente respondió ' + r.status);
+      }
+      return texto;
+    } catch (e) {
+      if (e?.name === 'AbortError' && signal?.aborted) throw e;
+      if (e?.code === 'FUENTE_429' || e?.code === 'WORKER_SIN_ACTUALIZAR') throw e;
+      // CORS/red: si el proxy del Worker ya permite ese dominio, se prueba.
+      if (!viaProxy && WORKER && HOSTS_PROXY.some((h) => host === h || host.endsWith('.' + h))) {
+        const r = await fetch(`${WORKER}/leer?url=${encodeURIComponent(url)}`,
+          { signal: ctrl.signal, credentials: 'omit' });
+        if (r.ok) return r.text();
+      }
+      const err = new Error(e?.message === 'timeout'
+        ? 'La fuente tardó demasiado en responder'
+        : 'No se pudo leer la fuente desde la app (puede bloquear la lectura o no tener CORS)');
+      err.code = 'FUENTE_ILEGIBLE';
+      throw err;
+    } finally {
+      clearTimeout(t);
+      if (signal) signal.removeEventListener('abort', alAbortar);
+    }
+  }
+
+  // --- Parser de novedades (HTML/RSS de terceros, todo escapado al pintar) ---
+  const textoLimpio = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  function limpiarTitulo(t, item) {
+    let x = textoLimpio(t)
+      .replace(/\bhace\s+(un|una|\d+)\s+(minuto|hora|día|dia|semana)s?\b/gi, ' ')
+      .replace(/\b(episodio|cap[ií]tulo|cap\.?)\s*\d+(?:[.,]\d+)?\b/gi, ' ')
+      .replace(/\s*[-–:·]\s*$/g, '').replace(/^\s*[-–:·]\s*/g, '')
+      .replace(/^\d+\s+/, '')
+      // Número final suelto fuera, salvo si es temporada/parte
+      // («Ao Ashi Season 2», «… Part 2» son parte del título).
+      .replace(/\s+\d+$/, (m, _off, todo) =>
+        /\b(season|temporada|part|parte|cour)\s+\d+$/i.test(todo) ? m : '')
+      .replace(/\s+/g, ' ').trim();
+    if (!x || /^(episodio|cap[ií]tulo)\s*\d+$/i.test(x)) x = tituloDesdeSlug(item?.fichaUrl || item?.url || '');
+    return x;
+  }
+  // Portadas con anti-hotlink (imgNmw.xyz): por el proxy del Worker.
+  const portadaProxy = (portada) => {
+    try {
+      if (portada && WORKER && /(^|\.)img\d+mw\.xyz$/i.test(new URL(portada).hostname)) {
+        return `${WORKER}/?url=${encodeURIComponent(portada)}`;
+      }
+    } catch (e) {}
+    return portada;
+  };
+  function extraerDeElemento(el, fuente, base) {
+    const receta = fuente.receta || {};
+    // Ámbito de la tarjeta: en AnimeAV1 el enlace es una capa vacía sobre
+    // el <article> (portada, «hace X», episodio y título son hermanos del
+    // <a>, no hijos; comprobado en su portada real el 22-12-2026), así
+    // que si el elemento es un enlace sin imagen se sube a su tarjeta.
+    let ambito = el;
+    if (el.tagName === 'A' && !el.querySelector('img')) {
+      ambito = el.closest?.('article, li') || el.parentElement || el;
+      if (!ambito.querySelector?.('img')) ambito = el;
+    }
+    const buscar = (sel) => {
+      if (!sel) return null;
+      try { return ambito.matches?.(sel) ? ambito : ambito.querySelector(sel); } catch (e) { return null; }
+    };
+    const enlaceEl = (el.tagName === 'A' ? el : null) || buscar(receta.enlace)
+      || ambito.querySelector('a[href]');
+    const href = enlaceEl?.getAttribute?.('href') || '';
+    if (!href) return null;
+    let url;
+    try { url = new URL(href, base).href; } catch (e) { return null; }
+    const img = buscar(receta.portada) || ambito.querySelector('img');
+    const portadaCruda = img?.getAttribute?.('src') || img?.getAttribute?.('data-src')
+      || (img?.getAttribute?.('srcset') || '').split(',')[0]?.trim().split(' ')[0] || '';
+    let portada = '';
+    try { portada = portadaCruda ? new URL(portadaCruda, base).href : ''; } catch (e) {}
+    portada = portadaProxy(portada);
+    const textoEl = textoLimpio([...ambito.querySelectorAll('*')]
+      .filter((n) => !n.children.length).map((n) => n.textContent).join(' ')
+      || ambito.textContent || '');
+    const tituloEl = buscar(receta.titulo);
+    const alt = textoLimpio(img?.getAttribute?.('alt') || '');
+    const altUtil = alt && !/^(backdrop|cover|portada|imagen|image|thumbnail|poster)$/i.test(alt) ? alt : '';
+    // Título: receta, o el encabezado de la tarjeta (AnimeAV1 lo lleva en
+    // <header>), o el alt útil; el texto entero de la tarjeta es el
+    // último recurso (mezcla «hace X», episodio y contadores).
+    const encabezado = ambito.querySelector?.('h1, h2, h3, h4, header');
+    const tituloCrudo = textoLimpio(tituloEl?.textContent
+      || encabezado?.textContent || altUtil || textoEl)
+      .replace(/^ver\s+/i, '');
+    const capituloEl = buscar(receta.capitulo);
+    const cuandoEl = buscar(receta.cuando);
+    const cuando = textoLimpio(cuandoEl?.textContent || '')
+      || (textoEl.match(/hace\s+(?:un|una|\d+)\s+(?:minutos?|horas?|d[ií]as?|semanas?)/i)?.[0] || '');
+    // Ficha: en AnimeAV1 /media/<slug>/<ep> -> /media/<slug>
+    let fichaUrl = url;
+    const mFicha = url.match(/^(https?:\/\/[^/]+\/media\/[^/?#]+)\/\d+\/?(?:[?#].*)?$/);
+    if (mFicha) fichaUrl = mFicha[1];
+    const item = normalizarItemFuente({
+      titulo: limpiarTitulo(tituloCrudo, { url, fichaUrl }),
+      capitulo: extraerCapitulo(textoLimpio(capituloEl?.textContent || textoEl), url),
+      cuando, url, fichaUrl, portada, texto: textoEl,
+    }, fuente);
+    return item;
+  }
+  function parsearFuente(html, fuente) {
+    // API JSON de Manhwaweb (su HTML es una SPA sin tarjetas).
+    const crudo = String(html || '').trim();
+    if (crudo.startsWith('{')) {
+      try {
+        const items = itemsManhwawebJson(JSON.parse(crudo), fuente);
+        if (items.length) return items.map((it) => ({ ...it, portada: portadaProxy(it.portada) }));
+      } catch (e) { /* no era JSON: se sigue como HTML/RSS */ }
+    }
+    const base = fuente.url;
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    let elementos = [];
+    const sel = fuente.receta?.item;
+    if (sel) {
+      try { elementos = [...doc.querySelectorAll(sel)]; } catch (e) {
+        throw new Error('El selector de elementos de la receta no es válido');
+      }
+    }
+    if (!elementos.length && !fuente.manual) {
+      elementos = [...doc.querySelectorAll('a[href]')];
+    }
+    const vistos = new Set(), items = [];
+    for (const el of elementos) {
+      const item = extraerDeElemento(el, fuente, base);
+      if (!item) continue;
+      // Por defecto solo novedades con capítulo/episodio en el enlace o texto.
+      if (!fuente.manual && !item.capitulo) continue;
+      if (fuente.id === 'animeav1' && !/\/media\/[^/]+\/\d+/.test(item.url)) continue;
+      // Enlaces a comentarios de la portada de AnimeAV1 (#comment-…):
+      // no son novedades y duplican tarjetas sin portada.
+      if (/#comment-/i.test(item.url)) continue;
+      if (vistos.has(item.url)) continue;
+      vistos.add(item.url);
+      items.push(item);
+      if (items.length >= 60) break;
+    }
+    if (items.length) return items;
+    // RSS/Atom como respaldo (fuentes manuales con feed).
+    const xml = new DOMParser().parseFromString(html, 'text/xml');
+    const entradas = [...xml.querySelectorAll('item, entry')];
+    for (const en of entradas) {
+      const titulo = textoLimpio(en.querySelector('title')?.textContent || '');
+      const link = en.querySelector('link')?.getAttribute?.('href')
+        || textoLimpio(en.querySelector('link')?.textContent || '');
+      const fecha = textoLimpio(en.querySelector('pubDate, updated, published')?.textContent || '');
+      const item = normalizarItemFuente({
+        titulo: limpiarTitulo(titulo, { url: link }), url: link, fichaUrl: link,
+        cuando: fecha ? fechaCorta(Date.parse(fecha) || Date.now()) : '',
+        texto: titulo,
+      }, fuente);
+      if (item && !vistos.has(item.url)) { vistos.add(item.url); items.push(item); }
+      if (items.length >= 60) break;
+    }
+    return items;
+  }
+
+  // --- Estado de novedades por fuente (caché offline) ---
+  const CLAVE_CACHE = 'descubrirNovedadesV1';
+  let cacheNovedades = (() => {
+    try {
+      const o = JSON.parse(localStorage.getItem(CLAVE_CACHE) || '{}');
+      return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+    } catch (e) { return {}; }
+  })();
+  let itemsActuales = [];
+  let filtroTexto = '';
+  let cargaSeq = 0, cargaCtrl = null;
+  function itemsDeCache(fuente) {
+    const c = cacheNovedades[fuente.id];
+    if (!c || !Array.isArray(c.items)) return null;
+    const items = c.items.map((it) => normalizarItemFuente(it, fuente)).filter(Boolean);
+    return items.length ? { ts: c.ts, items } : null;
+  }
+  async function cargarFuente(forzar = false) {
+    const fuente = fuenteActiva();
+    const seq = ++cargaSeq;
+    cargaCtrl?.abort();
+    cargaCtrl = new AbortController();
+    pintarMenuFuentes();
+    const cache = itemsDeCache(fuente);
+    if (cache && !forzar) {
+      itemsActuales = cache.items;
+      pintarItems();
+      estado(`Últimas novedades de ${fuente.nombre} guardadas el ${fechaCorta(cache.ts)}; actualizando…`);
+    } else if (!cache) {
+      itemsActuales = [];
+      pintarItems();
+      estado(`Cargando últimas novedades de ${fuente.nombre}…`);
+    }
+    try {
+      const html = await traerTexto(fuente.api || fuente.url, { signal: cargaCtrl.signal });
+      if (seq !== cargaSeq) return;
+      const items = parsearFuente(html, fuente);
+      if (!items.length) {
+        const e = new Error(fuente.manual
+          ? 'La receta no detectó ninguna novedad en esa página. Revisa los selectores con «Probar».'
+          : `${fuente.nombre} no devolvió novedades reconocibles; puede haber cambiado su página.`);
+        e.code = 'SIN_ITEMS';
+        throw e;
+      }
+      itemsActuales = items;
+      cacheNovedades[fuente.id] = { ts: Date.now(), items };
+      try { localStorage.setItem(CLAVE_CACHE, JSON.stringify(cacheNovedades)); } catch (e) {}
+      estado(`Últimas novedades de ${fuente.nombre} · actualizado ${fechaCorta(Date.now())}.`);
+      pintarItems();
+      guardarCacheReconocidos();
+    } catch (e) {
+      if (seq !== cargaSeq || e?.name === 'AbortError') return;
+      const msg = e?.code === 'FUENTE_429'
+        ? `${fuente.nombre} está limitando las peticiones. Espera un poco y reintenta.`
+        : (e?.message || 'No se pudo cargar la fuente.');
+      if (cache) {
+        itemsActuales = cache.items;
+        pintarItems();
+        estadoConReintento(`${msg} Se muestra lo guardado el ${fechaCorta(cache.ts)}.`,
+          () => cargarFuente(true), fuente.url);
+      } else {
+        itemsActuales = [];
+        pintarItems();
+        estadoConReintento(msg, () => cargarFuente(true), fuente.url);
+      }
+    }
+  }
+
+  // --- Pintar menú de fuentes y tarjetas ---
+  function pintarMenuFuentes() {
+    const menu = $('menuFuentes');
+    menu.textContent = '';
+    for (const f of fuentes()) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.dataset.fuente = f.id;
+      b.textContent = f.nombre;
+      const activa = f.id === fuenteActivaId;
+      b.classList.toggle('activo', activa);
+      b.setAttribute('aria-selected', String(activa));
+      b.tabIndex = activa ? 0 : -1;
+      b.addEventListener('click', () => cambiarFuente(f.id));
+      menu.append(b);
+    }
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'fuente-anadir';
+    add.textContent = '＋ Fuente';
+    add.setAttribute('aria-label', 'Añadir una fuente manual');
+    add.addEventListener('click', () => abrirFormularioFuente(null));
+    menu.append(add);
+  }
+  function cambiarFuente(id) {
+    if (id === fuenteActivaId) return;
+    fuenteActivaId = id;
+    estadoFuentes.activa = id;
+    guardarFuentes();
+    if (PrefsDesc && prefsDesc) {
+      const nuevas = PrefsDesc.leer();
+      nuevas.descubrir.fuente = id;
+      prefsDesc = PrefsDesc.guardar(nuevas);
+    }
+    // La búsqueda no se queda pegada al cambiar de fuente.
+    filtroTexto = '';
+    $('buscador').value = '';
+    cargarFuente();
+  }
   function estadoBoton(m) {
-    const nombre = nombreVisible(m, misListas);
+    const rec = reconocer(m);
+    const nombre = rec.exacta[0]?.serie?.title || tituloDe(m);
     if (anadiendo.has(claveMedia(m))) {
       return { icono: '…', clase: 'cargando', deshabilitado: true, etiqueta: `Añadiendo ${nombre}…` };
     }
     if (ambiguos.has(claveMedia(m))) {
       return { icono: '?', clase: 'ambiguo', deshabilitado: true, etiqueta: `Sin confirmar si ${nombre} se añadió: revisa Anime` };
     }
-    if (enTodasLasListas(m) || (enMiLista(m) && misListas.length <= 1)) {
-      const donde = buscarEnListas(m, misListas).map(({ lista }) => lista.name).join(', ');
+    if (enTodasLasListas(m) || (rec.exacta.length && misListas.length <= 1)) {
+      const donde = rec.exacta.map(({ lista }) => lista.name).join(', ');
       return { icono: '✓', clase: 'en-lista', deshabilitado: true, etiqueta: `En tu lista${donde ? ' (' + donde + ')' : ''}: ${nombre}` };
     }
-    if (enMiLista(m)) {
-      const donde = buscarEnListas(m, misListas).map(({ lista }) => lista.name).join(', ');
+    if (rec.exacta.length) {
+      const donde = rec.exacta.map(({ lista }) => lista.name).join(', ');
       return { icono: '✓', clase: 'en-lista', deshabilitado: false, etiqueta: `Ya está en ${donde}. Añadir ${nombre} a otra lista` };
+    }
+    if (listaCargada === false) {
+      return { icono: '+', clase: '', deshabilitado: true,
+        etiqueta: 'Tu lista de Anime no está cargada: inicia sesión en Anime para añadir y reconocer' };
+    }
+    if (!matchingListo) {
+      const cache = cacheReconocidos[claveMedia(m)];
+      if (cache?.estado === 'exacta') {
+        return { icono: '✓', clase: 'en-lista cargando', deshabilitado: true,
+          etiqueta: `En tu lista: ${cache.titulo} (comprobando…)` };
+      }
+      return { icono: '…', clase: 'cargando', deshabilitado: true,
+        etiqueta: `Comprobando si ya tienes ${cache?.titulo || nombre}…` };
+    }
+    if (rec.franquicia.length) {
+      return { icono: '+', clase: 'franquicia', deshabilitado: false,
+        etiqueta: `Ya tienes «${rec.franquicia[0].serie.title}». Añadir ${nombre} como entrada separada` };
+    }
+    if (rec.otroFormato.length) {
+      const otro = rec.otroFormato[0];
+      return { icono: '+', clase: 'franquicia', deshabilitado: false,
+        etiqueta: `Ya tienes ${nombreCategoria(categoriaEntrada(otro.serie, otro.lista))} («${otro.serie.title}»). Añadir ${nombre} a tu lista` };
     }
     return { icono: '+', clase: '', deshabilitado: false, etiqueta: `Añadir ${nombre} a mi lista` };
   }
-  function tarjeta(m, porque = '') {
-    const t = nombreVisible(m, misListas);
-    const secundario = m.title?.english && norm(m.title.english) !== norm(t) ? m.title.english : '';
-    const nota = m.averageScore ? (m.averageScore / 10).toFixed(1) : '';
-    const fecha = m.season ? `${TEMP_ES[m.season] || ''} ${m.seasonYear || ''}`.trim()
-      : m.startDate?.year ? String(m.startDate.year) : '';
-    const meta = [etiquetaTipo(m), FORMATOS_ES[m.format] || '', fecha].filter(Boolean).join(' · ');
+  const etiquetaCapitulo = (item) => item.capitulo
+    ? (item.tipo === 'ANIME' ? 'Episodio ' : 'Capítulo ') + item.capitulo : '';
+  function tarjeta(item) {
+    const m = mediaDeItem(item);
+    porId.set(claveMedia(m), m);
+    const rec = reconocer(m);
+    const cache = !matchingListo ? cacheReconocidos[claveMedia(m)] : null;
+    const t = rec.exacta[0]?.serie?.title
+      || (cache?.estado === 'exacta' ? cache.titulo : item.titulo);
+    const vinculada = !!aliasDesc[claveAlias(m)];
     const b = estadoBoton(m);
-    const portada = /^https:\/\/s4\.anilist\.co\//.test(m.coverImage?.large || '')
-      ? m.coverImage.large : '';
+    const meta = [etiquetaCapitulo(item), item.cuando].filter(Boolean).join(' · ');
     return `<article class="tarjeta">
-      <div class="portada">${portada ? `<img src="${esc(portada)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}
-      ${m.type === 'MANGA' ? `<span class="tipo-badge">${esc(etiquetaTipo(m))}</span>` : ''}
-      ${nota ? `<span class="nota">${nota}</span>` : ''}</div>
-      <div class="info"><h3 class="titulo">${esc(t)}</h3>
-      ${secundario ? `<div class="meta titulo-sec">${esc(secundario)}</div>` : ''}
+      <a class="portada" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer"
+        aria-label="Abrir ${esc(t)} en ${esc(fuenteActiva().nombre)}">
+      ${item.portada ? `<img src="${esc(item.portada)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}
+      <span class="tipo-badge">${esc(item.tipo === 'ANIME' ? 'Anime' : item.tipo === 'NOVELA' ? 'Novela' : item.tipo === 'MANHWA' ? 'Manhwa' : 'Manga')}</span></a>
+      <div class="info"><h3 class="titulo"><a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(t)}</a></h3>
       <div class="meta">${esc(meta)}</div>
-      <div class="meta">${esc(generosEsDeMedia(m).slice(0, 3).join(', '))}</div>
-      ${porque ? `<div class="porque">${esc(porque)}</div>` : ''}
+      ${!rec.exacta.length && rec.franquicia.length
+        ? `<div class="ya-tienes">Ya tienes «${esc(rec.franquicia[0].serie.title)}»</div>`
+        : !rec.exacta.length && rec.otroFormato.length
+          ? `<div class="ya-tienes">Ya tienes ${esc(nombreCategoria(categoriaEntrada(rec.otroFormato[0].serie, rec.otroFormato[0].lista)))} «${esc(rec.otroFormato[0].serie.title)}»</div>`
+          : !matchingListo && cache?.estado === 'franquicia' && cache.base
+            ? `<div class="ya-tienes">Ya tienes «${esc(cache.base)}»</div>` : ''}
+      ${vinculada
+        ? `<button type="button" class="vincular" data-desvincular="${claveMedia(m)}">Vinculada a «${esc(rec.exacta[0]?.serie?.title || aliasDesc[claveAlias(m)].titulo || '')}» · Desvincular</button>`
+        : !rec.exacta.length && matchingListo
+          ? `<button type="button" class="vincular" data-vincular="${claveMedia(m)}">¿Ya la tienes? Vincular</button>` : ''}
       <div class="acciones-tarjeta">
-      <button type="button" class="anadir ${b.clase}" data-key="${claveMedia(m)}" data-id="${m.id}"
+      <button type="button" class="anadir ${b.clase}" data-key="${claveMedia(m)}"
         ${b.deshabilitado ? 'disabled' : ''} ${!enCarcasa && !b.deshabilitado ? 'aria-disabled="true"' : ''}
         aria-label="${esc(b.etiqueta)}" title="${esc(b.etiqueta)}"><span aria-hidden="true">${esc(b.icono)}</span></button>
       ${menuActivo() ? `<button type="button" class="menu-btn" data-key="${claveMedia(m)}"
@@ -452,84 +1047,20 @@
       </div>
       </div></article>`;
   }
-  const pasaFiltros = (m) => (tipoFiltro === 'TODO' || m.type === tipoFiltro)
-    && (!generoFiltro || generosDeMedia(m).includes(generoFiltro));
-  function pintarSeccion(id, lista, porqueFn) {
-    const filtrada = (lista || []).filter((m) => esMediaValida(m) && pasaFiltros(m));
-    filtrada.forEach((m) => porId.set(claveMedia(m), m));
-    $(id).innerHTML = filtrada.length
-      ? filtrada.map((m) => tarjeta(m, porqueFn ? porqueFn(m) : '')).join('')
-      : '<p class="vacio">Nada por aquí con esos filtros.</p>';
-    document.querySelector(`[data-sec="${id}"]`)
-      ?.toggleAttribute('hidden', !filtrada.length || !seccionVisible(id));
-  }
-  function pintarGeneros() {
-    const generos = new Set();
-    Object.values(datos || {}).flat().forEach((m) => generosDeMedia(m).forEach((g) => generos.add(g)));
-    if (ultimosResultados) ultimosResultados.forEach((m) => generosDeMedia(m).forEach((g) => generos.add(g)));
-    const sel = $('genero');
-    const ordenados = [...generos].sort((a, b) => GENERO_ES[a].localeCompare(GENERO_ES[b], 'es'));
-    sel.innerHTML = '<option value="">Todos</option>' + ordenados
-      .map((g) => `<option value="${esc(g)}">${esc(GENERO_ES[g])}</option>`).join('');
-    sel.value = generos.has(generoFiltro) ? generoFiltro : '';
-    generoFiltro = sel.value;
-  }
-  function recomendaciones() {
-    if (!datos || !miLista.length) return [];
-    const peso = new Map(); const ejemplo = new Map();
-    for (const a of miLista) {
-      if (a.isGroup) continue;
-      const nota = parseFloat(String(a.score || '').replace(',', '.'));
-      const w = Number.isFinite(nota) ? Math.max(0, nota - 5)
-        : a.status === '✔' ? 2 : a.status === '-' ? 1 : a.status === '@' ? 0.5 : 0;
-      if (!w) continue;
-      String(a.genre || '').split(',').forEach((g) => {
-        const canonico = generoCanonico(g);
-        if (!canonico) return;
-        peso.set(canonico, (peso.get(canonico) || 0) + w);
-        if (!ejemplo.has(canonico) && Number.isFinite(nota) && nota >= 8) ejemplo.set(canonico, a.title);
-      });
-    }
-    if (!peso.size) return [];
-    const pool = [...(datos.temporada || []), ...(datos.tendenciasAnime || []), ...(datos.tendenciasManga || [])];
-    const vistos = new Set();
-    return pool.filter((m) => esMediaValida(m) && !vistos.has(claveMedia(m)) && vistos.add(claveMedia(m)) && !enMiLista(m))
-      .map((m) => {
-        const comunes = generosDeMedia(m).filter((g) => peso.has(g));
-        const puntos = comunes.reduce((s, g) => s + peso.get(g), 0) + (m.averageScore || 0) / 25;
-        const g = comunes.sort((a, b) => peso.get(b) - peso.get(a))[0];
-        const porque = g ? (ejemplo.has(g)
-          ? `Porque te gustó «${ejemplo.get(g)}» (${GENERO_ES[g]})`
-          : `Por tu gusto por ${GENERO_ES[g].toLowerCase()}`) : '';
-        return { m, puntos, comunes, porque };
-      })
-      // Exige género común de verdad: la nota sola no recomienda nada.
-      .filter((x) => x.comunes.length > 0)
-      .sort((a, b) => b.puntos - a.puntos).slice(0, 12);
-  }
-  function pintarBusqueda() {
-    if (ultimosResultados === null) return;
-    const sec = $('sec-busqueda');
-    sec.hidden = false;
-    $('contenido').prepend(sec); // resultados arriba mientras se busca
-    pintarSeccion('busqueda', ultimosResultados);
-    sec.hidden = false; // pintarSeccion no manda sobre la búsqueda
-  }
-  function pintarTodo() {
-    if (!datos) return;
+  function pintarItems() {
+    const caja = $('novedades');
+    if (!caja) return;
     porId.clear();
-    pintarGeneros();
-    pintarSeccion('temporada', datos.temporada);
-    pintarSeccion('proxima', datos.proxima);
-    pintarSeccion('tendenciasAnime', datos.tendenciasAnime);
-    pintarSeccion('tendenciasManga', datos.tendenciasManga);
-    const recs = recomendaciones().filter(({ m }) => pasaFiltros(m));
-    $('sec-para-ti').hidden = !recs.length || !seccionVisible('paraTi');
-    recs.forEach(({ m }) => porId.set(claveMedia(m), m));
-    $('paraTi').innerHTML = recs.map(({ m, porque }) => tarjeta(m, porque)).join('');
-    pintarBusqueda();
+    const q = normFuerte(filtroTexto);
+    const visibles = itemsActuales.filter((it) => !q
+      || normFuerte(it.titulo).includes(q) || normFuerte(it.capitulo).includes(q));
+    $('titFuente').textContent = 'Últimas novedades · ' + fuenteActiva().nombre;
+    caja.innerHTML = visibles.length
+      ? visibles.map(tarjeta).join('')
+      : `<p class="vacio">${itemsActuales.length
+        ? 'Nada coincide con ese filtro en esta fuente.'
+        : 'Todavía no hay novedades cargadas de esta fuente.'}</p>`;
   }
-  // Todas las tarjetas de la misma obra (puede salir en varias secciones).
   function actualizarBotones(m) {
     const b = estadoBoton(m);
     document.querySelectorAll(`.anadir[data-key="${claveMedia(m)}"]`).forEach((btn) => {
@@ -543,217 +1074,12 @@
     });
   }
 
-  // --- Calendario de próximos capítulos ---
-  let promesaCalendario = null;
-  function cargarCalendario() {
-    if (promesaCalendario) return promesaCalendario;
-    promesaCalendario = (async () => {
-      await cargarMiLista();
-      if (datos) pintarTodo(); // recomendaciones ya con tu lista cargada
-      // Primero «Viendo», después «Por ver»; corte a 40 avisado, no silencioso.
-      const todasSeries = misListas.length
-        ? [...new Map(misListas.flatMap((l) => l.series || [])
-            .filter((a) => a && !a.isGroup)
-            .map((a) => [norm(a.title), a])).values()]
-        : miLista;
-      const siguiendo = todasSeries.filter((a) => !a.isGroup && (a.status === '-' || a.status === '@'))
-        .sort((a, b) => (a.status === '-' ? 0 : 1) - (b.status === '-' ? 0 : 1));
-      const nota = $('calendarioNota');
-      if (siguiendo.length > 40) {
-        nota.hidden = false;
-        nota.textContent = `Tienes ${siguiendo.length} series en «Viendo»/«Por ver»: se revisan las 40 primeras (primero las de «Viendo»).`;
-      } else nota.hidden = true;
-      const revisar = siguiendo.slice(0, 40);
-      if (!revisar.length) {
-        $('calendario').innerHTML = '<p class="vacio">Cuando tengas series en «Viendo» o «Por ver» en Anime, aquí verás cuándo sale su próximo capítulo.</p>';
-        return;
-      }
-      try {
-        const encontrados = [];
-        for (let i = 0; i < revisar.length; i += 10) {
-          const lote = revisar.slice(i, i + 10);
-          const variables = {};
-          const declaraciones = [];
-          const alias = lote.map((a, j) => {
-            const id = idAniListDeUrl(a.url);
-            if (id) return `s${j}: Media(id: ${id}, type: ANIME, isAdult: false) { ${CAMPOS} }`;
-            variables['q' + j] = a.title;
-            declaraciones.push(`$q${j}: String`);
-            return `s${j}: Page(perPage: 5) { media(search: $q${j}, type: ANIME, isAdult: false, format_in: ${FORMATOS_ANIME}, sort: SEARCH_MATCH) { ${CAMPOS} } }`;
-          }).join('\n');
-          const cabecera = declaraciones.length ? `query (${declaraciones.join(', ')})` : 'query';
-          const d = await anilist(`${cabecera} { ${alias} }`, variables);
-          lote.forEach((a, j) => {
-            const bruto = d?.['s' + j];
-            const candidatos = Array.isArray(bruto?.media) ? bruto.media
-              : bruto && typeof bruto === 'object' ? [bruto] : [];
-            let mejor = null;
-            for (const m of candidatos) {
-              if (!esMediaValida(m) || m.type !== 'ANIME' || !m.nextAiringEpisode?.airingAt) continue;
-              const idExacto = idAniListDeUrl(a.url) === m.id;
-              const parecido = idExacto ? 1
-                : Math.max(...[m.title?.romaji, m.title?.english, m.title?.native,
-                    ...(Array.isArray(m.synonyms) ? m.synonyms : [])]
-                  .map((t) => coincidenciaTitulo(a.title, t)));
-              // Sin coincidencia clara no se inventa un capítulo de otra serie.
-              if (parecido < 0.8) continue;
-              if (!mejor || parecido > mejor.parecido) mejor = { serie: a, media: m, parecido };
-            }
-            if (mejor) encontrados.push(mejor);
-          });
-        }
-        pintarCalendario(encontrados);
-        try {
-          localStorage.setItem(CACHE_CALENDARIO, JSON.stringify({
-            ts: Date.now(),
-            items: encontrados.map(({ serie, media }) => ({
-              titulo: serie.title, episodio: media.nextAiringEpisode.episode,
-              airingAt: media.nextAiringEpisode.airingAt,
-              portada: media.coverImage?.medium || media.coverImage?.large || '',
-            })),
-          }));
-        } catch (e) {}
-      } catch (e) {
-        try {
-          const c = JSON.parse(localStorage.getItem(CACHE_CALENDARIO) || 'null');
-          const items = Array.isArray(c?.items) ? c.items.filter((it) => it
-            && typeof it.titulo === 'string' && Number.isFinite(it.airingAt)
-            && Number.isFinite(it.episodio) && tsValido(c.ts, Date.now(), 30 * 24 * 3600 * 1000)) : [];
-          if (items.length) {
-            pintarCalendario(items.map((it) => ({
-              serie: { title: it.titulo },
-              media: {
-                coverImage: { medium: /^https:\/\/s4\.anilist\.co\//.test(it.portada || '') ? it.portada : '' },
-                nextAiringEpisode: { episode: it.episodio, airingAt: it.airingAt },
-              },
-            })));
-            estado('Calendario guardado el ' + fechaCorta(c.ts) + ' (sin conexión con AniList).');
-            return;
-          }
-        } catch (err) {}
-        $('calendario').innerHTML = '<p class="vacio">No se pudo cargar el calendario. Pulsa ⟳ para reintentar.</p>';
-      }
-    })().finally(() => { promesaCalendario = null; });
-    return promesaCalendario;
-  }
-  function pintarCalendario(items) {
-    const ahora = Date.now();
-    const ordenados = items
-      .map(({ serie, media }) => ({ serie, media, cuando: media.nextAiringEpisode.airingAt * 1000 }))
-      .filter((x) => x.cuando > ahora - 3600 * 1000)
-      .sort((a, b) => a.cuando - b.cuando);
-    if (!ordenados.length) {
-      $('calendario').innerHTML = '<p class="vacio">Ninguna de tus series tiene próximo capítulo anunciado en AniList.</p>';
-      return;
-    }
-    let html = '', diaAnterior = '';
-    const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
-    for (const { serie, media, cuando } of ordenados) {
-      const f = new Date(cuando);
-      const dia = f.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long' });
-      if (dia !== diaAnterior) { html += `<div class="dia">${esc(dia)}</div>`; diaAnterior = dia; }
-      const difDias = Math.round((new Date(f).setHours(0, 0, 0, 0) - hoy) / 86400000);
-      const etiqueta = difDias <= 0 ? 'Hoy' : difDias === 1 ? 'Mañana' : `En ${difDias} días`;
-      const horas = Math.max(0, Math.round((cuando - ahora) / 3600000));
-      const cuenta = horas < 1 ? 'en menos de 1 h' : horas < 48 ? `en ${horas} h` : `en ${Math.round(horas / 24)} días`;
-      const hora = f.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
-      const portada = media.coverImage?.medium || media.coverImage?.large || '';
-      html += `<div class="cap">${/^https:\/\/s4\.anilist\.co\//.test(portada)
-        ? `<img src="${esc(portada)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}
-        <div class="que"><b>${esc(serie.title)}</b><span>Capítulo ${esc(media.nextAiringEpisode.episode)}</span></div>
-        <div class="cuando"><b>${etiqueta} · ${hora}</b><span>${cuenta}</span></div></div>`;
-    }
-    $('calendario').innerHTML = html;
-  }
-
-  // --- Buscador y filtros ---
-  let buscarTimer = 0;
-  let buscarSeq = 0;
-  let buscarCtrl = null;
-  $('buscador').addEventListener('input', (e) => {
-    clearTimeout(buscarTimer);
-    const q = e.target.value.trim();
-    buscarSeq++;
-    buscarCtrl?.abort();
-    if (q.length < 2) {
-      ultimosResultados = null;
-      $('sec-busqueda').hidden = true;
-      return;
-    }
-    const seq = buscarSeq;
-    buscarTimer = setTimeout(async () => {
-      buscarCtrl = new AbortController();
-      estado('Buscando en AniList…');
-      try {
-        const d = await anilist(`query ($q: String) {
-          Page(perPage: 24) { media(search: $q, isAdult: false, format_in: [TV, TV_SHORT, MOVIE, OVA, ONA, SPECIAL, MANGA, NOVEL, ONE_SHOT], sort: SEARCH_MATCH) { ${CAMPOS} } } }`,
-        { q }, { signal: buscarCtrl.signal });
-        if (seq !== buscarSeq) return; // respuesta vieja: no repintar
-        ultimosResultados = (d.Page?.media || []).filter(esMediaValida);
-        estado(ultimosResultados.length ? '' : 'Sin resultados en AniList para «' + q + '».');
-        pintarGeneros();
-        pintarBusqueda();
-      } catch (err) {
-        if (seq !== buscarSeq || err?.name === 'AbortError') return;
-        estado('');
-        toast('No se pudo buscar en AniList');
-      }
-    }, 400);
-  });
-  document.querySelectorAll('#filtros .chip').forEach((c) =>
-    c.addEventListener('click', () => {
-      document.querySelectorAll('#filtros .chip').forEach((x) => {
-        const activo = x === c;
-        x.classList.toggle('activo', activo);
-        x.setAttribute('aria-pressed', String(activo));
-      });
-      tipoFiltro = c.dataset.tipo;
-      pintarTodo(); // también repinta los resultados de búsqueda
-    }));
-  document.querySelectorAll('#menuVista [data-vista]').forEach((b) =>
-    b.addEventListener('click', () => {
-      vistaDesc = b.dataset.vista;
-      // Persiste en la personalización compartida (sobrevive a recargar
-      // y se exporta con el resto de ajustes).
-      if (PrefsDesc && prefsDesc) {
-        const nuevas = PrefsDesc.leer();
-        nuevas.descubrir.vista = vistaDesc;
-        prefsDesc = PrefsDesc.guardar(nuevas);
-        prefsDescJson = JSON.stringify(prefsDesc);
-      }
-      aplicarVista();
-      document.getElementById('contenido')?.scrollIntoView({ block: 'start' });
-    }));
-  $('menuVista').addEventListener('keydown', (e) => {
-    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-    const botones = [...document.querySelectorAll('#menuVista [data-vista]')];
-    const i = botones.indexOf(document.activeElement);
-    if (i < 0) return;
-    e.preventDefault();
-    botones[(i + (e.key === 'ArrowRight' ? 1 : -1) + botones.length) % botones.length].focus();
-  });
-  $('genero').addEventListener('change', (e) => { generoFiltro = e.target.value; pintarTodo(); });
-  $('btnActualizar').addEventListener('click', async () => {
-    const btn = $('btnActualizar');
-    if (btn.disabled) return;
-    btn.disabled = true;
-    btn.setAttribute('aria-busy', 'true');
-    try { await Promise.allSettled([cargarDescubrir(true), cargarCalendario()]); }
-    finally { btn.disabled = false; btn.removeAttribute('aria-busy'); }
-  });
-
-  // --- Añadir a mi lista (botón de la tarjeta y menú contextual) ---
-  document.addEventListener('click', (e) => {
-    const b = e.target.closest('.anadir');
-    if (!b || b.disabled) return;
-    const m = porId.get(b.dataset.key);
-    if (m) anadirMedia(m);
-  });
+  // --- Añadir a mi lista con selector (animes vs lectura) ---
   const CLAVE_ULTIMA_LISTA = 'descubrirUltimaLista';
-  function ultimaListaPara(tipo) {
+  const ultimaListaPara = (tipo) => {
     try { return JSON.parse(localStorage.getItem(CLAVE_ULTIMA_LISTA) || '{}')[tipo] || ''; }
     catch (e) { return ''; }
-  }
+  };
   function guardarUltimaLista(tipo, listaId) {
     try {
       const o = JSON.parse(localStorage.getItem(CLAVE_ULTIMA_LISTA) || '{}');
@@ -761,16 +1087,14 @@
       localStorage.setItem(CLAVE_ULTIMA_LISTA, JSON.stringify(o));
     } catch (e) {}
   }
-  // Selector de lista destino: con varias listas deja elegir (la última
-  // usada para ese tipo viene preseleccionada); con una sola añade directo.
   function elegirLista(m) {
     return new Promise((resolve) => {
       if (misListas.length <= 1) { resolve(misListas[0] || null); return; }
       const dlg = $('selectorLista');
-      const donde = buscarEnListas(m, misListas);
+      const recSel = reconocer(m);
       const ultimaId = ultimaListaPara(m.type);
       const preseleccionada = listaPreseleccionada(misListas, ultimaId, m.type);
-      $('selectorObra').textContent = `«${nombreVisible(m, misListas)}» (${etiquetaTipo(m)}) se añadirá como «Por ver».`;
+      $('selectorObra').textContent = `«${recSel.exacta[0]?.serie?.title || tituloDe(m)}» se añadirá como «Por ver».`;
       const caja = $('selectorListas');
       caja.textContent = '';
       let resuelto = false;
@@ -781,7 +1105,7 @@
         resolve(lista);
       };
       for (const lista of misListas) {
-        const yaEsta = donde.some(({ lista: l }) => l.id === lista.id);
+        const yaEsta = recSel.exacta.some(({ lista: l }) => l.id === lista.id);
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'selector-opcion' + (lista.id === preseleccionada?.id ? ' preseleccionada' : '');
@@ -791,7 +1115,11 @@
         nombre.textContent = lista.name;
         const detalle = document.createElement('span');
         detalle.className = 'selector-detalle';
+        const baseAqui = recSel.franquicia.find(({ lista: l }) => l.id === lista.id);
+        const otroAqui = recSel.otroFormato.find(({ lista: l }) => l.id === lista.id);
         detalle.textContent = yaEsta ? '✓ Ya está en esta lista'
+          : baseAqui ? `Ya tienes «${baseAqui.serie.title}» · añadir esta temporada`
+          : otroAqui ? `Ya tienes ${nombreCategoria(categoriaEntrada(otroAqui.serie, otroAqui.lista))} · añadir este formato`
           : `${lista.total ?? (lista.series || []).filter((a) => !a.isGroup).length} series${lista.activa ? ' · lista activa' : ''}${lista.id === ultimaId ? ' · última usada' : ''}`;
         b.append(nombre, detalle);
         b.addEventListener('click', () => terminar(lista));
@@ -807,35 +1135,27 @@
   }
   async function anadirMedia(m) {
     if (!m || anadiendo.has(claveMedia(m))) return;
-    if (!enCarcasa) {
-      toast('Abre Descubrir desde la app principal para añadir a tu lista.');
-      return;
-    }
+    if (!enCarcasa) { toast('Abre Descubrir desde la app principal para añadir a tu lista.'); return; }
     if (!misListas.length) await cargarMiLista();
-    if (enTodasLasListas(m) || (enMiLista(m) && misListas.length <= 1)) {
+    if (enTodasLasListas(m) || (reconocer(m).exacta.length && misListas.length <= 1)) {
       actualizarBotones(m);
-      toast(`«${nombreVisible(m, misListas)}» ya está en tu lista`);
+      toast(`«${reconocer(m).exacta[0]?.serie?.title || tituloDe(m)}» ya está en tu lista`);
       return;
     }
     const destino = await elegirLista(m);
-    if (!destino) return; // cancelar no añade nada
-    if (buscarEnListas(m, [destino]).length) {
+    if (!destino) return;
+    if (reconocer(m).exacta.some(({ lista }) => lista.id === destino.id)) {
       toast(`Ya está en «${destino.name}»`);
       actualizarBotones(m);
       return;
     }
     anadiendo.add(claveMedia(m));
-    actualizarBotones(m); // feedback inmediato en todas sus tarjetas
+    actualizarBotones(m);
+    const item = m._item;
     const serie = {
-      title: tituloDe(m), // romaji, como lo guarda AnimeAV1
-      url: m.siteUrl || '',
-      status: '@',
-      genre: generosParaGuardar(m),
-      score: '',
-      cover: m.coverImage?.large || '',
-      anilistId: m.id,
-      tipo: m.type,
-      format: m.format || '',
+      title: item.titulo, url: item.fichaUrl || item.url, status: '@',
+      genre: item.tipo === 'NOVELA' ? 'NOVELA' : item.tipo === 'ANIME' ? '' : 'MANGA / MANWHA',
+      score: '', cover: item.portada || '', tipo: m.type, format: m.format || '',
     };
     const r = await pedirAAnime('anime-anadida',
       { serie, listaId: destino.id || undefined }, 15000);
@@ -843,23 +1163,26 @@
     if (r?.ok) {
       enListaKeys.add(claveMedia(m));
       destino.series = destino.series || [];
-      destino.series.push({ title: serie.title, url: serie.url, status: '@', genre: serie.genre, anilistId: m.id });
+      destino.series.push({ title: serie.title, url: serie.url, status: '@', genre: serie.genre });
       destino.total = (destino.total || 0) + 1;
+      indiceCache = null;
       if (destino.activa) miLista = destino.series;
       if (destino.id) guardarUltimaLista(m.type, destino.id);
-      actualizarBotones(m);
+      pintarItems();
+      guardarCacheReconocidos();
       toast(`«${serie.title}» añadido a «${destino.name}» (Por ver)`);
     } else if (r?.error === 'YA_EXISTE') {
       destino.series = destino.series || [];
-      if (!buscarEnListas(m, [destino]).length) {
-        destino.series.push({ title: serie.title, url: serie.url, status: '@', genre: serie.genre, anilistId: m.id });
+      if (!reconocer(m).exacta.some(({ lista }) => lista.id === destino.id)) {
+        destino.series.push({ title: serie.title, url: serie.url, status: '@', genre: serie.genre });
       }
-      actualizarBotones(m);
+      indiceCache = null;
+      pintarItems();
       toast(`Ya estaba en «${destino.name}»`);
     } else if (r?.ambiguo) {
       toast('Sin confirmación de Anime; comprobando tus listas…');
       await cargarMiLista();
-      if (buscarEnListas(m, misListas).length) {
+      if (reconocer(m).exacta.length) {
         enListaKeys.add(claveMedia(m));
         toast(`«${serie.title}» sí se había añadido`);
       } else {
@@ -872,41 +1195,230 @@
       toast('No se pudo añadir: ' + (r?.error || 'error'));
     }
   }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.anadir');
+    if (!b || b.disabled) return;
+    const m = porId.get(b.dataset.key);
+    if (m) anadirMedia(m);
+  });
 
-  // --- Personalización aplicada a Descubrir ---
-  function aplicarPrefsDescubrir() {
-    if (!prefsDesc) return;
-    const contenido = $('contenido');
-    const creditos = contenido.querySelector('.creditos');
-    // Orden y visibilidad de secciones (mover <section> no recarga nada).
-    prefsDesc.descubrir.secciones.forEach(({ id, activa }) => {
-      const sec = contenido.querySelector(`[data-sec="${id}"]`);
-      if (!sec) return;
-      contenido.insertBefore(sec, creditos);
-      if (!activa || !vistaPermite(id)) sec.hidden = true;
-      else if (id === 'calendario') sec.hidden = false;
-      // paraTi y las de datos se desocultan al repintar si tienen contenido.
-    });
-    if (ultimosResultados === null) contenido.insertBefore($('sec-busqueda'), creditos);
-    else contenido.prepend($('sec-busqueda'));
-    // Acciones rápidas de cabecera: orden y visibilidad elegidos.
-    const barra = $('accionesRapidas');
-    prefsDesc.accionesRapidas.forEach(({ id, activa }) => {
-      const b = barra.querySelector(`[data-accion="${id}"]`);
-      if (b) { b.hidden = !activa; barra.append(b); }
-    });
-    if (datos) pintarTodo();
-    cerrarMenuTarjeta();
+  // --- Vínculo manual ---
+  let vincularMedia = null;
+  function pintarVincular(filtro = '') {
+    const caja = $('vincularListas');
+    caja.textContent = '';
+    const q = normFuerte(filtro);
+    let mostradas = 0;
+    for (const lista of misListas) {
+      for (const serie of lista.series || []) {
+        if (!serie || serie.isGroup || typeof serie.title !== 'string') continue;
+        if (q && !normFuerte(serie.title).includes(q)
+          && !senalesEntrada(serie).some((x) => normFuerte(x).includes(q))) continue;
+        if (++mostradas > 40) break;
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'selector-opcion';
+        const nombre = document.createElement('span');
+        nombre.className = 'selector-nombre'; nombre.textContent = serie.title;
+        const detalle = document.createElement('span');
+        detalle.className = 'selector-detalle';
+        detalle.textContent = 'En «' + lista.name + '»';
+        b.append(nombre, detalle);
+        b.addEventListener('click', () => {
+          aliasDesc[claveAlias(vincularMedia)] = {
+            listaId: lista.id, titulo: serie.title, url: serie.url || '',
+          };
+          guardarAlias();
+          $('vincularDialogo').close();
+          pintarItems();
+          guardarCacheReconocidos();
+          toast(`«${tituloDe(vincularMedia)}» vinculada a «${serie.title}»`);
+        });
+        caja.append(b);
+      }
+      if (mostradas > 40) break;
+    }
+    if (!mostradas) {
+      const v = document.createElement('p');
+      v.className = 'vacio';
+      v.textContent = 'Nada en tus listas con ese texto.';
+      caja.append(v);
+    }
   }
-  let prefsDescJson = JSON.stringify(prefsDesc);
-  PrefsDesc?.suscribir((nuevas) => {
-    const json = JSON.stringify(nuevas);
-    if (json === prefsDescJson) return; // storage + postMessage pueden duplicar
-    prefsDescJson = json;
-    prefsDesc = nuevas;
-    vistaDesc = nuevas.descubrir?.vista || 'todo';
-    aplicarPrefsDescubrir();
-    aplicarVista();
+  document.addEventListener('click', (e) => {
+    const bv = e.target.closest('[data-vincular]');
+    if (bv) {
+      vincularMedia = porId.get(bv.dataset.vincular);
+      if (!vincularMedia) return;
+      $('vincularObra').textContent =
+        `Elige qué entrada de tus listas es «${tituloDe(vincularMedia)}». Se recordará en este dispositivo y viajará con el JSON de ajustes.`;
+      $('vincularBuscador').value = '';
+      pintarVincular();
+      const dlg = $('vincularDialogo');
+      if (typeof dlg.showModal === 'function') dlg.showModal();
+      else dlg.setAttribute('open', '');
+      $('vincularBuscador').focus();
+      return;
+    }
+    const bd = e.target.closest('[data-desvincular]');
+    if (bd) {
+      const m = porId.get(bd.dataset.desvincular);
+      if (!m) return;
+      delete aliasDesc[claveAlias(m)];
+      guardarAlias();
+      pintarItems();
+      toast('Vínculo quitado');
+    }
+  });
+  $('vincularBuscador').addEventListener('input', (e) => pintarVincular(e.target.value));
+  $('vincularCancelar').addEventListener('click', () => $('vincularDialogo').close());
+
+  // --- Fuentes manuales: formulario con prueba previa y gestión ---
+  let fuenteEditandoId = null;
+  function leerFormularioFuente() {
+    return validarFuente({
+      id: fuenteEditandoId || 'manual-' + hashTexto($('fuenteNombre').value + $('fuenteUrl').value),
+      nombre: $('fuenteNombre').value, url: $('fuenteUrl').value,
+      tipo: $('fuenteTipo').value, manual: true,
+      receta: {
+        item: $('recetaItem').value, titulo: $('recetaTitulo').value,
+        enlace: $('recetaEnlace').value, portada: $('recetaPortada').value,
+        capitulo: $('recetaCapitulo').value, cuando: $('recetaCuando').value,
+      },
+    });
+  }
+  function abrirFormularioFuente(fuente) {
+    fuenteEditandoId = fuente?.id || null;
+    $('fuenteTituloDialogo').textContent = fuente ? 'Editar fuente' : 'Añadir fuente';
+    $('fuenteNombre').value = fuente?.nombre || '';
+    $('fuenteUrl').value = fuente?.url || '';
+    $('fuenteTipo').value = fuente?.tipo || 'MANHWA';
+    $('recetaItem').value = fuente?.receta?.item || '';
+    $('recetaTitulo').value = fuente?.receta?.titulo || '';
+    $('recetaEnlace').value = fuente?.receta?.enlace || '';
+    $('recetaPortada').value = fuente?.receta?.portada || '';
+    $('recetaCapitulo').value = fuente?.receta?.capitulo || '';
+    $('recetaCuando').value = fuente?.receta?.cuando || '';
+    $('fuentePrueba').textContent = '';
+    $('fuenteError').textContent = '';
+    $('fuenteBorrar').hidden = !fuente;
+    const dlg = $('fuenteDialogo');
+    if (typeof dlg.showModal === 'function') dlg.showModal();
+    else dlg.setAttribute('open', '');
+    $('fuenteNombre').focus();
+  }
+  $('fuenteProbar').addEventListener('click', async () => {
+    const fuente = leerFormularioFuente();
+    const caja = $('fuentePrueba');
+    if (!fuente) { $('fuenteError').textContent = 'Pon un nombre y una URL http/https válida.'; return; }
+    $('fuenteError').textContent = '';
+    caja.textContent = 'Probando la fuente…';
+    try {
+      const html = await traerTexto(fuente.url);
+      const items = parsearFuente(html, fuente);
+      caja.textContent = items.length
+        ? `Detectadas ${items.length} novedades. Primeras: `
+          + items.slice(0, 5).map((it) => `«${it.titulo}»${it.capitulo ? ' cap. ' + it.capitulo : ''}`).join(' · ')
+        : 'No se detectó ninguna novedad. Ajusta el selector de elementos (cada tarjeta/enlace de la lista) y vuelve a probar.';
+    } catch (e) {
+      caja.textContent = '';
+      $('fuenteError').textContent = e?.message || 'No se pudo leer la fuente.';
+    }
+  });
+  $('fuenteGuardar').addEventListener('click', () => {
+    const fuente = leerFormularioFuente();
+    if (!fuente) { $('fuenteError').textContent = 'Pon un nombre y una URL http/https válida.'; return; }
+    const i = estadoFuentes.manuales.findIndex((f) => f.id === fuente.id);
+    if (i >= 0) estadoFuentes.manuales[i] = fuente;
+    else estadoFuentes.manuales.push(fuente);
+    guardarFuentes();
+    $('fuenteDialogo').close();
+    pintarMenuFuentes();
+    cambiarFuente(fuente.id);
+    toast(`Fuente «${fuente.nombre}» guardada`);
+  });
+  $('fuenteBorrar').addEventListener('click', () => {
+    if (!fuenteEditandoId) return;
+    estadoFuentes.manuales = estadoFuentes.manuales.filter((f) => f.id !== fuenteEditandoId);
+    estadoFuentes.orden = estadoFuentes.orden.filter((id) => id !== fuenteEditandoId);
+    delete cacheNovedades[fuenteEditandoId];
+    try { localStorage.setItem(CLAVE_CACHE, JSON.stringify(cacheNovedades)); } catch (e) {}
+    guardarFuentes();
+    $('fuenteDialogo').close();
+    if (fuenteActivaId === fuenteEditandoId) fuenteActivaId = 'animeav1';
+    pintarMenuFuentes();
+    cargarFuente();
+    toast('Fuente borrada');
+  });
+  $('fuenteCancelar').addEventListener('click', () => $('fuenteDialogo').close());
+  function pintarGestionFuentes() {
+    const caja = $('gestionListas');
+    caja.textContent = '';
+    fuentes().forEach((f, idx, todas) => {
+      const fila = document.createElement('div');
+      fila.className = 'gestion-fila';
+      const nombre = document.createElement('span');
+      nombre.className = 'selector-nombre';
+      nombre.textContent = f.nombre + (f.manual ? '' : ' · por defecto');
+      const acciones = document.createElement('span');
+      acciones.className = 'gestion-acciones';
+      const mover = (dir) => {
+        const orden = todas.map((x) => x.id);
+        const j = idx + dir;
+        if (j < 0 || j >= orden.length) return;
+        [orden[idx], orden[j]] = [orden[j], orden[idx]];
+        estadoFuentes.orden = orden;
+        guardarFuentes();
+        pintarMenuFuentes();
+        pintarGestionFuentes();
+      };
+      const subir = document.createElement('button');
+      subir.type = 'button'; subir.className = 'btn-mini'; subir.textContent = '↑';
+      subir.setAttribute('aria-label', 'Subir ' + f.nombre);
+      subir.disabled = idx === 0;
+      subir.addEventListener('click', () => mover(-1));
+      const bajar = document.createElement('button');
+      bajar.type = 'button'; bajar.className = 'btn-mini'; bajar.textContent = '↓';
+      bajar.setAttribute('aria-label', 'Bajar ' + f.nombre);
+      bajar.disabled = idx === todas.length - 1;
+      bajar.addEventListener('click', () => mover(1));
+      acciones.append(subir, bajar);
+      if (f.manual) {
+        const editar = document.createElement('button');
+        editar.type = 'button'; editar.className = 'btn-mini'; editar.textContent = 'Editar';
+        editar.addEventListener('click', () => { $('gestionDialogo').close(); abrirFormularioFuente(f); });
+        acciones.append(editar);
+      }
+      fila.append(nombre, acciones);
+      caja.append(fila);
+    });
+  }
+  $('btnGestionFuentes').addEventListener('click', () => {
+    pintarGestionFuentes();
+    const dlg = $('gestionDialogo');
+    if (typeof dlg.showModal === 'function') dlg.showModal();
+    else dlg.setAttribute('open', '');
+  });
+  $('gestionCerrar').addEventListener('click', () => $('gestionDialogo').close());
+  $('gestionAnadir').addEventListener('click', () => {
+    $('gestionDialogo').close();
+    abrirFormularioFuente(null);
+  });
+
+  // --- Buscador local, actualizar, personalización y menú de tarjeta ---
+  $('buscador').addEventListener('input', (e) => {
+    filtroTexto = e.target.value.trim();
+    pintarItems();
+  });
+  $('buscador').addEventListener('search', (e) => {
+    if (!e.target.value.trim()) { filtroTexto = ''; pintarItems(); }
+  });
+  $('btnActualizar').addEventListener('click', async () => {
+    const btn = $('btnActualizar');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.setAttribute('aria-busy', 'true');
+    try { await cargarFuente(true); }
+    finally { btn.disabled = false; btn.removeAttribute('aria-busy'); }
   });
   const avisarCarcasa = (type, extra = {}) => {
     if (enCarcasa) parent.postMessage({ source: 'anime-biblioteca', type, ...extra }, location.origin);
@@ -917,22 +1429,36 @@
   });
   $('btnIrAnime').addEventListener('click', () => avisarCarcasa('ir', { panel: 'anime' }));
   $('btnIrBiblioteca').addEventListener('click', () => avisarCarcasa('ir', { panel: 'biblioteca' }));
-
-  // --- Menú contextual de tarjeta (⋯, clic derecho o pulsación larga) ---
+  function aplicarPrefsDescubrir() {
+    if (!prefsDesc) return;
+    const barra = $('accionesRapidas');
+    prefsDesc.accionesRapidas.forEach(({ id, activa }) => {
+      const b = barra.querySelector(`[data-accion="${id}"]`);
+      if (b) { b.hidden = !activa; barra.append(b); }
+    });
+    barra.append($('btnGestionFuentes'));
+    cerrarMenuTarjeta();
+    pintarItems();
+  }
+  let prefsDescJson = JSON.stringify(prefsDesc);
+  PrefsDesc?.suscribir((nuevas) => {
+    const json = JSON.stringify(nuevas);
+    if (json === prefsDescJson) return;
+    prefsDescJson = json;
+    prefsDesc = nuevas;
+    aplicarPrefsDescubrir();
+  });
   const menuTarjeta = $('menuTarjeta');
-  let menuMedia = null;
   let menuOrigen = null;
   function cerrarMenuTarjeta(devolverFoco = false) {
     if (menuTarjeta.hidden) return;
     menuTarjeta.hidden = true;
     menuTarjeta.textContent = '';
-    menuMedia = null;
     if (devolverFoco) menuOrigen?.focus();
     menuOrigen = null;
   }
   function abrirMenuTarjeta(m, x, y, origen) {
     if (!m || !menuActivo()) return;
-    menuMedia = m;
     menuOrigen = origen || null;
     menuTarjeta.textContent = '';
     const b = estadoBoton(m);
@@ -940,20 +1466,18 @@
     if (prefsDesc.menus.anadir) {
       acciones.push({ texto: b.etiqueta, deshabilitada: b.deshabilitado, fn: () => anadirMedia(m) });
     }
-    if (prefsDesc.menus.anilist && /^https:\/\/anilist\.co\/(anime|manga)\/\d+/.test(m.siteUrl || '')) {
+    if (prefsDesc.menus.fuente && /^https?:\/\//.test(m._item.url)) {
       acciones.push({
-        texto: 'Abrir en AniList ↗',
-        fn: () => window.open(m.siteUrl, '_blank', 'noopener,noreferrer'),
+        texto: 'Abrir en ' + fuenteActiva().nombre + ' ↗',
+        fn: () => window.open(m._item.url, '_blank', 'noopener,noreferrer'),
       });
     }
     if (prefsDesc.menus.copiar) {
       acciones.push({
         texto: 'Copiar título',
         fn: async () => {
-          try {
-            await navigator.clipboard.writeText(tituloDe(m));
-            toast('Título copiado');
-          } catch (e) { toast('No se pudo copiar el título'); }
+          try { await navigator.clipboard.writeText(tituloDe(m)); toast('Título copiado'); }
+          catch (e) { toast('No se pudo copiar el título'); }
         },
       });
     }
@@ -968,8 +1492,7 @@
       menuTarjeta.append(btn);
     });
     menuTarjeta.hidden = false;
-    const ancho = menuTarjeta.offsetWidth;
-    const alto = menuTarjeta.offsetHeight;
+    const ancho = menuTarjeta.offsetWidth, alto = menuTarjeta.offsetHeight;
     menuTarjeta.style.left = Math.max(12, Math.min(x, innerWidth - ancho - 12)) + 'px';
     menuTarjeta.style.top = Math.max(12, Math.min(y, innerHeight - alto - 12)) + 'px';
     menuTarjeta.querySelector('button:not(:disabled)')?.focus();
@@ -1006,44 +1529,48 @@
   document.addEventListener('scroll', () => cerrarMenuTarjeta(), { passive: true, capture: true });
 
   // --- Datos de prueba (?mock=1, solo localhost) ---
-  function mockAnilist(query, variables = {}) {
-    const en = (h) => Math.floor(Date.now() / 1000) + h * 3600;
-    const mk = (id, t, type, genres, score, horas, extra = {}) => ({
-      id, type, format: type === 'MANGA' ? 'MANGA' : 'TV', countryOfOrigin: type === 'MANGA' ? 'KR' : 'JP',
-      isAdult: false, season: 'WINTER', seasonYear: 2026,
-      averageScore: score, popularity: 1000 - id, genres, tags: extra.tags || [],
-      title: { romaji: t, english: extra.english || t, native: t }, synonyms: extra.synonyms || [],
-      coverImage: { large: '', medium: '' }, startDate: { year: 2026, month: 1, day: 1 },
-      nextAiringEpisode: horas ? { airingAt: en(horas), episode: 5 } : null,
-      siteUrl: 'https://anilist.co/' + (type === 'MANGA' ? 'manga/' : 'anime/') + id,
-    });
-    if (query.includes('media(search: $q')) {
-      return Promise.resolve({ Page: { media: [mk(7, 'Resultado de prueba', 'ANIME', ['Action'], 82)] } });
+  function mockFuente(url) {
+    // Estructuras como las reales (22-12-2026): Manhwaweb responde el
+    // JSON de su API y AnimeAV1 tarjetas <article> con el enlace como
+    // capa vacía sobre la portada.
+    if (url.includes('manhwaweb')) {
+      const ahora = Date.now();
+      return Promise.resolve(JSON.stringify({ manhwas: { manhwas_esp: [
+        { name_manhwa: 'Overgeared', chapter: 310, create: ahora - 2 * 3600e3,
+          img: 'https://img2mw.xyz/manhwas/overgeared/cover_1.webp',
+          id_rel: 'overgeared_1741374576975', _tipo: 'manhwa' },
+        { name_manhwa: 'Kusuriya no Hitorigoto', chapter: 80, create: ahora - 5 * 3600e3,
+          img: 'https://img1mw.xyz/manhwas/kusuriya/cover_1.webp',
+          id_rel: 'kusuriya-no-hitorigoto_123', _tipo: 'manga' },
+        { name_manhwa: 'Tempal: Item no Chikara', chapter: 12.5, create: ahora - 26 * 3600e3,
+          img: 'https://img1mw.xyz/manhwas/tempal/cover_1.webp',
+          id_rel: 'tempal-item-no-chikara_456', _tipo: 'manhwa' },
+      ], _manhwas: [], manhwas_raw: [] } }));
     }
-    if (query.includes('Page(perPage: 5)') || query.includes('Media(id:')) {
-      const out = {};
-      for (const m of query.matchAll(/s(\d+): (Page|Media)/g)) {
-        const j = m[1];
-        const titulo = variables['q' + j] || 'Serie de prueba';
-        const media = mk(100 + Number(j), titulo, 'ANIME', ['Action'], 80, Number(j) === 0 ? 3 : 30);
-        out['s' + j] = m[2] === 'Page' ? { media: [media] } : media;
-      }
-      return Promise.resolve(out);
+    if (url.includes('ejemplo')) {
+      return Promise.resolve(`<html><body><div class="novedad">
+        <a href="https://ejemplo.test/serie/uno/capitulo-7"><img src="https://ejemplo.test/uno.jpg" alt="Serie de ejemplo"><h3>Serie de ejemplo</h3><span>Capítulo 7</span><time>hace 1 hora</time></a></div>
+        <div class="novedad"><a href="https://ejemplo.test/serie/dos/capitulo-3"><h3>Otra de ejemplo</h3><span>Capítulo 3</span></a></div>
+      </body></html>`);
     }
-    const anime = [mk(161645, 'Kusuriya no Hitorigoto', 'ANIME', ['Drama', 'Romance'], 87, 5,
-      { english: 'The Apothecary Diaries', synonyms: ["The Pharmacist's Monologue"] }),
-    mk(1, 'Serie de temporada', 'ANIME', ['Action', 'Fantasy'], 85, 0,
-      { tags: [{ name: 'Isekai', rank: 80 }] }),
-    mk(2, 'Otra serie', 'ANIME', ['Comedy'], 78)];
-    const manga = [mk(3, 'Manhwa de prueba', 'MANGA', ['Action'], 88)];
-    return Promise.resolve({
-      temporada: { media: anime }, proxima: { media: [mk(4, 'Serie que viene', 'ANIME', ['Drama'], 0)] },
-      tendenciasAnime: { media: anime }, tendenciasManga: { media: manga },
-    });
+    const tarjetaAv1 = (slug, ep, titulo, hace) => `<article class="group/item relative">
+      <figure><img src="https://cdn.animeav1.com/thumbnails/1.jpg" alt="backdrop" loading="lazy">
+      <span>hace ${hace}</span><span>65</span></figure>
+      <div>Episodio <span>${ep}</span></div>
+      <header><div>${titulo}</div></header>
+      <a class="absolute inset-0" href="/media/${slug}/${ep}"><span class="sr-only">Ver ${titulo} ${ep}</span></a>
+      </article>`;
+    return Promise.resolve('<html><body>'
+      + tarjetaAv1('tsuihou-sareta-cheat-fuyo-majutsushi-wa-kimama-na-second-life-wo-ouka-suru', 12,
+          'Tsuihou Sareta Cheat Fuyo Majutsushi wa, Saikyou no Boukensha ni Naru', '3 horas')
+      + tarjetaAv1('kusuriya-no-hitorigoto-3rd-season', 8, 'Kusuriya no Hitorigoto 3rd Season', '5 horas')
+      + tarjetaAv1('black-clover-2nd-season', 4, 'Black Clover 2nd Season', 'un día')
+      + tarjetaAv1('serie-nueva', 1, 'Serie Nueva', '2 días')
+      + '</body></html>');
   }
 
   aplicarPrefsDescubrir();
-  aplicarVista();
-  cargarDescubrir();
-  cargarCalendario();
+  pintarMenuFuentes();
+  cargarFuente();
+  cargarMiLista();
 })();

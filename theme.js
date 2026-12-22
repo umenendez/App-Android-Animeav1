@@ -28,7 +28,7 @@
   /*__PURE_START__*/
   var CLAVE = 'animeBibliotecaPrefsV1';
   var PANELES = ['descubrir', 'anime', 'biblioteca'];
-  var SECCIONES = ['calendario', 'paraTi', 'temporada', 'proxima', 'tendenciasAnime', 'tendenciasManga'];
+  var FUENTES = ['animeav1', 'manhwaweb'];
   var ACCIONES = ['actualizar', 'personalizar', 'anime', 'biblioteca'];
   // Ids conocidos de cada panel (los mismos que consumen popup.js y
   // utils.js/biblioteca.js): todo lo demás se descarta al validar.
@@ -87,11 +87,11 @@
       tema: 'auto',
       acento: 'rojo',
       tarjetas: { radio: 12, sombra: true, borde: true },
-      descubrir: { vista: 'todo', secciones: SECCIONES.map(function (id) { return { id: id, activa: true }; }) },
+      descubrir: { fuente: 'animeav1' },
       accionesRapidas: ACCIONES.map(function (id) {
         return { id: id, activa: id === 'actualizar' || id === 'personalizar' };
       }),
-      menus: { contextual: true, anadir: true, anilist: true, copiar: true },
+      menus: { contextual: true, anadir: true, fuente: true, copiar: true },
       atajos: { anterior: 'Control+ArrowLeft', siguiente: 'Control+ArrowRight', personalizacion: 'Control+,' },
       paneles: panelesPorDefecto(),
     };
@@ -458,18 +458,18 @@
         borde: bool(t.borde, d.tarjetas.borde),
       },
       descubrir: {
-        // Vista elegida en el menú superior de Descubrir; las secciones
-        // de ⚙ siguen mandando sobre qué puede verse en «Todo».
-        vista: unoDe(desc.vista,
-          ['todo', 'calendario', 'paraTi', 'temporada', 'proxima', 'tendencias'], 'todo'),
-        secciones: listaOrdenable(desc.secciones, SECCIONES, function () { return true; }),
+        // Fuente inicial de novedades. Las preferencias antiguas de
+        // calendario/temporada se descartan sin perder el resto; una
+        // fuente manual guardada también es válida como inicial.
+        fuente: (typeof desc.fuente === 'string'
+          && /^[a-z0-9-]{1,40}$/i.test(desc.fuente)) ? desc.fuente : d.descubrir.fuente,
       },
       accionesRapidas: listaOrdenable(entrada.accionesRapidas, ACCIONES,
         function (id) { return id === 'actualizar' || id === 'personalizar'; }),
       menus: {
         contextual: bool(menus.contextual, d.menus.contextual),
         anadir: bool(menus.anadir, d.menus.anadir),
-        anilist: bool(menus.anilist, d.menus.anilist),
+        fuente: bool(menus.fuente, bool(menus.anilist, d.menus.fuente)),
         copiar: bool(menus.copiar, d.menus.copiar),
       },
       atajos: atajos,
@@ -595,7 +595,7 @@
   window.AnimeBibliotecaPrefs = {
     CLAVE: CLAVE,
     PANELES: PANELES.slice(),
-    SECCIONES: SECCIONES.slice(),
+    FUENTES: FUENTES.slice(),
     ACCIONES: ACCIONES.slice(),
     ACENTOS: ACENTOS,
     RESERVADOS: RESERVADOS.slice(),

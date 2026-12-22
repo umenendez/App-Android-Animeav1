@@ -1,16 +1,25 @@
-# AnimeAV1 Biblioteca 1.2.0
+# AnimeAV1 Biblioteca 1.3.1
 
 Una sola PWA instalable con tres paneles, en este orden al deslizar:
 
-1. **Descubrir y calendario** — temporada actual y próxima, tendencias de
-   anime y manga/manhwa (datos públicos de AniList, sin cuenta ni claves),
-   recomendaciones según tus notas y géneros de AnimeAV1, y calendario con
-   el próximo capítulo de las series que sigues. Arriba, un menú elige qué
-   ver (Todo, Calendario, Para ti, Temporada, Próxima, Tendencias) y
-   recuerda tu elección. Los nombres son los de AnimeAV1 (romaji o el que
-   tengas en tu lista) y el botón «+» de cada tarjeta deja elegir a qué
-   lista añadirla como «Por ver», recordando la última usada para anime y
-   para manga/manhwa/novela.
+1. **Descubrir** — últimas novedades por fuente, cada una en su pestaña:
+   **AnimeAV1** (últimos episodios de animeav1.com) y **Manhwaweb**
+   (últimos capítulos; su portada es una SPA sin tarjetas en el HTML,
+   así que se lee la misma API pública JSON que usa su web,
+   `api.manhwaweb.com/latest/new-manhwa`, solo la lista «Principal»).
+   Ninguna de las dos da CORS, así que ambas se leen a través del proxy
+   de tu Worker de Cloudflare: **para Manhwaweb hace falta redesplegar
+   `worker-completo.js`** (v1.3.1 añade manhwaweb.com a su lista
+   blanca); sin redesplegar, AnimeAV1 sigue funcionando y Manhwaweb
+   avisa de que el Worker no está actualizado. Con «＋ Fuente» puedes añadir tus
+   propias fuentes con nombre, URL de novedades, tipo y una receta de
+   selectores CSS (cada novedad, título, enlace, portada, capítulo y
+   cuándo) con prueba previa; se guardan en este dispositivo, se pueden
+   editar, borrar y reordenar (≣) y viajan con el JSON de ajustes.
+   Cada tarjeta lleva portada, título, episodio/capítulo y «hace X» si la
+   fuente lo da; lo que ya tienes sale con ✓ y tu nombre de la lista,
+   las temporadas con «Ya tienes…» y el botón «+» deja elegir a qué
+   lista añadirlo. Sin conexión se ve lo último guardado con su hora.
 2. **AnimeAV1 Tracker** (panel de inicio, el que se abre por defecto) —
    tu lista de siempre: Google Sheets, listas locales, nube D1, enlaces
    públicos y avisos push.
@@ -36,8 +45,7 @@ estático HTTPS) tal cual y funciona.
 ## Personalización
 
 El botón ⚙ abre el diálogo de personalización: orden e inicio de paneles,
-pestañas, gestos, tema, acento, densidad, portadas, tarjetas, secciones y
-menús de Descubrir, y por panel:
+pestañas, gestos, tema, acento, densidad, portadas, tarjetas, fuente inicial y menús de Descubrir, y por panel:
 
 - **Anime**: vista rejilla/lista y columnas (o «como en Opciones de
   Anime», que no pisa tu ajuste local), acciones rápidas de la cabecera
@@ -67,7 +75,7 @@ cuentas (Sheets, D1, Drive), no en los archivos de la app:
 2. Sube los archivos nuevos **al mismo sitio** (mismo repositorio/ruta).
    No borres los datos del sitio en el navegador.
 3. Abre la app: el service worker detecta la versión nueva y ofrece
-   «Recargar». La caché de la app pasa a `anime-biblioteca-v6`; las
+   «Recargar». La caché de la app pasa a `anime-biblioteca-v9`; las
    cachés de portadas y tus datos locales no se tocan.
 4. Comprueba lista, biblioteca y personalización. Si algo se ve raro,
    recarga una vez más (puede quedar un panel con la versión anterior
@@ -95,7 +103,7 @@ puedes reimportarlas en cualquier momento.
 ## Privacidad
 
 Ver [PRIVACY.md](PRIVACY.md) (y `privacy.html`, la página enlazada desde
-la app). Resumen: sin analíticas ni publicidad; AniList solo recibe
+la app). Resumen: sin analíticas ni publicidad; cada fuente de Descubrir solo recibe
 consultas públicas; Sheets/Drive/D1/push solo si los activas.
 
 ## Archivos
@@ -104,14 +112,18 @@ consultas públicas; Sheets/Drive/D1/push solo si los activas.
   diálogo de personalización.
 - `theme.js` — núcleo de personalización compartido (esquema, validación
   y difusión entre paneles).
-- `descubrir.html/css/js` — panel Descubrir (AniList).
+- `descubrir.html/css/js` — panel Descubrir (novedades por fuente).
 - `anime.html`, `popup.js`, `pwa-api.js`, `config.js` — AnimeAV1 Tracker.
 - `biblioteca.html/css/js`, `utils.js`, `pdf.min.js`, `pdf.worker.min.js`
   — Biblioteca (Pdf Reader).
 - `panel-bridge.js` — gesto de borde y mensajes entre paneles.
-- `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v3).
-- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1 (solo si
-  redespliegas tu Worker; para publicar la PWA no hace falta tocar
-  Cloudflare).
+- `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v9).
+- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. En la
+  v1.3.1 **sí hay que redesplegarlo** (pegar `worker-completo.js` en tu
+  Worker de Cloudflare y Deploy) para que la pestaña Manhwaweb
+  funcione; tus secrets, D1 y Cron no se tocan. Orden recomendado:
+  primero redespliega el Worker y después sube los archivos de la PWA
+  al mismo repositorio (al revés también vale: hasta redesplegar,
+  Manhwaweb solo mostrará el aviso de Worker sin actualizar).
 - `tests/` — tests con Node: `node --test tests/anime-datos.test.mjs
   tests/biblioteca-datos.test.mjs tests/shell-descubrir.test.mjs`.

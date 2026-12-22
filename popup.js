@@ -134,6 +134,7 @@ function esEscrituraSync(tipo) {
   ].includes(t);
 }
 
+let estadoSyncBase = "cargando"; // cargando | ok | sin-sesion | error
 function pintarEstadoSync() {
   const elSync = $("estadoSync");
   if (!elSync) return;
@@ -147,6 +148,15 @@ function pintarEstadoSync() {
     titulo = sinConexion
       ? "Sin conexión: hay cambios pendientes de sincronizar"
       : "Error de sincronización: el último cambio no se pudo guardar";
+  } else if (estadoSyncBase === "sin-sesion") {
+    estado = "error";
+    titulo = "Sin sesión: inicia sesión con Google para sincronizar tu lista";
+  } else if (estadoSyncBase === "cargando") {
+    estado = "sincronizando";
+    titulo = "Cargando tu lista…";
+  } else if (estadoSyncBase === "error") {
+    estado = "error";
+    titulo = "No se pudo cargar tu lista";
   } else {
     estado = "ok";
     titulo = "Sincronizado";
@@ -5455,7 +5465,13 @@ async function cargarNubePanel() {
   if (!est?.sesion) {
     nubeAccionesEl.hidden = true;
     const cont = el("div", { className: "nube-boton-google" });
-    nubeSesionEl.append(el("p", { className: "nube-ayuda", textContent: "Inicia sesión con Google para usar las listas en la nube." }), cont);
+    // La sesión de la lista (Sheets) y la de listas en la nube (D1) son
+    // autorizaciones distintas: si la lista ya sincroniza, no se dice
+    // «inicia sesión» como si no hubiera ninguna.
+    const listaConSesion = !["sin-sesion", "cargando", "error"].includes(estadoSyncBase);
+    nubeSesionEl.append(el("p", { className: "nube-ayuda", textContent: listaConSesion
+      ? "Tu lista ya está sincronizada con tu cuenta. Para ver y usar además las listas en la nube, autoriza ese acceso con Google:"
+      : "Inicia sesión con Google para usar las listas en la nube." }), cont);
     window.PWA_NUBE.renderBoton(
       cont,
       () => { toast("Sesión iniciada"); cargarNubePanel(); cargarListasPanel(); },
@@ -6305,10 +6321,13 @@ async function cargarInterno(opciones = {}) {
         el("button", { className: "btn", textContent: "Cambiar de hoja", onclick: () => setHerramientas(true, "datos") }));
     }
     errorEl.hidden = false;
+    estadoSyncBase = hayQueIniciarSesion ? "sin-sesion" : "error";
+    pintarEstadoSync();
     mostrarRecuperacion(res?.recuperacion || recuperacionConfig);
     return;
   }
 
+  estadoSyncBase = "ok"; pintarEstadoSync();
   if (!mostrarRecuperacion(res.recuperacion || recuperacionConfig)) mostrarSync("");
   if (res.nube?.pendiente) esperarSyncNube(res.nube.id); else avisoNube(res.nube);
   sincronizarVinculoSilencioso();

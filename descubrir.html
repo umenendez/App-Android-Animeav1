@@ -4,67 +4,106 @@
 <meta charset="UTF-8" />
 <meta name="color-scheme" content="light dark" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://s4.anilist.co; connect-src 'self' https://graphql.anilist.co; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f2fa" />
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0e1a" />
-<title>Descubrir y calendario</title>
+<title>Descubrir · Últimas novedades</title>
 <script src="theme.js"></script>
+<script src="config.js"></script>
 <link rel="stylesheet" href="descubrir.css" />
 </head>
 <body>
 <header class="cabecera">
   <h1>Descubrir</h1>
-  <input id="buscador" type="search" placeholder="Buscar anime o manga…" aria-label="Buscar anime o manga" autocomplete="off" enterkeyhint="search" />
+  <input id="buscador" type="search" placeholder="Filtrar en esta fuente…" aria-label="Filtrar novedades de esta fuente" autocomplete="off" enterkeyhint="search" />
   <div id="accionesRapidas">
-    <button type="button" id="btnActualizar" class="icon-btn" data-accion="actualizar" aria-label="Actualizar datos">⟳</button>
+    <button type="button" id="btnActualizar" class="icon-btn" data-accion="actualizar" aria-label="Actualizar novedades">⟳</button>
+    <button type="button" id="btnGestionFuentes" class="icon-btn" aria-label="Gestionar fuentes">≣</button>
     <button type="button" id="btnPersonalizarDesc" class="icon-btn" data-accion="personalizar" aria-label="Personalizar la app">⚙</button>
     <button type="button" id="btnIrAnime" class="icon-btn" data-accion="anime" aria-label="Ir a mi lista de Anime" hidden>☰</button>
     <button type="button" id="btnIrBiblioteca" class="icon-btn" data-accion="biblioteca" aria-label="Ir a Biblioteca" hidden>▣</button>
   </div>
 </header>
-<nav id="menuVista" aria-label="Qué ver en Descubrir">
-  <div class="segmentado" role="tablist" aria-label="Sección de Descubrir">
-    <button type="button" role="tab" data-vista="todo" aria-selected="true" class="activo">Todo</button>
-    <button type="button" role="tab" data-vista="calendario" aria-selected="false">Calendario</button>
-    <button type="button" role="tab" data-vista="paraTi" aria-selected="false">Para ti</button>
-    <button type="button" role="tab" data-vista="temporada" aria-selected="false">Temporada</button>
-    <button type="button" role="tab" data-vista="proxima" aria-selected="false">Próxima</button>
-    <button type="button" role="tab" data-vista="tendencias" aria-selected="false">Tendencias</button>
-  </div>
-</nav>
-<nav id="filtros" aria-label="Filtros">
-  <button type="button" class="chip activo" data-tipo="TODO" aria-pressed="true">Todo</button>
-  <button type="button" class="chip" data-tipo="ANIME" aria-pressed="false">Anime</button>
-  <button type="button" class="chip" data-tipo="MANGA" aria-pressed="false">Manga</button>
-  <label class="genero-label" for="genero">Género</label>
-  <select id="genero"><option value="">Todos</option></select>
+<nav id="menuVista" aria-label="Fuente de novedades">
+  <div id="menuFuentes" class="segmentado" role="tablist" aria-label="Fuentes"></div>
 </nav>
 <p id="estado" role="status" aria-live="polite"></p>
+<p id="avisoLista" class="aviso-lista" role="alert" hidden>Tu lista de Anime no está cargada en este dispositivo, así que Descubrir no puede reconocer lo que ya tienes ni añadir a tus listas. Inicia sesión en el panel Anime y vuelve aquí.</p>
 <main id="contenido">
-  <section id="sec-calendario" data-sec="calendario" aria-labelledby="titCalendario">
-    <h2 id="titCalendario">Próximos capítulos</h2>
-    <p id="calendarioNota" class="nota-seccion" hidden></p>
-    <div id="calendario" class="calendario"><p class="vacio">Cargando tu calendario…</p></div>
+  <section aria-labelledby="titFuente">
+    <h2 id="titFuente">Últimas novedades</h2>
+    <div id="novedades" class="rejilla"><p class="vacio">Cargando novedades…</p></div>
   </section>
-  <section id="sec-para-ti" data-sec="paraTi" aria-labelledby="titParaTi" hidden>
-    <h2 id="titParaTi">Para ti</h2>
-    <div id="paraTi" class="rejilla"></div>
-  </section>
-  <section id="sec-busqueda" aria-labelledby="titBusqueda" hidden>
-    <h2 id="titBusqueda">Resultados</h2>
-    <div id="busqueda" class="rejilla"></div>
-  </section>
-  <section data-sec="temporada" aria-labelledby="titTemporada"><h2 id="titTemporada">Temporada actual</h2><div id="temporada" class="rejilla"></div></section>
-  <section data-sec="proxima" aria-labelledby="titProxima"><h2 id="titProxima">Próxima temporada</h2><div id="proxima" class="rejilla"></div></section>
-  <section data-sec="tendenciasAnime" aria-labelledby="titTendAnime"><h2 id="titTendAnime">Tendencias de anime</h2><div id="tendenciasAnime" class="rejilla"></div></section>
-  <section data-sec="tendenciasManga" aria-labelledby="titTendManga"><h2 id="titTendManga">Manga y manhwa en tendencia</h2><div id="tendenciasManga" class="rejilla"></div></section>
-  <p class="creditos">Datos de AniList. Sin cuenta ni claves; solo se envían los títulos de tu lista para buscar su próximo capítulo.</p>
+  <p class="creditos">Novedades leídas de cada fuente (AnimeAV1 y Manhwaweb a través de tu Worker de Cloudflare, porque no dan CORS). Si una fuente cambia su página o bloquea la lectura, Descubrir te lo dirá y podrás abrirla o ajustar su receta.</p>
 </main>
 <dialog id="selectorLista" aria-labelledby="selectorTitulo">
   <h2 id="selectorTitulo">Añadir a…</h2>
   <p id="selectorObra" class="selector-obra"></p>
   <div id="selectorListas" class="selector-listas"></div>
   <button type="button" id="selectorCancelar" class="selector-cancelar">Cancelar</button>
+</dialog>
+<dialog id="vincularDialogo" aria-labelledby="vincularTitulo">
+  <h2 id="vincularTitulo">¿Ya la tienes?</h2>
+  <p id="vincularObra" class="selector-obra"></p>
+  <input id="vincularBuscador" type="search" placeholder="Buscar en tus listas…" aria-label="Buscar en tus listas" autocomplete="off" />
+  <div id="vincularListas" class="selector-listas"></div>
+  <button type="button" id="vincularCancelar" class="selector-cancelar">Cancelar</button>
+</dialog>
+<dialog id="fuenteDialogo" aria-labelledby="fuenteTituloDialogo">
+  <h2 id="fuenteTituloDialogo">Añadir fuente</h2>
+  <p class="selector-obra">Página pública de novedades de la fuente. La receta dice qué parte de la página es cada novedad; usa «Probar» antes de guardar.</p>
+  <label class="fuente-campo">Nombre
+    <input id="fuenteNombre" type="text" placeholder="Ej.: Mi fuente" autocomplete="off" />
+  </label>
+  <label class="fuente-campo">URL de novedades
+    <input id="fuenteUrl" type="url" placeholder="https://ejemplo.com/novedades" autocomplete="off" />
+  </label>
+  <label class="fuente-campo">Tipo
+    <select id="fuenteTipo">
+      <option value="ANIME">Anime</option>
+      <option value="MANGA">Manga</option>
+      <option value="MANHWA" selected>Manhwa</option>
+      <option value="NOVELA">Novela</option>
+    </select>
+  </label>
+  <fieldset class="fuente-receta">
+    <legend>Receta (selectores CSS, opcionales)</legend>
+    <label class="fuente-campo">Cada novedad
+      <input id="recetaItem" type="text" placeholder=".novedad, article, li" autocomplete="off" />
+    </label>
+    <label class="fuente-campo">Título
+      <input id="recetaTitulo" type="text" placeholder="h3, .titulo" autocomplete="off" />
+    </label>
+    <label class="fuente-campo">Enlace
+      <input id="recetaEnlace" type="text" placeholder="a" autocomplete="off" />
+    </label>
+    <label class="fuente-campo">Portada
+      <input id="recetaPortada" type="text" placeholder="img" autocomplete="off" />
+    </label>
+    <label class="fuente-campo">Capítulo
+      <input id="recetaCapitulo" type="text" placeholder=".capitulo" autocomplete="off" />
+    </label>
+    <label class="fuente-campo">Cuándo
+      <input id="recetaCuando" type="text" placeholder="time, .fecha" autocomplete="off" />
+    </label>
+  </fieldset>
+  <p id="fuentePrueba" class="fuente-prueba" role="status"></p>
+  <p id="fuenteError" class="fuente-error" role="alert"></p>
+  <div class="fuente-botones">
+    <button type="button" id="fuenteProbar" class="selector-cancelar">Probar</button>
+    <button type="button" id="fuenteGuardar" class="fuente-guardar">Guardar fuente</button>
+    <button type="button" id="fuenteBorrar" class="selector-cancelar peligro" hidden>Borrar</button>
+    <button type="button" id="fuenteCancelar" class="selector-cancelar">Cancelar</button>
+  </div>
+</dialog>
+<dialog id="gestionDialogo" aria-labelledby="gestionTitulo">
+  <h2 id="gestionTitulo">Fuentes de Descubrir</h2>
+  <p class="selector-obra">Orden de las pestañas y fuentes manuales. Las de por defecto no se pueden borrar.</p>
+  <div id="gestionListas" class="selector-listas"></div>
+  <div class="fuente-botones">
+    <button type="button" id="gestionAnadir" class="fuente-guardar">＋ Añadir fuente</button>
+    <button type="button" id="gestionCerrar" class="selector-cancelar">Cerrar</button>
+  </div>
 </dialog>
 <div id="menuTarjeta" role="menu" aria-label="Acciones de la tarjeta" hidden></div>
 <div id="toast" role="status" aria-live="polite" hidden></div>

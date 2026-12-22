@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="color-scheme" content="light dark" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="description" content="Descubrir y calendario, tu lista de AnimeAV1 y tu biblioteca de manga en PDF, en una sola app." />
+<meta name="description" content="Descubrir: últimas novedades, tu lista de AnimeAV1 y tu biblioteca de manga en PDF, en una sola app." />
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f2fa" />
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0e1a" />
@@ -35,7 +35,7 @@
 <main id="viewport">
   <div id="track">
     <section class="panel" id="panel-descubrir" role="tabpanel" aria-labelledby="tab-descubrir">
-      <iframe id="frame-descubrir" title="Descubrir y calendario" data-src="descubrir.html"></iframe>
+      <iframe id="frame-descubrir" title="Descubrir: últimas novedades" data-src="descubrir.html"></iframe>
       <div class="cargando" hidden>
         <span>Cargando Descubrir…</span>
         <button type="button" class="reintentar" hidden>Reintentar</button>
@@ -72,7 +72,7 @@
 <dialog id="personalizacion" aria-labelledby="persTitulo">
   <div class="pers-cabecera">
     <h2 id="persTitulo">Personalizar</h2>
-    <span class="pers-nota">AnimeAV1 Biblioteca 1.2.0</span>
+    <span class="pers-nota">AnimeAV1 Biblioteca 1.3.1</span>
     <button type="button" id="persCerrar" class="nav-btn" aria-label="Cerrar personalización">✕</button>
   </div>
   <p class="pers-nota">Los cambios se aplican al momento y se guardan en este dispositivo. No tocan tu lista ni tu biblioteca.</p>
@@ -165,8 +165,13 @@
 
     <fieldset id="pers-descubrir">
       <legend>Descubrir</legend>
-      <h3>Secciones (orden y visibilidad)</h3>
-      <ul id="persSecciones" class="pers-lista"></ul>
+      <label class="pers-fila">Fuente inicial
+        <select id="persFuenteInicial">
+          <option value="animeav1">AnimeAV1</option>
+          <option value="manhwaweb">Manhwaweb</option>
+        </select>
+      </label>
+      <p class="pers-nota">Las fuentes manuales se añaden, ordenan y editan desde Descubrir (botón «＋ Fuente» y ≣).</p>
       <h3>Acciones rápidas de la cabecera</h3>
       <ul id="persAcciones" class="pers-lista"></ul>
     </fieldset>
@@ -226,7 +231,7 @@
       <legend>Menús de Descubrir</legend>
       <label class="pers-check"><input type="checkbox" id="persMenuContextual" /> Menú al pulsar una tarjeta de Descubrir (botón ⋯ o clic derecho)</label>
       <label class="pers-check"><input type="checkbox" id="persMenuAnadir" /> Acción «Añadir a mi lista»</label>
-      <label class="pers-check"><input type="checkbox" id="persMenuAnilist" /> Acción «Abrir en AniList»</label>
+      <label class="pers-check"><input type="checkbox" id="persMenuFuente" /> Acción «Abrir en la fuente»</label>
       <label class="pers-check"><input type="checkbox" id="persMenuCopiar" /> Acción «Copiar título»</label>
     </fieldset>
 
