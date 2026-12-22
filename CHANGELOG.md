@@ -1,5 +1,46 @@
 # Cambios
 
+## 1.5.0 — diciembre de 2026
+
+Tanda «Anime y push» del plan de mejoras, más recargar deslizando
+hacia abajo. Sin cambios de formato incompatibles y sin redesplegar
+el Worker.
+
+- **Órdenes nuevos en Anime.** El selector añade «Título: A → Z»,
+  «Título: Z → A», «Recientes primero» (última actividad en este
+  dispositivo: guardar un cambio u abrir el siguiente capítulo; sin
+  actividad, las añadidas después primero) y «Con capítulo nuevo
+  primero» (confirmados arriba, luego el resto). Los de nota y la
+  preferencia guardada se conservan; las colecciones ordenan por su
+  representante y el orden es estable con 490 series.
+- **Siguiente capítulo solo si está confirmado.** El ⏭ ya no se
+  ofrece a ciegas en AnimeAV1 cuando la ficha no se pudo leer: solo
+  aparece si la ficha lista ese capítulo o la fuente externa confirma
+  que existe. Si no se pudo comprobar sale un ↻ discreto para
+  reintentar (también «Comprobar capítulo nuevo» en el menú); si aún
+  no está publicado, no sale nada. Al abrir el siguiente se invalida
+  la caché del próximo y se refresca el contador de avisos. Las
+  consultas tienen timeout y las cachés caducan y se podan.
+- **Push que dice la verdad.** El ajuste muestra el registro real:
+  sin registrar, registrando, activas y registradas en el Worker con
+  última sincronización y series seguidas, suscripción local sin
+  confirmar por el Worker, permiso denegado, no compatible y
+  suscripción caducada/revocada. Botones de prueba con su resultado,
+  «Re-sincronizar series» y desactivar de verdad (baja en navegador y
+  Worker, avisando si el Worker no confirma). Avisa si hay más de 200
+  series seguidas o series en «Viendo» sin seguimiento push, y aclara
+  que los avisos dependen del cron del Worker, que la app no puede
+  comprobar desde aquí.
+- **Recargar deslizando hacia abajo.** Estando arriba del todo,
+  tirar hacia abajo muestra el indicador Aurora y al soltar recarga
+  solo el panel activo: Anime sincroniza la lista, Descubrir la
+  fuente activa y Biblioteca Drive, sin recargar la PWA ni perder lo
+  pintado si falla o no hay red. No se activa a mitad de scroll, en
+  el lector PDF, diálogos ni campos de texto, y no choca con el
+  swipe entre paneles. Se desactiva en ⚙ → Navegación.
+- Versión visible 1.5.0 y caché del service worker
+  `anime-biblioteca-v13`. **No hace falta redesplegar el Worker.**
+
 ## 1.4.1 — diciembre de 2026
 
 Auditoría completa de la v1.4.0: correcciones de errores confirmados,

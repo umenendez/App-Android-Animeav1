@@ -353,6 +353,174 @@ function normalizar(s) {
   return v;
 }
 
+/*__V15_PURE_START__*/
+// Funciones puras (sin DOM ni localStorage) de la v1.5: orden de la lista,
+// estado del capítulo siguiente y texto del estado push. Se pueden extraer
+// entre estos marcadores y probar tal cual con Node.
+const ORDENES_LISTA = ["score-desc", "score-asc", "title-asc", "title-desc", "recientes", "pendientes"];
+function normalizarTituloOrden(s) {
+  return String(s || "").normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+}
+function claveActividadSerie(serie) {
+  const url = String(serie?.url || "").trim();
+  if (url) return url;
+  const titulo = normalizarTituloOrden(serie?.title).replace(/\s+/g, " ").trim();
+  return titulo ? `titulo:${titulo}` : "";
+}
+// Claves ya resueltas de un elemento (serie o colección representante):
+// { nota, pendiente, actividad, titulo, tituloNorm, row, posicion }.
+// `ctx` puede ser una función item->claves o un objeto { a, b } con las
+// claves de cada lado; sin ctx se leen del propio elemento (nota desde
+// `nota` o desde `score`, título desde `titulo` o `title`).
+function clavesOrdenPuras(item, ctx, lado) {
+  let c = null;
+  if (typeof ctx === "function") c = ctx(item);
+  else if (ctx && typeof ctx === "object" && (ctx.a || ctx.b)) c = ctx[lado];
+  const fuente = c && typeof c === "object" ? { ...item, ...c } : (item || {});
+  let nota = fuente.nota;
+  if (nota === undefined) {
+    const n = parseFloat(String(fuente.score ?? "").replace(",", "."));
+    nota = Number.isFinite(n) && n > 0 ? Math.min(10, n) : null;
+  }
+  const titulo = String(fuente.titulo ?? fuente.title ?? "");
+  const actividad = Number(fuente.actividad);
+  const row = Number(fuente.row);
+  const posicion = Number(fuente.posicion);
+  return {
+    nota: Number.isFinite(nota) ? nota : null,
+    pendiente: !!fuente.pendiente,
+    actividad: Number.isFinite(actividad) && actividad > 0 ? actividad : null,
+    titulo,
+    tituloNorm: typeof fuente.tituloNorm === "string" ? fuente.tituloNorm : normalizarTituloOrden(titulo),
+    row: Number.isFinite(row) ? row : null,
+    posicion: Number.isFinite(posicion) ? posicion : 0,
+  };
+}
+function compararRecientesPuro(a, b) {
+  if (a.actividad !== null || b.actividad !== null) {
+    if (a.actividad === null) return 1; // con actividad registrada, primero
+    if (b.actividad === null) return -1;
+    if (a.actividad !== b.actividad) return b.actividad - a.actividad;
+  } else if (a.row !== null || b.row !== null) {
+    // Sin actividad: las añadidas después van en filas más altas.
+    const d = (b.row ?? -Infinity) - (a.row ?? -Infinity);
+    if (d) return d;
+  }
+  if (a.row !== null && b.row !== null && a.row !== b.row) return b.row - a.row;
+  return a.posicion - b.posicion;
+}
+function compararOrden(orden, itemA, itemB, ctx) {
+  const a = clavesOrdenPuras(itemA, ctx, "a");
+  const b = clavesOrdenPuras(itemB, ctx, "b");
+  switch (orden) {
+    case "score-desc":
+    case "score-asc": {
+      if (a.nota === null) return b.nota === null ? a.posicion - b.posicion : 1; // sin nota, al final en ambos sentidos
+      if (b.nota === null) return -1;
+      const d = orden === "score-desc" ? b.nota - a.nota : a.nota - b.nota;
+      return d || a.posicion - b.posicion;
+    }
+    case "title-asc":
+    case "title-desc": {
+      const d = a.tituloNorm.localeCompare(b.tituloNorm, "es");
+      return (orden === "title-asc" ? d : -d) || a.posicion - b.posicion;
+    }
+    case "recientes":
+      return compararRecientesPuro(a, b);
+    case "pendientes": {
+      if (a.pendiente !== b.pendiente) return a.pendiente ? -1 : 1;
+      return compararRecientesPuro(a, b);
+    }
+    default:
+      return a.posicion - b.posicion;
+  }
+}
+// ¿Hay capítulo siguiente confirmado? Solo se ofrece abrirlo si está
+// confirmado; sin comprobar se ofrece reintentar, nunca abrir a ciegas.
+function estadoSiguienteCapitulo({ status, sig, esFuenteExterna, existeFuente, max, n } = {}) {
+  if (status !== "-" || !sig) return { estado: "sin-siguiente", mostrar: false };
+  if (esFuenteExterna) {
+    if (existeFuente === true) return { estado: "confirmado", mostrar: true };
+    if (existeFuente === false) return { estado: "no-publicado", mostrar: false };
+    return { estado: "sin-comprobar", mostrar: false };
+  }
+  if (Number.isFinite(max) && Number.isFinite(n)) {
+    return n <= max
+      ? { estado: "confirmado", mostrar: true }
+      : { estado: "no-publicado", mostrar: false };
+  }
+  return { estado: "sin-comprobar", mostrar: false };
+}
+// Texto honesto del estado push a partir de PUSH_ESTADO. `extra`:
+// { registrando, nombreLista, aviso } (aviso = texto breve ya calculado).
+// Nunca dice «activas» a secas si el Worker no confirma el registro, y
+// nunca incluye endpoints ni claves.
+function textoEstadoPush(r, extra = {}) {
+  const aviso = extra?.aviso ? ` ${extra.aviso}` : "";
+  if (extra?.registrando) return "Registrando las notificaciones en este dispositivo y en el Worker…";
+  if (!r) return "No se pudo comprobar el estado de las notificaciones.";
+  if (r.soportado === false) {
+    return "Este navegador no admite notificaciones push (en iPhone, solo con la app añadida a la pantalla de inicio).";
+  }
+  if (!r.ok) return "No se pudo comprobar el estado de las notificaciones.";
+  if (r.caducado) {
+    return `La suscripción de este dispositivo caducó o fue revocada: vuelve a activar las notificaciones para registrarla de nuevo.${aviso}`;
+  }
+  if (r.permiso === "denied" && !r.activo) {
+    return "Bloqueadas en el navegador: permítelas en los ajustes del sitio y vuelve a activarlas.";
+  }
+  if (!r.activo) return "Desactivadas.";
+  const lista = extra?.nombreLista ? ` · se sigue la lista «${extra.nombreLista}»` : "";
+  if (r.registradoWorker === false || r.errorWorker) {
+    const detalle = r.errorWorker ? ` (${String(r.errorWorker).slice(0, 160)})` : "";
+    return `⚠ Suscripción guardada en este dispositivo, pero el Worker no confirma el registro${detalle}: los avisos pueden no llegar. Pulsa «Re-sincronizar series» o desactiva y vuelve a activar.${lista}${aviso}`;
+  }
+  if (r.registradoWorker === true) {
+    const ts = Number(r.ultimaSync);
+    const cuando = Number.isFinite(ts) && ts > 0
+      ? `última sincronización: ${new Date(ts).toLocaleString("es-ES")}`
+      : "aún sin sincronización registrada";
+    const series = Number.isFinite(Number(r.series)) && r.series !== null && r.series !== undefined
+      ? ` · ${Number(r.series)} ${Number(r.series) === 1 ? "serie seguida" : "series seguidas"}`
+      : "";
+    return `Activas y registradas en el Worker · ${cuando}${series}${lista}.${aviso}`;
+  }
+  return `Suscripción guardada en este dispositivo; el Worker aún no ha confirmado el registro, así que los avisos pueden no llegar. Pulsa «Re-sincronizar series» para comprobarlo.${lista}${aviso}`;
+}
+/*__V15_PURE_END__*/
+
+// --- Actividad reciente (orden «Recientes primero») ---------------------------
+// Mapa local { clave: ts } con la última vez que se tocó cada serie en este
+// dispositivo (guardar un cambio u abrir el siguiente capítulo). Sin
+// actividad se desempata por fila descendente en compararOrden.
+let actividadSeriesCache = null;
+function cargarActividadSeries() {
+  if (actividadSeriesCache) return actividadSeriesCache;
+  let mapa = {};
+  try {
+    const bruto = JSON.parse(localStorage.getItem("actividadSeries") || "{}");
+    if (bruto && typeof bruto === "object" && !Array.isArray(bruto)) mapa = bruto;
+  } catch (e) {}
+  actividadSeriesCache = mapa;
+  return mapa;
+}
+function registrarActividad(serie) {
+  const clave = claveActividadSerie(serie);
+  if (!clave) return;
+  const mapa = cargarActividadSeries();
+  mapa[clave] = Date.now();
+  const claves = Object.keys(mapa);
+  if (claves.length > 1000) {
+    claves.sort((x, y) => (Number(mapa[y]) || 0) - (Number(mapa[x]) || 0))
+      .slice(1000).forEach((k) => delete mapa[k]); // se quedan las ~1000 más recientes
+  }
+  try { localStorage.setItem("actividadSeries", JSON.stringify(mapa)); } catch (e) {}
+}
+function actividadDeSerie(serie) {
+  const ts = Number(cargarActividadSeries()[claveActividadSerie(serie)]);
+  return Number.isFinite(ts) && ts > 0 ? ts : null;
+}
+
 // --- Aviso temporal ----------------------------------------------------------
 
 const toastEl = $("toast");
@@ -1362,7 +1530,9 @@ function cargarFiltros() {
     if (f) {
       filtroEstado = f.estado ?? "-";
       filtroGeneros = new Set(Array.isArray(f.generos) ? f.generos : (f.genero ? [f.genero] : []));
-      ordenEl.value = f.orden || "";
+      // Solo órdenes conocidos: una preferencia antigua o corrupta no deja
+      // el selector en un valor sin opción (score-desc/score-asc se conservan).
+      ordenEl.value = ORDENES_LISTA.includes(f.orden) ? f.orden : "";
       filtroPendientes = !!f.pendientes;
     }
   } catch (e) {}
@@ -1951,6 +2121,10 @@ function inicializarToolbar() {
   llenarSelect(ordenEl, "Sin ordenar", [
     { value: "score-desc", label: "Nota: mayor a menor" },
     { value: "score-asc", label: "Nota: menor a mayor" },
+    { value: "title-asc", label: "Título: A → Z" },
+    { value: "title-desc", label: "Título: Z → A" },
+    { value: "recientes", label: "Recientes primero" },
+    { value: "pendientes", label: "Con capítulo nuevo primero" },
   ]);
   cargarFiltros();
   ordenEl.addEventListener("change", () => { guardarFiltros(); render(); });
@@ -2078,10 +2252,31 @@ function renderPanelGeneros() {
 }
 
 // --- ¿Existe el capítulo siguiente? ------------------------------------------------
-// El botón ⏭ solo se muestra si la ficha de la serie lista ese capítulo. Si no se puede
-// comprobar (sin conexión, la ficha no lista capítulos), se muestra como antes.
-let epsCache = {}; // slug -> { max: número | null, ts }
+// El botón ⏭ solo se muestra si el capítulo siguiente está CONFIRMADO (la
+// ficha de AnimeAV1 lo lista o la fuente externa confirma que existe). Si
+// no se puede comprobar se muestra un ↻ discreto para reintentar, y si se
+// sabe que no está publicado no se muestra nada (ver estadoSiguienteCapitulo).
+let epsCache = {}; // slug -> { max: número | null, emision, ts, err? }
 try { epsCache = JSON.parse(localStorage.getItem("epsDisponibles") || "{}") || {}; } catch (e) {}
+if (!epsCache || typeof epsCache !== "object" || Array.isArray(epsCache)) epsCache = {};
+// Poda por antigüedad y tamaño al guardar: las cachés de capítulos no deben
+// crecer sin control en localStorage.
+function podarCacheCapitulos(cache, { maxEntradas, conservar, maxEdadMs }) {
+  const ahora = Date.now();
+  for (const k of Object.keys(cache)) {
+    const ts = Number(cache[k]?.ts);
+    if (!Number.isFinite(ts) || ahora - ts > maxEdadMs) delete cache[k];
+  }
+  const claves = Object.keys(cache);
+  if (claves.length > maxEntradas) {
+    claves.sort((a, b) => (Number(cache[b]?.ts) || 0) - (Number(cache[a]?.ts) || 0))
+      .slice(conservar).forEach((k) => delete cache[k]);
+  }
+}
+function guardarEpsCache() {
+  podarCacheCapitulos(epsCache, { maxEntradas: 800, conservar: 600, maxEdadMs: 30 * 864e5 });
+  try { localStorage.setItem("epsDisponibles", JSON.stringify(epsCache)); } catch (e) {}
+}
 const botonesSiguiente = new Map(); // slug -> Set(funciones que redibujan el botón de esa serie)
 const colaCaps = [];
 const enCaps = new Set();
@@ -2094,9 +2289,15 @@ function slugYNumero(u) {
 // max puede estar caducado: se sigue usando para dibujar mientras se vuelve a consultar
 function capsInfo(slug, n) {
   const c = epsCache[slug];
-  if (!c) return { max: undefined, fresco: false };
-  const ttl = (c.max === null || (n && n > c.max)) ? 30 * 60 * 1000 : 6 * 60 * 60 * 1000; // sin más capítulos: se revisa antes
-  return { max: c.max, fresco: Date.now() - c.ts < ttl };
+  if (!c) return { max: undefined, fresco: false, err: false };
+  // Fallo de consulta: reintento corto. max null (ficha sin capítulos
+  // listados): 10 min. Sin capítulo siguiente publicado: 30 min. Con
+  // capítulos de sobra: 6 h.
+  const ttl = c.err ? 60 * 1000
+    : c.max === null ? 10 * 60 * 1000
+    : (n && n > c.max) ? 30 * 60 * 1000
+    : 6 * 60 * 60 * 1000;
+  return { max: c.max, fresco: Date.now() - c.ts < ttl, err: !!c.err };
 }
 function solicitarCapitulos(slug) {
   if (enCaps.has(slug)) return;
@@ -2110,12 +2311,28 @@ function siguienteConsultaCaps() {
     consultandoCaps++;
     enviarMensaje({ type: "GET_CAPITULOS", slug })
       .then((r) => {
-        epsCache[slug] = { max: r?.ok && Number.isFinite(r.max) ? r.max : null, emision: r?.ok ? (r.emision || null) : null, ts: Date.now() };
-        try { localStorage.setItem("epsDisponibles", JSON.stringify(epsCache)); } catch (e) {}
+        // GET_CAPITULOS puede devolver { ok, max, emision, error? }: con
+        // error (o sin ok) se guarda max null marcado err para reintentar
+        // en 60 s (capsInfo), sin dar el capítulo por no publicado.
+        if (r?.ok && !r.error) {
+          epsCache[slug] = { max: Number.isFinite(r.max) ? r.max : null, emision: r.emision || null, ts: Date.now() };
+        } else {
+          const previo = epsCache[slug];
+          epsCache[slug] = { max: Number.isFinite(previo?.max) ? previo.max : null,
+            emision: previo?.emision || null, ts: Date.now(), err: true };
+        }
+        guardarEpsCache();
         (botonesSiguiente.get(slug) || []).forEach((redibujar) => redibujar());
         volverAFiltrarPendientes();
       })
-      .catch(() => {})
+      .catch(() => {
+        const previo = epsCache[slug];
+        epsCache[slug] = { max: Number.isFinite(previo?.max) ? previo.max : null,
+          emision: previo?.emision || null, ts: Date.now(), err: true };
+        guardarEpsCache();
+        (botonesSiguiente.get(slug) || []).forEach((redibujar) => redibujar());
+        volverAFiltrarPendientes();
+      })
       .finally(() => { consultandoCaps--; enCaps.delete(slug); siguienteConsultaCaps(); });
   }
 }
@@ -2144,7 +2361,7 @@ function prepararPendientes() {
 let tmrPendientes = null;
 function volverAFiltrarPendientes() { // llega una respuesta: se repinta (agrupando las que llegan juntas)
   actualizarContadorAvisos();
-  if (!pendientesActivo()) return;
+  if (!pendientesActivo() && ordenEl.value !== "pendientes") return;
   clearTimeout(tmrPendientes);
   tmrPendientes = setTimeout(render, 200);
 }
@@ -2178,16 +2395,34 @@ if (ES_EXTENSION) { // la fuente de verdad es el segundo plano (el popup no pued
 // Las envía el Worker (tarea programada) cuando sale un capítulo nuevo de una serie en «Viendo». Aquí solo se activan y se
 // le pasa al Worker qué series sigues y por qué capítulo vas (no puede leer tu Google Sheet). El seguimiento queda ligado a
 // la lista que estaba activa al activarlo: al cambiar de lista no se mezclan las series (ni se vacía el seguimiento).
-function seriesParaPush() {
+const TOPE_SERIES_PUSH = 200;
+function mapaSeriesParaPush() {
   const porSlug = new Map();
   for (const a of todosLosAnimes) {
-    if (a.status !== "-") continue;
+    if (a.status !== "-" || esGrupo(a)) continue;
     const inf = infoUltimo(a.lastEpisodeUrl);
     if (!inf || !/^[a-z0-9-]{1,80}$/.test(inf.slug)) continue;
     const previa = porSlug.get(inf.slug);
     if (!previa || inf.n > previa.visto) porSlug.set(inf.slug, { slug: inf.slug, titulo: String(a.title || inf.slug).slice(0, 80), visto: inf.n });
   }
-  return [...porSlug.values()].slice(0, 200);
+  return porSlug;
+}
+function seriesParaPush() {
+  return [...mapaSeriesParaPush().values()].slice(0, TOPE_SERIES_PUSH);
+}
+// Aviso breve si el seguimiento push no cubre todo «Viendo»: tope de 200 o
+// series sin slug de AnimeAV1 (otra web o sin último capítulo registrado).
+function avisoSeriesPush() {
+  const total = mapaSeriesParaPush().size;
+  const sinSeguimiento = todosLosAnimes.filter((a) => {
+    if (a.status !== "-" || esGrupo(a)) return false;
+    const inf = infoUltimo(a.lastEpisodeUrl);
+    return !inf || !/^[a-z0-9-]{1,80}$/.test(inf.slug);
+  }).length;
+  const partes = [];
+  if (total > TOPE_SERIES_PUSH) partes.push(`Aviso: hay ${total} series en «Viendo» con seguimiento y solo se avisa de las primeras ${TOPE_SERIES_PUSH}.`);
+  if (sinSeguimiento) partes.push(`Aviso: ${sinSeguimiento} ${sinSeguimiento === 1 ? "serie" : "series"} en «Viendo» sin enlace de AnimeAV1 no ${sinSeguimiento === 1 ? "tiene" : "tienen"} seguimiento push.`);
+  return partes.join(" ");
 }
 async function listaActivaInfo() {
   try { const r = await enviarMensaje({ type: "GET_LISTAS" }); const l = r?.listas?.find((x) => x.activa); return l ? { id: l.id, name: l.name || "" } : null; } catch (e) { return null; }
@@ -2195,30 +2430,35 @@ async function listaActivaInfo() {
 let tmrPush = null;
 let pushEnCurso = false;
 let pushReprogramar = false;
+// Devuelve una promesa con el resultado cuando es inmediato (para que la
+// UI pueda decir la verdad); los llamadores automáticos la ignoran.
 function sincronizarPush({ inmediato = false, forzar = false } = {}) {
   const lid = localStorage.getItem("pushListaId");
-  if (!lid) return;
+  if (!lid) return Promise.resolve({ ok: false, omitido: true, error: "PUSH_SIN_SUSCRIPCION" });
   // Solo si la lista seguida es la que está cargada: una lista cargada vacía
   // SÍ limpia el seguimiento; una lista aún sin cargar no pisa nada.
-  if (listaCargadaId !== lid) return;
+  if (listaCargadaId !== lid) return Promise.resolve({ ok: false, omitido: true, error: "PUSH_OTRA_LISTA" });
   clearTimeout(tmrPush);
   const ejecutar = async () => {
-    if (pushEnCurso) { pushReprogramar = true; return; }
-    if (listaCargadaId !== lid || configActual?.listaId !== lid) return; // revalidar justo antes
+    if (pushEnCurso) { pushReprogramar = true; return { ok: false, enCurso: true }; }
+    if (listaCargadaId !== lid || configActual?.listaId !== lid) return { ok: false, omitido: true, error: "PUSH_OTRA_LISTA" }; // revalidar justo antes
     const series = seriesParaPush();
     const hash = JSON.stringify(series);
     const reciente = Date.now() - Number(localStorage.getItem("pushSyncTs") || 0) < 5 * 24 * 3600 * 1000;
-    if (!forzar && reciente && hash === localStorage.getItem("pushSyncHash")) return;
+    if (!forzar && reciente && hash === localStorage.getItem("pushSyncHash")) return { ok: true, sinCambios: true, series: series.length };
     pushEnCurso = true;
     try {
       const r = await enviarMensaje({ type: "PUSH_SINCRONIZAR", series }).catch(() => null);
       if (r?.ok && r.enviado && listaCargadaId === lid) { localStorage.setItem("pushSyncHash", hash); localStorage.setItem("pushSyncTs", String(Date.now())); }
+      return r ? { ...r, series: series.length } : { ok: false, error: "PUSH_SIN_RESPUESTA", series: series.length };
     } finally {
       pushEnCurso = false;
       if (pushReprogramar) { pushReprogramar = false; sincronizarPush(); }
     }
   };
-  if (inmediato) ejecutar(); else tmrPush = setTimeout(ejecutar, 3000);
+  if (inmediato) return ejecutar();
+  tmrPush = setTimeout(ejecutar, 3000);
+  return Promise.resolve({ ok: true, programado: true });
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") sincronizarPush({ inmediato: true }); });
 
@@ -2227,29 +2467,45 @@ function mensajePush(err) {
   if (e === "PUSH_PERMISO_DENEGADO") return "Has bloqueado las notificaciones: permítelas en los ajustes del navegador para este sitio.";
   if (e === "PUSH_NO_SOPORTADO") return "Este navegador no admite notificaciones push.";
   if (e === "PUSH_SIN_SUSCRIPCION") return "Este dispositivo no está suscrito: desactiva y vuelve a activar las notificaciones.";
+  if (e === "PUSH_OTRA_LISTA") return "La lista seguida no es la que está cargada: ábrela o pulsa «Seguir la lista actual».";
+  if (e === "PUSH_SIN_RESPUESTA") return "El Worker no respondió al sincronizar las series.";
   if (/failed to fetch|networkerror|load failed/i.test(e)) return "No se pudo conectar con el Worker.";
   if (/^PUSH_HTTP_404$/.test(e)) return "El Worker no tiene las notificaciones: vuelve a pegar worker-completo.js y pulsa Deploy.";
   return e || "No se pudo completar la operación.";
 }
+let pushRegistrando = false; // mientras PUSH_ACTIVAR está en curso
 async function refrescarPush() {
-  const r = await enviarMensaje({ type: "PUSH_ESTADO" }).catch(() => null);
   const interruptor = $("ajPush"), texto = $("ajPushEstado"), acciones = $("ajPushAcciones"), lista = $("ajPushLista");
-  if (!r?.ok || !r.soportado) {
-    interruptor.checked = false; interruptor.disabled = true; acciones.hidden = true;
-    texto.textContent = "Este navegador no admite notificaciones push (en iPhone, solo con la app añadida a la pantalla de inicio).";
-    return;
+  if (pushRegistrando) {
+    interruptor.disabled = true;
+    texto.textContent = textoEstadoPush(null, { registrando: true });
+    return null;
+  }
+  // PUSH_ESTADO: { ok, soportado, permiso, activo, registradoWorker,
+  // ultimaSync, series, errorWorker, caducado }. Sin endpoints ni claves.
+  const r = await enviarMensaje({ type: "PUSH_ESTADO" }).catch(() => null);
+  if (!r || r.soportado === false || !r.ok) {
+    interruptor.checked = false;
+    interruptor.disabled = r?.soportado === false; // sin respuesta se puede reintentar tocando el interruptor
+    acciones.hidden = true;
+    if (lista) lista.hidden = true;
+    texto.textContent = textoEstadoPush(r);
+    return r;
   }
   interruptor.disabled = false;
-  interruptor.checked = !!r.activo;
+  // Caducada/revocada: interruptor apagado para poder reactivar de un toque.
+  interruptor.checked = !!r.activo && !r.caducado;
   acciones.hidden = !r.activo;
-  if (r.activo) {
-    const nombre = localStorage.getItem("pushListaNombre");
-    const act = await listaActivaInfo();
-    texto.textContent = `Activas en este dispositivo${nombre ? ` · se sigue la lista «${nombre}»` : ""}.`;
+  const nombre = r.activo ? localStorage.getItem("pushListaNombre") : "";
+  texto.textContent = textoEstadoPush(r, {
+    nombreLista: nombre || "",
+    aviso: r.activo ? avisoSeriesPush() : "",
+  });
+  if (lista) {
+    const act = r.activo ? await listaActivaInfo() : null;
     lista.hidden = !(act && act.id !== localStorage.getItem("pushListaId"));
-  } else {
-    texto.textContent = r.permiso === "denied" ? "Bloqueadas en el navegador: permítelas en los ajustes del sitio y vuelve a activarlas." : "Desactivadas.";
   }
+  return r;
 }
 $("ajPush").addEventListener("change", async (e) => {
   const interruptor = e.target, quiere = interruptor.checked;
@@ -2259,37 +2515,70 @@ $("ajPush").addEventListener("change", async (e) => {
       const act = await listaActivaInfo();
       if (!act || listaCargadaId !== act.id) throw new Error("Abre primero una lista: se avisará de sus series en «Viendo».");
       const series = seriesParaPush();
-      const r = await enviarMensaje({ type: "PUSH_ACTIVAR", series });
+      pushRegistrando = true;
+      refrescarPush(); // «Registrando…» mientras dura la activación
+      let r;
+      try { r = await enviarMensaje({ type: "PUSH_ACTIVAR", series }); }
+      finally { pushRegistrando = false; }
       if (!r?.ok) throw new Error(mensajePush(r?.error));
       localStorage.setItem("pushListaId", act.id);
       localStorage.setItem("pushListaNombre", act.name);
       localStorage.setItem("pushSyncHash", JSON.stringify(series));
       localStorage.setItem("pushSyncTs", String(Date.now()));
-      toast("Notificaciones activadas. Prueba a enviarte una para comprobarlo.");
+      toast(r.registradoWorker === false || r.errorWorker
+        ? "Suscripción guardada en este dispositivo, pero el Worker no la confirma: pulsa «Re-sincronizar series»."
+        : "Notificaciones activadas. Prueba a enviarte una para comprobarlo.");
     } else {
-      await enviarMensaje({ type: "PUSH_DESACTIVAR" });
+      const r = await enviarMensaje({ type: "PUSH_DESACTIVAR" }).catch(() => null);
       ["pushListaId", "pushListaNombre", "pushSyncHash", "pushSyncTs"].forEach((k) => localStorage.removeItem(k));
-      toast("Notificaciones desactivadas");
+      // La baja local siempre queda hecha; si el Worker no confirmó la
+      // suya, se dice claro en vez de darla por completa.
+      toast(r?.ok
+        ? "Notificaciones desactivadas"
+        : "Desactivadas en este dispositivo, pero el Worker no confirmó la baja: puede tardar en descartar este dispositivo.");
     }
   } catch (err) { toast(err.message || mensajePush("")); }
-  finally { interruptor.disabled = false; refrescarPush(); }
+  finally { pushRegistrando = false; interruptor.disabled = false; refrescarPush(); }
 });
 $("ajPushPrueba").addEventListener("click", async (e) => {
   const b = e.currentTarget;
   b.disabled = true;
   const r = await enviarMensaje({ type: "PUSH_PRUEBA" }).catch(() => null);
   b.disabled = false;
-  toast(r?.ok ? "Notificación enviada: debería llegar en unos segundos" : mensajePush(r?.error));
-  if (r && !r.ok) sincronizarPush({ inmediato: true, forzar: true }); // si el Worker había perdido este dispositivo, se vuelve a registrar
+  toast(r?.ok ? "Notificación de prueba enviada: debería llegar en unos segundos" : `No se pudo enviar la prueba: ${mensajePush(r?.error)}`);
+  if (r && !r.ok) await sincronizarPush({ inmediato: true, forzar: true }); // si el Worker había perdido este dispositivo, se vuelve a registrar
+  refrescarPush();
+});
+const ajPushResyncEl = $("ajPushResync"); // puede no existir en la extensión
+if (ajPushResyncEl) ajPushResyncEl.addEventListener("click", async (e) => {
+  const b = e.currentTarget;
+  b.disabled = true;
+  try {
+    const r = await sincronizarPush({ inmediato: true, forzar: true });
+    if (r?.ok && (r.enviado || r.sinCambios)) {
+      toast(`Series re-sincronizadas con el Worker${Number.isFinite(r.series) ? `: ${r.series} en seguimiento` : ""}.`);
+    } else if (r?.ok) {
+      toast("El Worker respondió, pero no confirmó el registro de las series: mira el estado de arriba.");
+    } else if (r?.enCurso) {
+      toast("Ya hay una sincronización en curso; espera unos segundos y mira el estado.");
+    } else {
+      toast(`No se pudieron re-sincronizar las series: ${mensajePush(r?.error)}`);
+    }
+  } finally {
+    b.disabled = false;
+    refrescarPush();
+  }
 });
 $("ajPushLista").addEventListener("click", async () => {
   const act = await listaActivaInfo();
   if (!act) return;
   localStorage.setItem("pushListaId", act.id);
   localStorage.setItem("pushListaNombre", act.name);
-  sincronizarPush({ inmediato: true, forzar: true });
-  toast(`Ahora se avisa de las series de «${act.name || "esta lista"}»`);
-  setTimeout(refrescarPush, 400);
+  const r = await sincronizarPush({ inmediato: true, forzar: true });
+  toast(r?.ok
+    ? `Ahora se avisa de las series de «${act.name || "esta lista"}»`
+    : `Se seguirá «${act.name || "esta lista"}», pero no se pudo sincronizar: ${mensajePush(r?.error)}`);
+  refrescarPush();
 });
 refrescarPush();
 
@@ -2458,16 +2747,23 @@ function solicitarSigFuente(sig, serie, patron) {
 function siguienteSigFuente() {
   while (activasSig < 3 && colaSig.length) { activasSig++; consultarSigFuente(colaSig.shift()); }
 }
+function guardarSigCache() {
+  podarCacheCapitulos(sigCache, { maxEntradas: 600, conservar: 500, maxEdadMs: 40 * 864e5 });
+  try { localStorage.setItem(SIG_FUENTE_CACHE, JSON.stringify(sigCache)); } catch (e) {}
+}
 function consultarSigFuente({ sig, serie, patron }) {
   enviarMensaje({ type: "CAP_EXISTE", url: sig, serie, patron })
     .then((r) => {
       sigCache[sig] = { e: r?.ok && typeof r.existe === "boolean" ? r.existe : null, ts: Date.now() };
-      const claves = Object.keys(sigCache);
-      if (claves.length > 600) claves.sort((a, b) => sigCache[a].ts - sigCache[b].ts).slice(0, claves.length - 500).forEach((k) => delete sigCache[k]);
-      try { localStorage.setItem(SIG_FUENTE_CACHE, JSON.stringify(sigCache)); } catch (e) {}
+      guardarSigCache();
+      (botonesSiguiente.get(sig) || []).forEach((redibujar) => redibujar());
+      volverAFiltrarPendientes();
+    })
+    .catch(() => {
+      sigCache[sig] = { e: null, ts: Date.now() }; // sin comprobar: TTL corto y ↻ para reintentar
+      guardarSigCache();
       (botonesSiguiente.get(sig) || []).forEach((redibujar) => redibujar());
     })
-    .catch(() => {})
     .finally(() => { enSig.delete(sig); activasSig--; siguienteSigFuente(); });
 }
 
@@ -2477,6 +2773,83 @@ function urlSiguienteCap(u) {
   return m ? `${m[1]}/${m[2] ? parseInt(m[2], 10) + 1 : 1}` : ""; // sin número (ficha de la serie): el siguiente es el 1
 }
 
+
+// Estado del capítulo siguiente de una serie, ya resuelto con las cachés:
+// { sig, fuenteWeb, inf, estado, mostrar } (estado de estadoSiguienteCapitulo).
+function infoSiguienteCapitulo(anime) {
+  const sig = anime?.status === "-" ? urlSegura(siguienteCapitulo(anime.lastEpisodeUrl)) : "";
+  const fuenteWeb = sig ? fuenteDe(anime.lastEpisodeUrl) : null;
+  const inf = sig && !fuenteWeb ? slugYNumero(sig) : null;
+  const { estado, mostrar } = estadoSiguienteCapitulo({
+    status: anime?.status,
+    sig,
+    esFuenteExterna: !!fuenteWeb,
+    existeFuente: fuenteWeb ? sigFuenteInfo(sig).existe : undefined,
+    max: inf ? capsInfo(inf.slug, inf.n).max : undefined,
+    n: inf ? inf.n : undefined,
+  });
+  return { sig, fuenteWeb, inf, estado, mostrar };
+}
+// Fuerza una nueva comprobación del siguiente capítulo (botón ↻ y menú):
+// borra la caché de ese slug/URL y vuelve a consultar, sin abrir nada.
+function reintentarComprobacionSiguiente(anime) {
+  const info = infoSiguienteCapitulo(anime);
+  if (info.estado !== "sin-comprobar") return false;
+  if (info.fuenteWeb) {
+    delete sigCache[info.sig];
+    guardarSigCache();
+    sigReevaluadasAlAbrir.add(info.sig); // ya se pide aquí: que el redibujo no la repita
+    solicitarSigFuente(info.sig, anime.url, info.fuenteWeb.patron);
+  } else if (info.inf) {
+    delete epsCache[info.inf.slug];
+    guardarEpsCache();
+    solicitarCapitulos(info.inf.slug);
+  } else {
+    toast("No se pudo comprobar si hay capítulo nuevo");
+    return false;
+  }
+  toast("Comprobando si hay capítulo nuevo…");
+  return true;
+}
+// Invalida la caché que decidiría el PRÓXIMO capítulo tras abrir `sig`, para
+// que se compruebe de nuevo en vez de heredar la confirmación anterior.
+function invalidarCacheSiguiente(anime, sig) {
+  const inf = slugYNumero(sig);
+  if (inf && !fuenteDe(sig)) {
+    delete epsCache[inf.slug];
+    guardarEpsCache();
+    solicitarCapitulos(inf.slug);
+    return;
+  }
+  const proximo = urlSegura(siguienteCapitulo(sig));
+  delete sigCache[sig];
+  if (proximo) {
+    delete sigCache[proximo];
+    sigReevaluadasAlAbrir.add(proximo);
+    const fuente = fuenteDe(sig);
+    if (fuente) solicitarSigFuente(proximo, anime?.url, fuente.patron);
+  }
+  guardarSigCache();
+}
+// Abre el siguiente capítulo CONFIRMADO, lo marca como último visto,
+// registra actividad, invalida la caché del próximo y refresca avisos.
+// `alGuardar(ok)` permite a la card/menú redibujar tras guardar.
+function abrirSiguienteCapitulo(anime, sig, alGuardar) {
+  if (!sig) return false;
+  window.open(sig, "_blank", "noopener");
+  const previo = anime.lastEpisodeUrl;
+  anime.lastEpisodeUrl = sig;
+  registrarActividad(anime);
+  invalidarCacheSiguiente(anime, sig);
+  actualizarContadorAvisos();
+  guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor: sig })
+    .then((ok) => {
+      if (!ok) anime.lastEpisodeUrl = previo;
+      actualizarContadorAvisos();
+      if (alGuardar) alGuardar(ok);
+    });
+  return true;
+}
 
 function esGrupo(a) { return !!a?.isGroup; }
 let cacheMiembrosRender = null; // solo durante un render(): ver renderInterno
@@ -2803,10 +3176,11 @@ function renderInterno() {
   };
   botonesSiguiente.clear(); // las cards se recrean: se vuelven a registrar al dibujarlas
   actualizarBotonPendientes();
-  // Con los avisos activados en la PWA hay que conocer los capítulos de todas las series en «Viendo» (en la extensión lo hace el segundo plano)
-  if (pendientesActivo() || (ajustes.avisosCaps && !ES_EXTENSION)) prepararPendientes();
-  actualizarContadorAvisos();
   const orden = ordenEl.value;
+  // Con los avisos activados en la PWA hay que conocer los capítulos de todas las series en «Viendo» (en la extensión lo hace el segundo plano).
+  // El orden «Con capítulo nuevo primero» también los necesita para ordenar.
+  if (pendientesActivo() || orden === "pendientes" || (ajustes.avisosCaps && !ES_EXTENSION)) prepararPendientes();
+  actualizarContadorAvisos();
   const q = normalizar(busquedaEl.value.trim());
 
   let lista = elementosPrincipales().filter((a) => {
@@ -2822,18 +3196,46 @@ function renderInterno() {
     return true;
   });
 
-  if (orden) {
-    const desc = orden === "score-desc";
-    // Una serie sin nota no está en la escala, así que va siempre al final, en los
-    // dos sentidos. Antes se leía como un 0 y cambiaba de sitio según la dirección
-    // (primera al ordenar de menor a mayor, última al revés), lo que además la
-    // mezclaba con una nota 0 real.
-    lista.sort((a, b) => {
-      const na = numeroNota(a), nb = numeroNota(b);
-      if (na == null) return nb == null ? 0 : 1;
-      if (nb == null) return -1;
-      return desc ? nb - na : na - nb;
-    });
+  if (orden && ORDENES_LISTA.includes(orden)) {
+    // Decorate-sort-undecorate: las claves (título normalizado, nota,
+    // pendiente, actividad) se calculan una vez por elemento y render, no
+    // dentro del comparador; con ~490 series no se congela. Las colecciones
+    // ordenan por su representante: título y nota del grupo, pendiente si
+    // algún miembro lo está y actividad/fila máximas de los miembros.
+    // Una serie sin nota va siempre al final en ambos sentidos de nota
+    // (compararOrden), y el desempate es la posición original (estable).
+    const conActividad = orden === "recientes" || orden === "pendientes";
+    lista = lista.map((a, posicion) => {
+      const miembros = esGrupo(a) ? miembrosDeGrupo(a) : null;
+      let actividad = null, row = Number(a.row);
+      if (miembros) {
+        for (const m of miembros) {
+          if (Number.isFinite(Number(m.row))) row = Math.max(Number.isFinite(row) ? row : -Infinity, Number(m.row));
+          if (conActividad) {
+            const ts = actividadDeSerie(m);
+            if (ts !== null) actividad = Math.max(actividad ?? 0, ts);
+          }
+        }
+      }
+      if (conActividad) {
+        const ts = actividadDeSerie(a);
+        if (ts !== null) actividad = Math.max(actividad ?? 0, ts);
+      }
+      return {
+        a,
+        claves: {
+          nota: numeroNota(a),
+          pendiente: orden === "pendientes"
+            ? (miembros ? miembros.some(tieneCapituloPendiente) : tieneCapituloPendiente(a))
+            : false,
+          actividad,
+          titulo: a.title || "",
+          tituloNorm: normalizar(a.title || ""),
+          row: Number.isFinite(row) ? row : null,
+          posicion,
+        },
+      };
+    }).sort((x, y) => compararOrden(orden, x.claves, y.claves)).map((x) => x.a);
   }
 
   renderChips();
@@ -2912,7 +3314,16 @@ async function guardar(msg, ...elementos) {
   const res = await enviarMensaje(m);
   if (res?.ok) elementos.forEach(flashGuardado);
   else toast(res?.error === "SINCRONIZANDO" ? "Sincronizando con la hoja… repite el cambio en un momento" : "No se pudo guardar el cambio: " + mensajeError(res?.error || "error desconocido"));
-  if (res?.ok) guardarListaCache();
+  if (res?.ok) {
+    // Actividad reciente (orden «Recientes primero»): fila(s) tocadas.
+    const filas = [m.row, ...(Array.isArray(m.cambios) ? m.cambios.map((c) => c?.row) : [])];
+    for (const fila of filas) {
+      if (fila === undefined || fila === null) continue;
+      const serie = todosLosAnimes.find((x) => x.row === fila);
+      if (serie) registrarActividad(serie);
+    }
+    guardarListaCache();
+  }
   return !!res?.ok;
 }
 
@@ -2980,15 +3391,21 @@ function renderItem(anime, cargarPortadaInmediata = false, enGrupo = false) {
   // «Viendo»: abre el capítulo siguiente al último registrado y lo marca como el último visto
   const btnSiguienteCap = el("a", { className: "btn-ultimo-cap btn-siguiente", target: "_blank", rel: "noopener", title: "Abrir el siguiente capítulo", ariaLabel: "Siguiente capítulo", textContent: "⏭\uFE0E" });
   btnSiguienteCap.addEventListener("click", (e) => {
-    const sig = urlSegura(siguienteCapitulo(anime.lastEpisodeUrl));
     e.preventDefault(); // se abre a mano: así el enlace no cambia mientras se procesa el clic
-    if (!sig) return;
-    window.open(sig, "_blank", "noopener");
-    const previo = anime.lastEpisodeUrl;
-    anime.lastEpisodeUrl = sig;
-    guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor: sig })
-      .then((ok) => { if (!ok) { anime.lastEpisodeUrl = previo; actualizarBotonUltimoCap(); } });
+    // Solo se abre si sigue confirmado en el momento del clic.
+    const info = infoSiguienteCapitulo(anime);
+    if (!info.mostrar) { actualizarBotonUltimoCap(); return; }
+    abrirSiguienteCapitulo(anime, info.sig, () => actualizarBotonUltimoCap());
     actualizarBotonUltimoCap();
+  });
+  // Sin comprobar: ↻ discreto para reintentar la consulta, sin abrir nada.
+  const btnReintentarCap = el("button", { className: "btn-ultimo-cap btn-siguiente-sin-confirmar", type: "button",
+    title: "No se pudo comprobar si hay capítulo nuevo; reintentar",
+    ariaLabel: "No se pudo comprobar si hay capítulo nuevo; reintentar", textContent: "↻" });
+  btnReintentarCap.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    reintentarComprobacionSiguiente(anime);
   });
   // Serie terminada y ya vista hasta el último capítulo publicado: sugiere pasarla a «Visto» con un toque
   const chipVisto = el("button", { className: "btn-mini chip-visto", type: "button", textContent: "✔ Terminada: marcar como Visto", title: "Has visto el último capítulo publicado y la serie ya ha terminado" });
@@ -2999,32 +3416,31 @@ function renderItem(anime, cargarPortadaInmediata = false, enGrupo = false) {
     const visible = anime.status === "📉" && !!ultimoSeguro;
     if (visible) btnUltimoCap.href = ultimoSeguro; else btnUltimoCap.removeAttribute("href");
     btnUltimoCap.style.display = visible ? "flex" : "none";
-    let sig = anime.status === "-" ? urlSegura(siguienteCapitulo(anime.lastEpisodeUrl)) : "";
-    const fuenteWeb = sig ? fuenteDe(anime.lastEpisodeUrl) : null;
-    const inf = sig && !fuenteWeb ? slugYNumero(sig) : null;
-    if (fuenteWeb) { // otra web: solo se muestra si está confirmado que existe el capítulo siguiente
-      const clave = sig;
+    // ⏭ solo si el siguiente está confirmado; ↻ si no se pudo comprobar;
+    // nada si se sabe que aún no está publicado (estadoSiguienteCapitulo).
+    const info = infoSiguienteCapitulo(anime);
+    if (info.fuenteWeb) {
+      const clave = info.sig;
       const { existe, fresco } = sigFuenteInfo(clave);
       if (!botonesSiguiente.has(clave)) botonesSiguiente.set(clave, new Set());
       botonesSiguiente.get(clave).add(actualizarBotonUltimoCap);
-      if (debeSolicitarSigFuente(clave, existe, fresco)) solicitarSigFuente(clave, anime.url, fuenteWeb.patron);
-      if (existe !== true) sig = "";
-    } else if (inf) {
-      const { max, fresco } = capsInfo(inf.slug, inf.n);
-      if (Number.isFinite(max) && inf.n > max) sig = ""; // la ficha no lista ese capítulo: no hay siguiente
-      if (!botonesSiguiente.has(inf.slug)) botonesSiguiente.set(inf.slug, new Set());
-      botonesSiguiente.get(inf.slug).add(actualizarBotonUltimoCap);
-      if (!fresco) solicitarCapitulos(inf.slug);
+      if (debeSolicitarSigFuente(clave, existe, fresco)) solicitarSigFuente(clave, anime.url, info.fuenteWeb.patron);
+    } else if (info.inf) {
+      const { fresco } = capsInfo(info.inf.slug, info.inf.n);
+      if (!botonesSiguiente.has(info.inf.slug)) botonesSiguiente.set(info.inf.slug, new Set());
+      botonesSiguiente.get(info.inf.slug).add(actualizarBotonUltimoCap);
+      if (!fresco) solicitarCapitulos(info.inf.slug);
     }
-    if (sig) btnSiguienteCap.href = sig; else btnSiguienteCap.removeAttribute("href");
-    btnSiguienteCap.style.display = sig ? "flex" : "none";
+    if (info.mostrar) btnSiguienteCap.href = info.sig; else btnSiguienteCap.removeAttribute("href");
+    btnSiguienteCap.style.display = info.mostrar ? "flex" : "none";
+    btnReintentarCap.style.display = info.estado === "sin-comprobar" ? "flex" : "none";
     // ¿Terminada y vista hasta el último capítulo publicado? (los datos llegan de GET_CAPITULOS y esta función se vuelve a llamar)
     const infV = anime.status === "-" ? infoUltimo(anime.lastEpisodeUrl) : null;
     const cV = infV ? epsCache[infV.slug] : null;
     chipVisto.style.display = cV && cV.emision === "terminada" && Number.isFinite(cV.max) && infV.n > 0 && infV.n >= cV.max ? "" : "none";
   }
   actualizarBotonUltimoCap();
-  portada.append(inputScore, btnUltimoCap, btnSiguienteCap);
+  portada.append(inputScore, btnUltimoCap, btnSiguienteCap, btnReintentarCap);
   // Modo normal: tocar la portada abre la ficha de la serie (como el título).
   // Los controles sobre la portada (nota, ▶ último, ⏭ siguiente) no navegan;
   // en modo agrupar manda la capa de selección y en modo edición, la de edición.
@@ -4448,11 +4864,14 @@ function construirItemsMenu(anime) {
       .map((id) => ({ id, ...definiciones[id] }));
   }
   const enlace = urlSegura(anime.url);
-  const siguiente = anime.status === "-" ? urlSegura(siguienteCapitulo(anime.lastEpisodeUrl)) : "";
+  // «Siguiente» solo si está confirmado; sin comprobar se ofrece
+  // «Comprobar capítulo nuevo» (mismo id de menú, respeta prefs.menus).
+  const infoSig = infoSiguienteCapitulo(anime);
+  const siguiente = infoSig.mostrar ? infoSig.sig : "";
   const ultimo = urlSegura(anime.lastEpisodeUrl);
   const disponibles = [];
   if (enlace) disponibles.push("abrir");
-  if (siguiente) disponibles.push("siguiente");
+  if (siguiente || infoSig.estado === "sin-comprobar") disponibles.push("siguiente");
   if (ultimo) disponibles.push("ultimo");
   disponibles.push("editar", "generos", "estado");
   if (listasCache.some((l) => !l.activa)) disponibles.push("mover");
@@ -4461,13 +4880,13 @@ function construirItemsMenu(anime) {
   if (esListaSinSheet()) disponibles.push("eliminar");
   const definiciones = {
     "abrir": { etiqueta: "Abrir ficha", accion: () => window.open(enlace, "_blank", "noopener") },
-    "siguiente": { etiqueta: "Abrir siguiente capítulo", accion: () => {
-      window.open(siguiente, "_blank", "noopener");
-      const previo = anime.lastEpisodeUrl;
-      anime.lastEpisodeUrl = siguiente;
-      guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor: siguiente })
-        .then((ok) => { if (!ok) anime.lastEpisodeUrl = previo; render(); });
-    } },
+    "siguiente": siguiente
+      ? { etiqueta: "Abrir siguiente capítulo", accion: () => {
+          const info = infoSiguienteCapitulo(anime);
+          if (!info.mostrar) { reintentarComprobacionSiguiente(anime); return; }
+          abrirSiguienteCapitulo(anime, info.sig, () => render());
+        } }
+      : { etiqueta: "Comprobar capítulo nuevo", accion: () => reintentarComprobacionSiguiente(anime) },
     "ultimo": { etiqueta: "Ir al último capítulo visto", accion: () => window.open(ultimo, "_blank", "noopener") },
     "editar": { etiqueta: "Editar serie…", accion: () => abrirDialogoEditar(anime) },
     "generos": { etiqueta: "Géneros…", accion: () => abrirDialogoGeneros(anime) },
@@ -6282,6 +6701,7 @@ async function cargarInterno(opciones = {}) {
     // Sin conexión o sesión caducada: se sigue mostrando la lista guardada.
     const error = String(res?.error || "");
     const sesion = /NECESITA_INICIO_SESION|TOKEN_INVALIDO|NO_SE_OBTUVO_TOKEN|access_denied|interaction_required/.test(error);
+    estadoSyncBase = sesion ? "sin-sesion" : "error"; pintarEstadoSync();
     if (sesion) {
       mostrarSync("Sesión de Google caducada: mostrando la última lista guardada.", {
         texto: "Iniciar sesión",
@@ -6368,6 +6788,20 @@ async function cargar(opciones = {}) {
     }
   }
 }
+
+// Hook pull-to-refresh de la carcasa: recarga la lista conservando lo
+// pintado si falla (cargar ya mantiene la caché) y dice si salió bien.
+window.__recargarPanel = async () => {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return { ok: false, error: "Sin conexión" };
+  }
+  try { await cargar(); }
+  catch (e) { return { ok: false, error: String(e?.message || e || "No se pudo recargar") }; }
+  if (refrescandoLista) return { ok: false, error: "Sincronizando…" };
+  if (estadoSyncBase === "ok") return { ok: true };
+  if (estadoSyncBase === "sin-sesion") return { ok: false, error: "Sesión de Google caducada" };
+  return { ok: false, error: "No se pudo actualizar la lista" };
+};
 
 inicializarToolbar();
 (async () => {

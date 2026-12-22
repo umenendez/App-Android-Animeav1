@@ -1,6 +1,9 @@
 // Puente entre cada panel y la carcasa (index.html).
 // - Swipe de borde (delta, con pointer capture) para cambiar de panel sin
 //   interferir con el lector, scrolls horizontales, diálogos ni inputs.
+// - Pull-to-refresh común (gestos.recargar): deslizar hacia abajo arriba
+//   del todo llama a window.__recargarPanel() del panel (async, devuelve
+//   {ok:true} / {ok:false,error} o nada); nunca recarga la página.
 // - Sin banner blanco nativo al pasar el ratón (fuera title, queda aria-label).
 // - En Anime: anuncia anime-listo solo cuando enviarMensajePWA ya existe y
 //   atiende peticiones de Descubrir (lista y añadir). Al añadir NO recarga:
@@ -57,6 +60,27 @@
   }
   const idValido = (id) => (Number.isInteger(id) && id >= 0 && id < 1e9)
     || (typeof id === 'string' && id.length > 0 && id.length <= 64);
+  // Pull-to-refresh: umbral en px de arrastre (dy) para soltar y recargar.
+  const UMBRAL_RECARGA = 70;
+  // Progreso del arrastre hacia abajo: 0..1, si ya pasó el umbral y el
+  // desplazamiento visual del indicador (con resistencia: mitad del dy).
+  function progresoRecarga(dy, umbral = UMBRAL_RECARGA) {
+    const u = esNum(umbral) && umbral > 0 ? umbral : UMBRAL_RECARGA;
+    const d = esNum(dy) ? Math.max(0, dy) : 0;
+    return {
+      progreso: Math.min(1, d / u),
+      listo: d >= u,
+      desplazamiento: Math.min(d * 0.5, 90),
+    };
+  }
+  // ¿Puede arrancar el gesto? Solo arriba del todo (scrollTop del
+  // contenedor con scroll más desplazado), sin diálogo ni lector
+  // abiertos, sin estar escribiendo y con la preferencia activada
+  // (ausente = activada, como el resto de gestos por defecto).
+  function puedeRecargar({ scrollTop, dialogo, lector, escribiendo, activado } = {}) {
+    return activado !== false && !dialogo && !lector && !escribiendo
+      && !(esNum(scrollTop) && scrollTop > 0);
+  }
   /*__PURE_END__*/
 
   // Biblioteca no carga theme.js en su HTML: inyectarlo (mismo origen) para
@@ -88,6 +112,7 @@
     window.AnimeBibliotecaPrefs.suscribir((nuevas, origen) => {
       prefs = nuevas;
       window.__prefsAnimeBiblioteca = nuevas;
+      aplicarOverscrollRecarga();
       dispatchEvent(new CustomEvent('anime-biblioteca:personalizacion', {
         detail: { prefs: nuevas, origen },
       }));
@@ -108,6 +133,12 @@
   // horizontal para el lector/panel. Por CSSOM (la CSP bloquea <style> inline).
   raiz.style.touchAction = 'pan-y pinch-zoom';
   if (document.body) document.body.style.touchAction = 'pan-y pinch-zoom';
+  // Pull-to-refresh propio: sin overscroll nativo (que recargaría la
+  // página) mientras el gesto esté activado. Por CSSOM, como arriba.
+  function aplicarOverscrollRecarga() {
+    raiz.style.overscrollBehaviorY = prefs?.gestos?.recargar !== false ? 'contain' : '';
+  }
+  aplicarOverscrollRecarga();
 
   // Fuera tooltips nativos blancos; el texto queda como aria-label.
   const sinTitle = (nodo) => {
@@ -163,6 +194,21 @@
     avisar('panel-listo');
   }
 
+  // Diálogo/popover/modal abierto: ningún gesto (swipe ni recargar)
+  // debe arrancar encima.
+  const overlayAbierto = () => {
+    if (document.querySelector('dialog[open]')) return true;
+    try { if (document.querySelector(':popover-open')) return true; } catch (e) {}
+    return [...document.querySelectorAll('[aria-modal="true"]')]
+      .some((el) => !el.hidden && el.getClientRects().length > 0);
+  };
+  const bloqueadoAlInicio = (t) => {
+    if (!t || t.nodeType !== 1) return true;
+    if (overlayAbierto()) return true;
+    if (t.closest('input,select,textarea,[contenteditable="true"],[data-no-swipe]')) return true;
+    return false;
+  };
+
   // --- Swipe de borde ---
   if (enCarcasa) {
     // Sin touch-action pan-y el navegador se queda el gesto horizontal
@@ -178,18 +224,6 @@
       + '{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}';
     document.head.append(estiloGesto);
     let gesto = null;
-    const overlayAbierto = () => {
-      if (document.querySelector('dialog[open]')) return true;
-      try { if (document.querySelector(':popover-open')) return true; } catch (e) {}
-      return [...document.querySelectorAll('[aria-modal="true"]')]
-        .some((el) => !el.hidden && el.getClientRects().length > 0);
-    };
-    const bloqueadoAlInicio = (t) => {
-      if (!t || t.nodeType !== 1) return true;
-      if (overlayAbierto()) return true;
-      if (t.closest('input,select,textarea,[contenteditable="true"],[data-no-swipe]')) return true;
-      return false;
-    };
     // Bloqueo según dirección: se evalúa al activar el gesto, cuando ya se
     // sabe hacia dónde va y si el scroll horizontal aún tiene recorrido.
     const bloqueadoPorScroll = (t, dx) => {
@@ -290,6 +324,205 @@
       else if (combo === atajos.siguiente) { e.preventDefault(); avisar('ir-relativo', { delta: 1 }); }
       else if (combo === atajos.personalizacion) { e.preventDefault(); avisar('abrir-personalizacion'); }
     });
+  }
+
+  // --- Pull-to-refresh (común a los 3 paneles, también sin carcasa) ---
+  // Deslizar hacia abajo estando arriba del todo: indicador Aurora y, al
+  // soltar pasado el umbral, window.__recargarPanel() del panel. Nunca
+  // recarga la página; el swipe horizontal de panel manda si el gesto se
+  // tuerce (se cancela en cuanto |dx|>|dy| con |dx|>12).
+  {
+    const ACTIVACION = 10; // px hacia abajo para que el gesto sea nuestro
+    const sinMovimiento = () => {
+      try { return matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { return false; }
+    };
+    let indicador = null; // {caja, icono, texto, giro}
+    const crearIndicador = () => {
+      if (indicador) return indicador;
+      // Todo por CSSOM: la CSP de algún panel bloquea <style> inline.
+      const caja = document.createElement('div');
+      caja.setAttribute('role', 'status');
+      caja.setAttribute('aria-live', 'polite');
+      caja.setAttribute('data-no-swipe', '');
+      const s = caja.style;
+      s.position = 'fixed';
+      s.top = '12px';
+      s.left = '50%';
+      s.zIndex = '2147483000';
+      s.display = 'flex';
+      s.alignItems = 'center';
+      s.gap = '8px';
+      s.minWidth = '42px';
+      s.height = '42px';
+      s.padding = '0 13px';
+      s.boxSizing = 'border-box';
+      s.borderRadius = '999px';
+      s.background = 'linear-gradient(135deg, var(--ab-acento-relleno, #b91c1c),'
+        + ' color-mix(in srgb, var(--ab-acento-relleno, #b91c1c) 55%, #7e22ce))';
+      s.color = '#fff';
+      s.boxShadow = '0 6px 20px rgba(10,12,24,.35)';
+      s.font = '600 13px/1.2 system-ui, sans-serif';
+      s.pointerEvents = 'none';
+      s.opacity = '0';
+      s.transform = 'translate(-50%, -54px)';
+      const icono = document.createElement('span');
+      icono.setAttribute('aria-hidden', 'true');
+      icono.textContent = '↻';
+      icono.style.fontSize = '19px';
+      icono.style.lineHeight = '1';
+      icono.style.display = 'inline-block';
+      const textoInd = document.createElement('span');
+      textoInd.style.display = 'none';
+      textoInd.style.whiteSpace = 'nowrap';
+      textoInd.style.maxWidth = '70vw';
+      textoInd.style.overflow = 'hidden';
+      textoInd.style.textOverflow = 'ellipsis';
+      caja.append(icono, textoInd);
+      (document.body || raiz).append(caja);
+      indicador = { caja, icono, texto: textoInd, giro: null };
+      return indicador;
+    };
+    const pararGiro = () => {
+      if (indicador?.giro) { try { indicador.giro.cancel(); } catch (e) {} indicador.giro = null; }
+    };
+    // Estado visible + texto para lector de pantalla (solo cambia al
+    // cambiar de estado, no en cada pointermove).
+    const pintarEstado = (iconoTxt, textoTxt) => {
+      const ind = crearIndicador();
+      ind.icono.textContent = iconoTxt;
+      ind.texto.textContent = textoTxt || '';
+      ind.texto.style.display = textoTxt ? '' : 'none';
+      ind.caja.setAttribute('aria-label', textoTxt || 'Desliza para recargar');
+    };
+    const retirarIndicador = () => {
+      if (!indicador) return;
+      pararGiro();
+      const { caja, icono } = indicador;
+      caja.style.transition = sinMovimiento() ? 'none' : 'transform .25s ease, opacity .2s ease';
+      caja.style.opacity = '0';
+      caja.style.transform = 'translate(-50%, -54px)';
+      icono.style.transform = '';
+    };
+    const suprimirClickRecarga = () => {
+      const fn = (e) => { e.preventDefault(); e.stopPropagation(); };
+      addEventListener('click', fn, { capture: true, once: true });
+      setTimeout(() => removeEventListener('click', fn, { capture: true }), 400);
+    };
+    // scrollTop del ancestro con scroll vertical más desplazado (o del
+    // documento): si alguno no está arriba del todo, no se arranca.
+    const scrollTopMaximo = (t) => {
+      let max = document.scrollingElement?.scrollTop || 0;
+      for (let el = t; el && el !== raiz; el = el.parentElement) {
+        if (el.scrollTop > 0 && /(auto|scroll)/.test(getComputedStyle(el).overflowY)) {
+          max = Math.max(max, el.scrollTop);
+        }
+      }
+      return max;
+    };
+    let recarga = null; // gesto en curso {id,x0,y0,activo,listo,dy}
+    let recargando = false; // esperando al panel / mostrando resultado
+    const cancelarRecarga = () => {
+      if (!recarga) return;
+      const estabaActivo = recarga.activo;
+      recarga = null;
+      if (estabaActivo) { retirarIndicador(); suprimirClickRecarga(); }
+    };
+    const ejecutarRecarga = async () => {
+      recargando = true;
+      const ind = crearIndicador();
+      pintarEstado('↻', 'Recargando…');
+      ind.caja.style.transition = sinMovimiento() ? 'none' : 'transform .2s ease, opacity .15s ease';
+      ind.caja.style.opacity = '1';
+      ind.caja.style.transform = 'translate(-50%, 6px)';
+      ind.icono.style.transform = '';
+      if (!sinMovimiento() && ind.icono.animate) {
+        pararGiro();
+        ind.giro = ind.icono.animate(
+          [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }],
+          { duration: 750, iterations: Infinity, easing: 'linear' });
+      }
+      let resultado;
+      try {
+        if (navigator.onLine === false) {
+          resultado = { ok: false, error: 'Sin conexión' };
+        } else if (typeof window.__recargarPanel !== 'function') {
+          resultado = { ok: false, error: 'No disponible en este panel' };
+        } else {
+          const r = await window.__recargarPanel();
+          resultado = (r && typeof r === 'object' && r.ok === false)
+            ? { ok: false, error: texto(r.error, 90) || 'No se pudo recargar' }
+            : { ok: true };
+        }
+      } catch (e) {
+        resultado = { ok: false, error: texto(String(e?.message || e), 90) || 'No se pudo recargar' };
+      }
+      pararGiro();
+      ind.icono.style.transform = '';
+      if (resultado.ok) pintarEstado('✓', 'Actualizado');
+      else pintarEstado('✕', resultado.error);
+      setTimeout(() => { retirarIndicador(); recargando = false; }, 900);
+    };
+    addEventListener('pointerdown', (e) => {
+      if (recarga) { cancelarRecarga(); return; } // segundo dedo: fuera
+      if (recargando) return;
+      if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+      if (!e.isPrimary) return;
+      const t = e.target;
+      if (!t || t.nodeType !== 1) return;
+      const lector = document.getElementById('reader');
+      const editable = t.closest('input,select,textarea,[data-no-swipe]')
+        || (t.closest('[contenteditable]')
+          && t.closest('[contenteditable]').getAttribute('contenteditable') !== 'false');
+      if (!puedeRecargar({
+        scrollTop: scrollTopMaximo(t),
+        dialogo: overlayAbierto(),
+        lector: !!(lector && !lector.hidden),
+        escribiendo: !!editable,
+        activado: prefs?.gestos?.recargar !== false,
+      })) return;
+      recarga = { id: e.pointerId, x0: e.clientX, y0: e.clientY, activo: false, listo: false, dy: 0 };
+    }, { passive: true });
+    addEventListener('pointermove', (e) => {
+      if (!recarga || e.pointerId !== recarga.id) return;
+      const dx = e.clientX - recarga.x0;
+      const dy = e.clientY - recarga.y0;
+      recarga.dy = dy;
+      if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 12) { cancelarRecarga(); return; }
+      if (!recarga.activo) {
+        if (dy < -12) { recarga = null; return; } // hacia arriba: scroll normal
+        if (dy <= ACTIVACION || dy <= Math.abs(dx)) return;
+        if (overlayAbierto()) { recarga = null; return; }
+        recarga.activo = true;
+        pintarEstado('↻', ''); // fuera el ✓/✕ de la vez anterior
+      }
+      if (dy > ACTIVACION) e.preventDefault();
+      const p = progresoRecarga(dy);
+      const ind = crearIndicador();
+      ind.caja.style.transition = 'none';
+      ind.caja.style.opacity = String(Math.min(1, Math.max(0, dy) / 40));
+      ind.caja.style.transform = `translate(-50%, ${Math.min(-46 + p.desplazamiento, 18)}px)`;
+      ind.icono.style.transform = `rotate(${Math.round(p.progreso * 270)}deg)`;
+      if (p.listo !== recarga.listo) {
+        recarga.listo = p.listo;
+        pintarEstado('↻', p.listo ? 'Suelta para recargar' : '');
+      }
+    }, { passive: false });
+    // Donde el touchmove aún es cancelable, que el navegador no se quede
+    // el gesto (scroll/overscroll) una vez el nuestro está activo.
+    addEventListener('touchmove', (e) => {
+      if (recarga?.activo && recarga.dy > ACTIVACION && e.cancelable) e.preventDefault();
+    }, { passive: false });
+    const finRecarga = (cancelado) => (e) => {
+      if (!recarga || e.pointerId !== recarga.id) return;
+      const { activo, listo } = recarga;
+      recarga = null;
+      if (!activo) return;
+      suprimirClickRecarga();
+      if (!cancelado && listo) ejecutarRecarga();
+      else retirarIndicador();
+    };
+    addEventListener('pointerup', finRecarga(false), { passive: true });
+    addEventListener('pointercancel', finRecarga(true), { passive: true });
   }
 
   // Instalación (Biblioteca): la carcasa captura beforeinstallprompt.

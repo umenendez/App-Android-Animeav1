@@ -703,6 +703,7 @@
     $p('persGestoCompleto').checked = prefs.gestos.completo;
     $p('persGestoBotones').checked = prefs.gestos.botones;
     $p('persGestoTeclado').checked = prefs.gestos.teclado;
+    $p('persGestoRecargar').checked = prefs.gestos.recargar !== false;
     $p('persSensibilidad').value = prefs.sensibilidad;
     $p('persSensibilidadValor').textContent = '×' + prefs.sensibilidad.toFixed(1);
     $p('persAnimacion').value = prefs.animacion;
@@ -792,7 +793,8 @@
   alCambiar('persTema', (el) => guardarPrefs({ ...prefs, tema: el.value }));
   alCambiar('persDensidad', (el) => guardarPrefs({ ...prefs, densidad: el.value }));
   [['persGestoBorde', 'borde'], ['persGestoCabecera', 'cabecera'], ['persGestoCompleto', 'completo'],
-    ['persGestoBotones', 'botones'], ['persGestoTeclado', 'teclado']].forEach(([id, k]) => {
+    ['persGestoBotones', 'botones'], ['persGestoTeclado', 'teclado'],
+    ['persGestoRecargar', 'recargar']].forEach(([id, k]) => {
     alCambiar(id, (el) => guardarPrefs({ ...prefs, gestos: { ...prefs.gestos, [k]: el.checked } }));
   });
   // Sliders en vivo con un pequeño debounce (no saturar storage/difusión).

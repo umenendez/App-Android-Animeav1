@@ -1,4 +1,4 @@
-# AnimeAV1 Biblioteca 1.4.1
+# AnimeAV1 Biblioteca 1.5.0
 
 Una sola PWA instalable con tres paneles, en este orden al deslizar:
 
@@ -28,12 +28,21 @@ Una sola PWA instalable con tres paneles, en este orden al deslizar:
    lista añadirlo. Sin conexión se ve lo último guardado con su hora.
 2. **AnimeAV1 Tracker** (panel de inicio, el que se abre por defecto) —
    tu lista de siempre: Google Sheets, listas locales, nube D1, enlaces
-   públicos y avisos push.
+   públicos y avisos push. La lista se puede ordenar por nota, título
+   A-Z/Z-A, recientes (última actividad en este dispositivo) o con
+   capítulo nuevo confirmado primero. El botón ⏭ solo aparece si el
+   capítulo siguiente está confirmado; si no se pudo comprobar sale un
+   ↻ para reintentar sin abrir nada. El estado de las notificaciones
+   push dice si el Worker confirma el registro (con última
+   sincronización y series seguidas) o si la suscripción caducó.
 3. **Biblioteca** (Pdf Reader) — tu lector de PDFs de manga/manhwa/novelas
    desde Google Drive o del dispositivo, con progreso sincronizado.
 
 Cambia de panel deslizando desde el borde de la pantalla o con
-Ctrl+flechas. Al abrir la app y al cambiar de menú aparece abajo, solo
+Ctrl+flechas. Estando arriba del todo en un panel, deslizar hacia abajo
+recarga solo ese panel (Anime sincroniza la lista, Descubrir actualiza
+la fuente activa y Biblioteca sincroniza Drive); se puede desactivar
+en ⚙ → Navegación → «Recargar deslizando hacia abajo». Al abrir la app y al cambiar de menú aparece abajo, solo
 un instante, un indicador de cristal con los tres menús y el actual
 marcado con el degradado Aurora; se desvanece solo y no bloquea toques.
 El ⚙ de personalización queda flotante y discreto. Dentro del lector, el
@@ -81,7 +90,7 @@ cuentas (Sheets, D1, Drive), no en los archivos de la app:
 2. Sube los archivos nuevos **al mismo sitio** (mismo repositorio/ruta).
    No borres los datos del sitio en el navegador.
 3. Abre la app: el service worker detecta la versión nueva y ofrece
-   «Recargar». La caché de la app pasa a `anime-biblioteca-v12`; las
+   «Recargar». La caché de la app pasa a `anime-biblioteca-v13`; las
    cachés de portadas y tus datos locales no se tocan.
 4. Comprueba lista, biblioteca y personalización. Si algo se ve raro,
    recarga una vez más (puede quedar un panel con la versión anterior
@@ -127,8 +136,8 @@ consultas públicas; Sheets/Drive/D1/push solo si los activas.
 - `biblioteca.html/css/js`, `utils.js`, `pdf.min.js`, `pdf.worker.min.js`
   — Biblioteca (Pdf Reader).
 - `panel-bridge.js` — gesto de borde y mensajes entre paneles.
-- `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v12).
-- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.4.1
+- `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v13).
+- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.5.0
   **no exige redesplegarlo**: es compatible con el Worker v1.3.1 ya
   redesplegado (el arreglo va solo en la PWA). Si aún no redesplegaste
   el de la v1.3.1, hazlo para que la pestaña Manhwaweb funcione; tus

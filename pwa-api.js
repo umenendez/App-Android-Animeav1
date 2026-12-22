@@ -1816,17 +1816,22 @@
     return claves.size === 1 ? [...claves][0] : null;
   }
 
+  // error: null = ficha leída con capítulos; "sin-capitulos" = la ficha carga pero no lista ninguno (max null,
+  // no se inventa); "http" = el proxy/AnimeAV1 respondió con error; "red" = sin conexión o timeout (8 s).
   async function infoCapitulos(slug) {
-    if (!/^[a-z0-9-]+$/i.test(slug || "")) return null;
+    if (!/^[a-z0-9-]+$/i.test(slug || "")) return { max: null, emision: null, error: "sin-capitulos" };
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 8000);
     try {
-      const r = await fetch(`${WORKER_URL}/leer?url=${encodeURIComponent("https://animeav1.com/media/" + slug)}`);
+      const r = await fetch(`${WORKER_URL}/leer?url=${encodeURIComponent("https://animeav1.com/media/" + slug)}`, { signal: ctl.signal });
       const upstream = Number(r.headers.get("X-Proxy-Upstream-Status") || 0);
-      if (!r.ok || (upstream && upstream >= 400)) return null;
+      if (!r.ok || (upstream && upstream >= 400)) return { max: null, emision: null, error: "http" };
       const html = await r.text();
       let max = 0;
       for (const m of html.matchAll(new RegExp(`/media/${slug}/(\\d+)(?!\\d)`, "gi"))) max = Math.max(max, parseInt(m[1], 10));
-      return { max: max > 0 ? max : null, emision: estadoEmisionDeHtml(html) };
-    } catch (e) { return null; }
+      return { max: max > 0 ? max : null, emision: estadoEmisionDeHtml(html), error: max > 0 ? null : "sin-capitulos" };
+    } catch (e) { return { max: null, emision: null, error: "red" }; }
+    finally { clearTimeout(timer); }
   }
   async function capituloMaximo(slug) { return (await infoCapitulos(slug))?.max ?? null; }
 
@@ -2931,11 +2936,97 @@
       return s;
     } catch (e) { return ""; }
   }
+  // Registro local de la última confirmación del Worker: sin él, «activo» solo decía que el navegador tiene
+  // suscripción, no que el Worker la conozca (p. ej. si se redesplegó con otra base de datos). Se guarda una
+  // huella del endpoint (hash no reversible), nunca el endpoint ni las claves.
+  const PUSH_REGISTRO_CLAVE = "pushRegistro";
+  function huellaEndpoint(endpoint) {
+    const s = String(endpoint || "");
+    let fnv = 0x811c9dc5, djb = 5381;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      fnv = Math.imul(fnv ^ c, 0x01000193);
+      djb = Math.imul(djb, 33) ^ c;
+    }
+    return (fnv >>> 0).toString(16).padStart(8, "0") + (djb >>> 0).toString(16).padStart(8, "0");
+  }
+  // null = no hay registro; { ilegible:true } = hay algo guardado pero no se puede leer (estado desconocido)
+  function leerPushRegistro() {
+    let crudo = null;
+    try { crudo = localStorage.getItem(PUSH_REGISTRO_CLAVE); } catch (e) { return { ilegible: true }; }
+    if (!crudo) return null;
+    try {
+      const r = JSON.parse(crudo);
+      if (!r || typeof r !== "object") return { ilegible: true };
+      return {
+        huella: typeof r.huella === "string" && r.huella ? r.huella : null,
+        confirmado: !!r.confirmado,
+        ts: Number.isFinite(r.ts) ? r.ts : null,
+        series: Number.isFinite(r.series) ? r.series : null,
+        error: typeof r.error === "string" && r.error ? r.error.slice(0, 160) : null,
+        caducado: !!r.caducado,
+      };
+    } catch (e) { return { ilegible: true }; }
+  }
+  function guardarPushRegistro(reg) {
+    try {
+      if (reg) localStorage.setItem(PUSH_REGISTRO_CLAVE, JSON.stringify(reg));
+      else localStorage.removeItem(PUSH_REGISTRO_CLAVE);
+    } catch (e) {} // si no se puede guardar, el estado dirá «no confirmado»: nunca romper la operación push por esto
+  }
+  // Texto corto y seguro para guardar/mostrar: sin URLs (el endpoint va en una) ni cadenas largas tipo clave.
+  function textoErrorPush(e) {
+    let t = String(e?.message || e || "").replace(/https?:\/\/\S+/gi, " ").replace(/[A-Za-z0-9+/=_-]{40,}/g, "…").replace(/\s+/g, " ").trim();
+    if (/failed to fetch|networkerror|load failed/i.test(t)) t = "Sin conexión con el Worker";
+    if (!t) t = e?.status ? `PUSH_HTTP_${e.status}` : "Sin conexión con el Worker";
+    return t.slice(0, 160);
+  }
+  const esCaducadoPush = (e) => e?.status === 404 || e?.status === 410;
+  // /push/suscribir confirmó: esta suscripción (huella) queda registrada en el Worker con estas series.
+  function registrarPushConfirmado(endpoint, series) {
+    const reg = { huella: huellaEndpoint(endpoint), confirmado: true, ts: Date.now(), series: Number.isFinite(series) ? series : null, error: null, caducado: false };
+    guardarPushRegistro(reg);
+    return reg;
+  }
+  // Fallo hablando con el Worker: se anota el error sin perder la última confirmación si era de esta misma
+  // suscripción; si era de otra, ya no vale para la actual. marcaCaducado: el Worker dijo 404/410 en
+  // prueba/suscribir, o sea que esa suscripción ya no existe para él.
+  function registrarPushFallo(e, endpoint, marcaCaducado) {
+    const previo = leerPushRegistro();
+    const huella = endpoint ? huellaEndpoint(endpoint) : (previo && !previo.ilegible ? previo.huella : null);
+    const misma = !!(previo && !previo.ilegible && huella && previo.huella === huella);
+    guardarPushRegistro({
+      huella,
+      confirmado: misma ? previo.confirmado : false,
+      ts: misma ? previo.ts : null,
+      series: misma ? previo.series : null,
+      error: textoErrorPush(e),
+      caducado: marcaCaducado ? true : (misma ? previo.caducado : false),
+    });
+  }
+  // La prueba llegó: el Worker conoce esta suscripción (aunque no conste una sincronización de series).
+  function registrarPushPruebaOk(endpoint) {
+    const previo = leerPushRegistro();
+    const huella = huellaEndpoint(endpoint);
+    const misma = !!(previo && !previo.ilegible && previo.huella === huella);
+    guardarPushRegistro({ huella, confirmado: true, ts: misma ? previo.ts : null, series: misma ? previo.series : null, error: null, caducado: false });
+  }
   async function pushPeticion(ruta, cuerpo, keepalive) {
-    const r = await fetch(WORKER_URL + ruta, cuerpo === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cuerpo), keepalive: !!keepalive });
+    let r;
+    try {
+      r = await fetch(WORKER_URL + ruta, cuerpo === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cuerpo), keepalive: !!keepalive });
+    } catch (e) { // sin conexión: se conserva el mensaje original (la interfaz lo traduce) y status null
+      const err = new Error(String(e?.message || e));
+      err.status = null;
+      throw err;
+    }
     let datos = null;
     try { datos = await r.json(); } catch (e) {}
-    if (!r.ok) throw new Error(datos?.error || `PUSH_HTTP_${r.status}`);
+    if (!r.ok) {
+      const err = new Error(datos?.error || `PUSH_HTTP_${r.status}`);
+      err.status = r.status; // para distinguir 404/410 (suscripción muerta) sin mirar el texto
+      throw err;
+    }
     return datos || {};
   }
   async function pushSuscripcion() {
@@ -2943,16 +3034,41 @@
     try { return await (await navigator.serviceWorker.ready).pushManager.getSubscription(); } catch (e) { return null; }
   }
   async function pushEstado() {
-    if (!PUSH_DISPONIBLE()) return { soportado: false };
-    const sub = await pushSuscripcion();
-    return { soportado: true, permiso: Notification.permission, activo: !!sub && Notification.permission === "granted" };
+    const reg = leerPushRegistro();
+    const legible = reg && !reg.ilegible ? reg : null;
+    const estado = {
+      registradoWorker: null,
+      ultimaSync: legible?.ts ?? null,
+      series: legible?.series ?? null,
+      errorWorker: legible?.error ?? null,
+      caducado: !!legible?.caducado,
+    };
+    if (!PUSH_DISPONIBLE()) return { soportado: false, permiso: null, activo: false, ...estado };
+    const permiso = Notification.permission;
+    let sub = null, lecturaOk = true;
+    try { sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); } catch (e) { lecturaOk = false; }
+    const misma = !!(legible && sub && legible.huella === huellaEndpoint(sub.endpoint));
+    if (sub && !misma) { // confirmó otra suscripción: para la actual no hay confirmación ni caducidad que valga
+      estado.ultimaSync = null;
+      estado.series = null;
+      estado.caducado = false;
+    }
+    // Permiso denegado con suscripción (local o registrada antes): no llegará nada aunque el Worker la tenga.
+    if (permiso === "denied" && (sub || legible?.huella)) estado.caducado = true;
+    estado.registradoWorker = !lecturaOk ? null // no se pudo leer la suscripción local: no se sabe
+      : !sub ? false
+      : reg?.ilegible ? null
+      : !!(misma && legible.confirmado && !legible.caducado);
+    return { soportado: true, permiso, activo: !!sub && permiso === "granted", ...estado };
   }
   async function pushActivar(series) {
     if (!PUSH_DISPONIBLE()) throw new Error("PUSH_NO_SOPORTADO");
     const permiso = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
     if (permiso !== "granted") throw new Error("PUSH_PERMISO_DENEGADO");
     const reg = await navigator.serviceWorker.ready;
-    const { clave } = await pushPeticion("/push/clave");
+    let clave;
+    try { ({ clave } = await pushPeticion("/push/clave")); }
+    catch (e) { registrarPushFallo(e, null, false); throw e; }
     const claveBytes = pushBytes(clave);
     let sub = await reg.pushManager.getSubscription();
     if (sub) { // si el Worker cambió de claves (p. ej. base de datos nueva), la suscripción antigua ya no sirve
@@ -2960,25 +3076,47 @@
       if (!vieja || vieja.length !== claveBytes.length || vieja.some((v, i) => v !== claveBytes[i])) { await sub.unsubscribe(); sub = null; }
     }
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: claveBytes });
-    await pushPeticion("/push/suscribir", { subscription: sub.toJSON(), series: series || [], secretoDispositivo: secretoDispositivo() });
+    let resp;
+    try { resp = await pushPeticion("/push/suscribir", { subscription: sub.toJSON(), series: series || [], secretoDispositivo: secretoDispositivo() }); }
+    catch (e) { registrarPushFallo(e, sub.endpoint, esCaducadoPush(e)); throw e; }
+    const registro = registrarPushConfirmado(sub.endpoint, resp?.series);
+    return { series: registro.series, ts: registro.ts };
   }
   async function pushDesactivar() {
     const sub = await pushSuscripcion();
-    if (!sub) return;
+    if (!sub) {
+      const previo = leerPushRegistro();
+      const habiaRegistro = !!(previo && (previo.ilegible || previo.huella));
+      guardarPushRegistro(null);
+      // Sin endpoint no se puede pedir la baja: si había registro, el Worker puede conservar la fila
+      // hasta que el servicio push responda 410 y la descarte.
+      return habiaRegistro
+        ? { ok: true, bajaWorker: false, motivo: "Sin suscripción local: no se pudo avisar al Worker" }
+        : { ok: true, bajaWorker: true, motivo: null };
+    }
     const endpoint = sub.endpoint;
     await sub.unsubscribe().catch(() => {});
-    await pushPeticion("/push/baja", { endpoint, secretoDispositivo: secretoDispositivo() }).catch(() => {}); // sin conexión: el Worker lo descartará solo cuando el servicio push responda 410
+    let bajaWorker = true, motivo = null;
+    try { await pushPeticion("/push/baja", { endpoint, secretoDispositivo: secretoDispositivo() }); }
+    catch (e) { bajaWorker = false; motivo = textoErrorPush(e); } // sin conexión: el Worker lo descartará solo cuando el servicio push responda 410
+    guardarPushRegistro(null);
+    return { ok: true, bajaWorker, motivo };
   }
   async function pushSincronizar(series) {
     const sub = await pushSuscripcion();
-    if (!sub || Notification.permission !== "granted") return { enviado: false };
-    await pushPeticion("/push/suscribir", { subscription: sub.toJSON(), series: series || [], secretoDispositivo: secretoDispositivo() }, true);
-    return { enviado: true };
+    if (!sub || Notification.permission !== "granted") return { enviado: false, series: null, ts: null };
+    let resp;
+    try { resp = await pushPeticion("/push/suscribir", { subscription: sub.toJSON(), series: series || [], secretoDispositivo: secretoDispositivo() }, true); }
+    catch (e) { registrarPushFallo(e, sub.endpoint, esCaducadoPush(e)); throw e; }
+    const registro = registrarPushConfirmado(sub.endpoint, resp?.series);
+    return { enviado: true, series: registro.series, ts: registro.ts };
   }
   async function pushPrueba() {
     const sub = await pushSuscripcion();
     if (!sub) throw new Error("PUSH_SIN_SUSCRIPCION");
-    await pushPeticion("/push/prueba", { endpoint: sub.endpoint, secretoDispositivo: secretoDispositivo() });
+    try { await pushPeticion("/push/prueba", { endpoint: sub.endpoint, secretoDispositivo: secretoDispositivo() }); }
+    catch (e) { registrarPushFallo(e, sub.endpoint, esCaducadoPush(e)); throw e; }
+    registrarPushPruebaOk(sub.endpoint);
   }
 
   // --- Vínculo hoja de Google ↔ lista de la nube -------------------------------------------------
@@ -3434,8 +3572,8 @@
       case "NUBE_ENLACE_CREAR": return {ok:true,enlace:await nubeEnlaceCrear(msg.id,msg.renovar)};
       case "NUBE_ENLACE_QUITAR": await nubeEnlaceQuitar(msg.id); return {ok:true};
       case "PUSH_ESTADO": return {ok:true,...(await pushEstado())};
-      case "PUSH_ACTIVAR": await pushActivar(msg.series); return {ok:true};
-      case "PUSH_DESACTIVAR": await pushDesactivar(); return {ok:true};
+      case "PUSH_ACTIVAR": return {ok:true,...(await pushActivar(msg.series))};
+      case "PUSH_DESACTIVAR": return {ok:true,...(await pushDesactivar())};
       case "PUSH_SINCRONIZAR": return {ok:true,...(await pushSincronizar(msg.series))};
       case "PUSH_PRUEBA": await pushPrueba(); return {ok:true};
       case "NUBE_SINCRONIZAR": return {ok:true,...await sincronizarNube(msg.id)};
@@ -3463,7 +3601,7 @@
       case "EXPORTAR_RESPALDO": return {ok:true,...exportarRespaldo(msg.clave)};
       case "RESTAURAR_RESPALDO": return {ok:true,...restaurarRespaldo(msg.clave)};
       case "GET_CONFLICTOS_NUBE": return {ok:true,...conflictosNube(msg.id)};
-      case "GET_CAPITULOS": { const i=await infoCapitulos(msg.slug); return {ok:true,max:i?.max??null,emision:i?.emision??null}; }
+      case "GET_CAPITULOS": { const i=await infoCapitulos(msg.slug); return {ok:true,max:i?.max??null,emision:i?.emision??null,error:i?.error??null}; }
       case "REGISTER_ANIME": return {ok:true,...await conLista(msg.listaId,()=>registrarAnime(msg.url))};
       case "RESOLVER_SECUELA": return {ok:true,...await conLista(msg.listaId,()=>resolverSecuela(msg))};
       case "CAP_EXISTE": return {ok:true,existe:await capituloSiguienteExiste(msg)};

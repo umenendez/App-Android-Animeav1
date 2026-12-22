@@ -1139,6 +1139,9 @@
     const items = c.items.map((it) => normalizarItemFuente(it, fuente)).filter(Boolean);
     return items.length ? { ts: c.ts, items } : null;
   }
+  // Devuelve {ok:true} si la fuente respondió, {ok:false, conCache} si
+  // falló (conCache = se muestra lo guardado). Los llamantes antiguos lo
+  // ignoran; lo usa el pull-to-refresh (window.__recargarPanel).
   async function cargarFuente(forzar = false) {
     const fuente = fuenteActiva();
     if (!fuente) {
@@ -1147,7 +1150,7 @@
       pintarMenuFuentes();
       pintarItems();
       estado('');
-      return;
+      return { ok: false, conCache: false };
     }
     const seq = ++cargaSeq;
     cargaCtrl?.abort();
@@ -1165,7 +1168,7 @@
     }
     try {
       const html = await traerTexto(fuente.api || fuente.url, { signal: cargaCtrl.signal });
-      if (seq !== cargaSeq) return;
+      if (seq !== cargaSeq) return { ok: true }; // otra carga más nueva manda
       const items = parsearFuente(html, fuente);
       if (!items.length) {
         const e = new Error(fuente.manual
@@ -1180,8 +1183,9 @@
       estado(`Últimas novedades de ${fuente.nombre} · actualizado ${fechaCorta(Date.now())}.`);
       pintarItems();
       guardarCacheReconocidos();
+      return { ok: true };
     } catch (e) {
-      if (seq !== cargaSeq || e?.name === 'AbortError') return;
+      if (seq !== cargaSeq || e?.name === 'AbortError') return { ok: true };
       const msg = e?.code === 'FUENTE_429'
         ? `${fuente.nombre} está limitando las peticiones. Espera un poco y reintenta.`
         : (e?.message || 'No se pudo cargar la fuente.');
@@ -1195,6 +1199,7 @@
         pintarItems();
         estadoConReintento(msg, () => cargarFuente(true), fuente.url);
       }
+      return { ok: false, conCache: !!cache };
     }
   }
 
@@ -2345,6 +2350,17 @@
     try { await cargarFuente(true); }
     finally { btn.disabled = false; btn.removeAttribute('aria-busy'); }
   });
+  // Pull-to-refresh (panel-bridge): recarga la fuente activa como el botón.
+  window.__recargarPanel = async () => {
+    const r = await cargarFuente(true);
+    if (r?.ok) return { ok: true };
+    return {
+      ok: false,
+      error: r?.conCache
+        ? 'No se pudo actualizar; se muestra lo guardado'
+        : 'No se pudo actualizar',
+    };
+  };
   const avisarCarcasa = (type, extra = {}) => {
     if (enCarcasa) parent.postMessage({ source: 'anime-biblioteca', type, ...extra }, location.origin);
   };

@@ -543,7 +543,12 @@
     #lista.sin-nota .nota { display:none; }
     #lista.sin-estado .info select.estado { display:none; }
     #lista.sin-genero .info .genero { display:none; }
-    #lista.sin-siguiente .btn-siguiente { display:none !important; }
+    #lista.sin-siguiente .btn-siguiente, #lista.sin-siguiente .btn-siguiente-sin-confirmar { display:none !important; }
+    /* ↻ sin comprobar: discreto, no promete capítulo nuevo; solo reintenta */
+    .btn-ultimo-cap.btn-siguiente-sin-confirmar {
+      border: 1px solid rgba(255,255,255,.35); cursor: pointer; opacity: .72;
+      background: rgba(15,20,29,.55); box-shadow: none; font-size: 12px; padding: 0;
+    }
     /* Vista en lista (Opciones > Apariencia > Vista): filas compactas en vez de cards */
     #lista.vista-lista { grid-template-columns: 1fr; }
     #lista.vista-lista .card { width: 100%; max-width: none; justify-self: stretch; flex-direction: row; align-items: stretch; }
@@ -1733,8 +1738,10 @@
         <div class="ajuste"><label class="ajuste-nombre" for="ajPush">Notificaciones con la app cerrada<small>Te avisa en el móvil cuando sale un capítulo nuevo de una serie en «Viendo», aunque no tengas la app abierta. Necesita la tarea programada del Worker (ver README).<span class="aj-estado" id="ajPushEstado"></span></small></label><label class="switch"><input id="ajPush" type="checkbox"><span class="switch-track"></span></label></div>
         <div class="ajuste-extra" id="ajPushAcciones" hidden>
           <button class="btn-mini" id="ajPushPrueba" type="button">Enviar notificación de prueba</button>
+          <button class="btn-mini" id="ajPushResync" type="button">Re-sincronizar series</button>
           <button class="btn-mini" id="ajPushLista" type="button" hidden>Seguir la lista actual</button>
         </div>
+        <p class="ayuda-opciones">Los avisos los envía la tarea programada (cron) del Worker cuando detecta un capítulo nuevo; la app no puede comprobar desde aquí si esa tarea está activa en Cloudflare. Si el estado dice que el Worker confirma el registro pero nunca llegan avisos, revisa el cron del Worker.</p>
       </div>
     </div>
     </div>

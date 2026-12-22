@@ -2877,6 +2877,18 @@ addEventListener('pagehide', () => {
 
 // ---------- eventos de biblioteca y ficha ----------
 const okSyncOrLocal = () => (cfg.roots.length ? sync(true) : $('#filesIn').click());
+// Pull-to-refresh (panel-bridge): con raíces de Drive sincroniza sin
+// interacción (sync devuelve promesa booleana; si ya hay una en curso,
+// la misma). Sin raíces NO abre el selector de archivos —eso es para el
+// botón—: repinta lo local y lo dice, en vez de fingir una recarga.
+window.__recargarPanel = async () => {
+  if (!cfg.roots.length) {
+    render();
+    return { ok: false, error: 'Sin carpetas de Drive: nada que sincronizar' };
+  }
+  const ok = await sync(false);
+  return ok ? { ok: true } : { ok: false, error: 'No se pudo sincronizar con Drive' };
+};
 $('#main').addEventListener('click', (e) => {
   const cont = e.target.closest('[data-cv]');
   if (cont) return openReader(cont.dataset.cv);
