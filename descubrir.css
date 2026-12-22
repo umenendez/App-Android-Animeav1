@@ -1,0 +1,223 @@
+*{box-sizing:border-box}
+:root{
+  color-scheme:light dark;
+  --bg:light-dark(#f4f5f8,#0e131b);
+  --surface:light-dark(#fff,#171d29);
+  --field:light-dark(#eef0f4,#202837);
+  --border:light-dark(#d5d9e2,#33405a);
+  --text:light-dark(#141824,#e8ebf2);
+  /* muted/accent con contraste AA (>=4.5:1) sobre --bg y --surface */
+  --muted:light-dark(#4d5769,#a9b4c6);
+  --accent:light-dark(#b91c1c,#ff8a8a);
+  --accent-fill:#b91c1c;
+  /* panel-bridge pone --safe-top a 0 dentro de la carcasa (ya lo consume
+     la fila de pestañas); en solitario vale el inset real. */
+  --safe-top:env(safe-area-inset-top,0px);
+  --safe-bottom:env(safe-area-inset-bottom,0px);
+  --safe-left:env(safe-area-inset-left,0px);
+  --safe-right:env(safe-area-inset-right,0px);
+}
+:root[data-tema="light"]{color-scheme:light}
+:root[data-tema="dark"]{color-scheme:dark}
+html,body{touch-action:pan-y pinch-zoom}
+body{margin:0;padding:calc(12px + var(--safe-top)) max(12px,var(--safe-right)) calc(20px + var(--safe-bottom)) max(12px,var(--safe-left));background:var(--bg);color:var(--text);font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+button,select,input{font:inherit;color:inherit}
+button{cursor:pointer}
+button:disabled{cursor:default}
+.cabecera{display:flex;align-items:center;gap:8px}
+h1{font-size:15px;margin:0}
+#buscador{flex:1;min-width:0;height:44px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:0 12px}
+.icon-btn{flex:none;width:44px;height:44px;border-radius:10px;border:1px solid var(--border);background:var(--surface);color:var(--muted);font-size:17px}
+.icon-btn[aria-busy="true"]{opacity:.55}
+#filtros{display:flex;gap:6px;align-items:center;overflow-x:auto;padding:10px 0 4px;scrollbar-width:none}
+#filtros::-webkit-scrollbar{display:none}
+.chip{flex:none;min-height:40px;padding:8px 14px;border-radius:999px;border:1px solid var(--border);background:var(--surface);font-size:12.5px}
+.chip.activo{background:var(--accent-fill);border-color:transparent;color:#fff;font-weight:700}
+.genero-label{flex:none;color:var(--muted);font-size:12px;margin-left:4px}
+#genero{flex:none;min-height:40px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:0 8px}
+#estado{color:var(--muted);font-size:12px;min-height:17px;margin:6px 0 0}
+h2{font-size:13px;margin:18px 0 8px}
+.nota-seccion{color:var(--muted);font-size:12px;margin:0 0 8px}
+.rejilla{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
+@media(min-width:700px){.rejilla{grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}}
+.tarjeta{display:flex;flex-direction:column;background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden;min-width:0}
+.portada{position:relative;aspect-ratio:2/3;background:var(--field)}
+.portada img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.nota{position:absolute;top:5px;right:5px;background:rgba(10,14,22,.85);color:#fff;border-radius:6px;font-size:11px;font-weight:700;padding:2px 6px}
+.tipo-badge{position:absolute;top:5px;left:5px;background:rgba(10,14,22,.85);color:#fff;border-radius:6px;font-size:10.5px;font-weight:700;padding:2px 6px}
+.info{display:flex;flex-direction:column;gap:4px;padding:7px;flex:1}
+.titulo{font-weight:650;font-size:11.5px;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:29px;margin:0}
+.meta{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.porque{font-size:11px;color:var(--muted)}
+.anadir{margin-top:auto;min-height:44px;border:1px solid var(--border);background:var(--field);border-radius:8px;padding:8px;font-size:11.5px;font-weight:650}
+.anadir:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
+.anadir:disabled{opacity:.65}
+.anadir[aria-disabled="true"]{opacity:.65}
+.calendario{display:flex;flex-direction:column;gap:6px}
+.dia{font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-top:6px}
+.cap{display:flex;align-items:center;gap:10px;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:7px 10px}
+.cap img{width:34px;height:51px;object-fit:cover;border-radius:7px;background:var(--field);flex:none}
+.cap .que{flex:1;min-width:0}
+.cap .que b{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cap .que span{font-size:11.5px;color:var(--muted)}
+.cap .cuando{text-align:right;flex:none}
+.cap .cuando b{display:block;font-size:12.5px;color:var(--accent)}
+.cap .cuando span{font-size:11.5px;color:var(--muted)}
+.vacio{color:var(--muted);background:var(--surface);border:1px dashed var(--border);border-radius:12px;padding:14px;margin:0}
+.creditos{color:var(--muted);font-size:11.5px;margin-top:22px}
+#toast{position:fixed;left:50%;bottom:calc(18px + var(--safe-bottom));transform:translateX(-50%);z-index:50;max-width:calc(100vw - 32px);padding:10px 16px;border-radius:99px;background:var(--surface);border:1px solid var(--border);box-shadow:0 24px 70px rgba(0,0,0,.32);font-size:12.5px;text-align:center}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}
+}
+
+/* --- Personalización (theme.js pone --ab-* en <html>) --- */
+:root{
+  --accent:var(--ab-acento,light-dark(#b91c1c,#ff8a8a));
+  --accent-fill:var(--ab-acento-relleno,#b91c1c);
+}
+body{font-size:var(--ab-fuente,13px);
+  padding:calc(var(--ab-pad,12px) + var(--safe-top)) max(var(--ab-pad,12px),var(--safe-right))
+    calc(20px + var(--safe-bottom)) max(var(--ab-pad,12px),var(--safe-left))}
+.rejilla{grid-template-columns:repeat(auto-fill,minmax(calc(104px * var(--ab-portada-descubrir,1)),1fr));gap:var(--ab-gap,8px)}
+@media(min-width:700px){.rejilla{grid-template-columns:repeat(auto-fill,minmax(calc(128px * var(--ab-portada-descubrir,1)),1fr))}}
+.tarjeta{border-width:var(--ab-borde-tarjeta,1px);border-radius:var(--ab-radio-tarjeta,12px);box-shadow:var(--ab-sombra-tarjeta,none)}
+.info{padding:var(--ab-pad-tarjeta,7px)}
+.cap{border-width:var(--ab-borde-tarjeta,1px);border-radius:var(--ab-radio-tarjeta,12px);box-shadow:var(--ab-sombra-tarjeta,none)}
+.cap img{width:calc(34px * var(--ab-portada-descubrir,1));height:calc(51px * var(--ab-portada-descubrir,1))}
+.vacio{border-radius:var(--ab-radio-tarjeta,12px)}
+#accionesRapidas{display:flex;gap:6px;flex:none}
+#accionesRapidas .icon-btn[hidden]{display:none}
+.acciones-tarjeta{display:flex;gap:6px;margin-top:auto}
+.acciones-tarjeta .anadir{flex:1;min-width:0;margin-top:0}
+.menu-btn{flex:none;width:44px;min-height:44px;border-radius:8px;
+  border:1px solid var(--border);background:var(--field);color:var(--muted);font-size:17px;line-height:1}
+.menu-btn:hover{color:var(--text);border-color:var(--accent)}
+.menu-btn[hidden]{display:none}
+#menuTarjeta{position:fixed;z-index:60;min-width:210px;max-width:calc(100vw - 24px);padding:6px;
+  background:var(--surface);border:1px solid var(--border);border-radius:14px;
+  box-shadow:0 24px 70px rgba(0,0,0,.35)}
+#menuTarjeta[hidden]{display:none}
+#menuTarjeta button{display:flex;width:100%;min-height:48px;align-items:center;gap:8px;text-align:left;
+  background:none;border:0;border-radius:9px;color:var(--text);font:inherit;padding:10px 12px;cursor:pointer}
+#menuTarjeta button:hover:not(:disabled),#menuTarjeta button:focus-visible{background:var(--field)}
+#menuTarjeta button:disabled{opacity:.55;cursor:default}
+
+/* ================================================================
+   Aurora AnimeAV1 (1.35.7): misma capa visual que anime.html.
+   ================================================================ */
+:root{
+  --bg:light-dark(#f6f2fa,#0a0e1a);
+  --accent-2:light-dark(#db2777,#f472b6);
+  --accent-3:light-dark(#7c3aed,#a78bfa);
+  --grad:linear-gradient(120deg,#be123c 0%,#db2777 52%,#7c3aed 100%);
+  --glass:color-mix(in srgb,var(--surface) 66%,transparent);
+  --glass-strong:color-mix(in srgb,var(--surface) 88%,transparent);
+  --borde-luz:light-dark(rgba(255,255,255,.8),rgba(255,255,255,.14));
+  --shadow-color:light-dark(rgba(76,29,90,.16),rgba(0,0,0,.5));
+  --shadow:0 10px 30px var(--shadow-color);
+  --shadow-sm:0 4px 14px var(--shadow-color);
+  --ring:0 0 0 4px color-mix(in srgb,var(--accent-2) 30%,transparent);
+}
+body{
+  background:
+    radial-gradient(720px 420px at 12% -8%,color-mix(in srgb,var(--accent) 20%,transparent),transparent 62%),
+    radial-gradient(760px 460px at 92% 0%,color-mix(in srgb,var(--accent-3) 22%,transparent),transparent 64%),
+    radial-gradient(640px 520px at 50% 115%,color-mix(in srgb,var(--accent-2) 12%,transparent),transparent 65%),
+    var(--bg);
+  background-attachment:fixed;
+}
+::selection{background:color-mix(in srgb,var(--accent-2) 35%,transparent)}
+:focus-visible{outline:2px solid var(--accent-2);outline-offset:2px;box-shadow:var(--ring)}
+/* Cabecera pastilla de cristal como la de Anime */
+.cabecera{
+  background:var(--glass);border:1px solid color-mix(in srgb,var(--accent-3) 20%,var(--border));
+  border-radius:18px;padding:8px 10px;box-shadow:var(--shadow-sm),inset 0 1px 0 var(--borde-luz);
+}
+@supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  .cabecera,#toast,#menuTarjeta{-webkit-backdrop-filter:blur(14px) saturate(1.5);backdrop-filter:blur(14px) saturate(1.5)}
+}
+#buscador,#genero{
+  background-color:var(--glass-strong);border-color:color-mix(in srgb,var(--accent-3) 18%,var(--border));
+  border-radius:11px;box-shadow:inset 0 1px 0 var(--borde-luz);
+  transition:border-color .16s ease,box-shadow .16s ease;
+}
+#buscador:focus,#genero:focus{border-color:var(--accent-2);box-shadow:var(--ring);outline:none}
+.icon-btn{
+  background:var(--glass);border-color:color-mix(in srgb,var(--accent-3) 18%,var(--border));
+  border-radius:12px;box-shadow:inset 0 1px 0 var(--borde-luz);
+  transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease,color .16s ease;
+}
+.icon-btn:hover{border-color:var(--accent-2);color:var(--text);
+  box-shadow:0 5px 16px color-mix(in srgb,var(--accent-2) 30%,transparent)}
+.icon-btn:active{transform:scale(.94)}
+/* Chips como los de estado de Anime */
+.chip{
+  background:var(--glass);border-color:color-mix(in srgb,var(--accent-3) 18%,var(--border));
+  box-shadow:inset 0 1px 0 var(--borde-luz);
+  transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease,color .16s ease;
+}
+.chip:hover{border-color:var(--accent-2);color:var(--text);
+  box-shadow:0 3px 10px color-mix(in srgb,var(--accent-2) 28%,transparent)}
+.chip:active{transform:scale(.95)}
+.chip.activo{
+  background:var(--grad);color:#fff;border-color:transparent;font-weight:650;
+  box-shadow:0 5px 16px color-mix(in srgb,var(--accent-2) 50%,transparent),inset 0 1px 0 rgba(255,255,255,.35);
+}
+h2{font-size:13px}
+/* Tarjetas como las cards de Anime: cristal tintado, radio 16 */
+.tarjeta{
+  border-radius:var(--ab-radio-tarjeta,16px);
+  background:
+    linear-gradient(160deg,
+      color-mix(in srgb,var(--accent) 12%,transparent),
+      color-mix(in srgb,var(--accent) 4%,transparent) 55%,
+      color-mix(in srgb,var(--accent-3) 7%,transparent)),
+    var(--glass-strong);
+  border-color:color-mix(in srgb,var(--accent-3) 24%,var(--border));
+  box-shadow:var(--shadow-sm),inset 0 1px 0 var(--borde-luz);
+  transition:transform .25s cubic-bezier(.2,.9,.3,1.2),box-shadow .25s ease,border-color .2s ease;
+}
+.tarjeta:active{transform:scale(.985)}
+@media (hover:hover) and (pointer:fine){
+  .tarjeta:hover{transform:translateY(-3px);border-color:color-mix(in srgb,var(--accent-3) 45%,var(--accent-2));
+    box-shadow:var(--shadow),0 14px 34px color-mix(in srgb,var(--accent-2) 22%,transparent),inset 0 1px 0 var(--borde-luz)}
+}
+.portada{background:linear-gradient(150deg,
+  color-mix(in srgb,var(--accent) 14%,var(--field)),
+  color-mix(in srgb,var(--accent-3) 16%,var(--field)))}
+.portada::after{content:"";position:absolute;inset:auto 0 0 0;height:4px;z-index:2;pointer-events:none;
+  background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 45%,transparent),var(--accent-2),color-mix(in srgb,var(--accent-3) 55%,#fff));
+  box-shadow:0 0 10px color-mix(in srgb,var(--accent-2) 65%,transparent)}
+.nota,.tipo-badge{
+  border:1px solid rgba(255,255,255,.4);border-radius:999px;
+  background-color:rgba(12,8,20,.62);
+  background-image:linear-gradient(135deg,rgba(255,255,255,.25),rgba(255,255,255,.04));
+  box-shadow:0 4px 12px rgba(0,0,0,.35);z-index:3;
+}
+.anadir,.menu-btn{
+  background:var(--glass);border-color:color-mix(in srgb,var(--accent-3) 20%,var(--border));
+  border-radius:11px;box-shadow:var(--shadow-sm),inset 0 1px 0 var(--borde-luz);
+  transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease,color .16s ease;
+}
+.anadir:hover:not(:disabled),.menu-btn:hover{border-color:var(--accent-2);color:var(--accent-2);
+  box-shadow:0 5px 16px color-mix(in srgb,var(--accent-2) 30%,transparent)}
+.anadir:active:not(:disabled),.menu-btn:active{transform:scale(.95)}
+/* Calendario y vacíos de cristal */
+.cap{
+  background:var(--glass-strong);border-color:color-mix(in srgb,var(--accent-3) 20%,var(--border));
+  border-radius:var(--ab-radio-tarjeta,14px);
+  box-shadow:var(--shadow-sm),inset 0 1px 0 var(--borde-luz);
+}
+.cap img{border-radius:8px;border:1px solid color-mix(in srgb,var(--accent-3) 20%,var(--border))}
+.cap .cuando b{color:var(--accent-2)}
+.vacio{
+  background:var(--glass);border:1px dashed color-mix(in srgb,var(--accent-3) 35%,var(--border));
+  border-radius:16px;box-shadow:inset 0 1px 0 var(--borde-luz);
+}
+#toast{background:var(--glass-strong);border-color:color-mix(in srgb,var(--accent-3) 24%,var(--border));
+  box-shadow:0 28px 80px rgba(0,0,0,.35),inset 0 1px 0 var(--borde-luz)}
+#menuTarjeta{background:var(--glass-strong);border-color:color-mix(in srgb,var(--accent-3) 24%,var(--border));
+  border-radius:16px;box-shadow:0 28px 80px rgba(0,0,0,.4),inset 0 1px 0 var(--borde-luz)}
+#menuTarjeta button:hover:not(:disabled),#menuTarjeta button:focus-visible{
+  background:color-mix(in srgb,var(--accent-2) 12%,transparent)}

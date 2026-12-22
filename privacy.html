@@ -3,39 +3,38 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Política de privacidad - AnimeAV1 Tracker</title>
+<title>Política de privacidad - AnimeAV1 Biblioteca</title>
 <style>
   body { font-family: system-ui, sans-serif; max-width: 680px; margin: 32px auto; padding: 0 16px; line-height: 1.55; color: #222; }
   h1 { font-size: 1.5rem; } h2 { font-size: 1.1rem; margin-top: 1.6em; }
 </style>
 </head>
 <body>
-<h1>Política de privacidad de AnimeAV1 Tracker</h1>
-<p>Última actualización: diciembre de 2026.</p>
+<h1>Política de privacidad de AnimeAV1 Biblioteca</h1>
+<p>Última actualización: diciembre de 2026 (versión 1.1.2).</p>
 
 <h2>Qué es esta app</h2>
-<p>AnimeAV1 Tracker es una aplicación web personal para llevar el registro de los animes que ves. Puedes usarla de tres maneras, y cada una guarda los datos en un sitio distinto: en tu hoja de Google Sheets, solo en tu dispositivo (listas locales) o en la nube de la app (listas en la nube). Solo se usa lo que tú actives.</p>
+<p>AnimeAV1 Biblioteca es una aplicación web personal con tres paneles: Descubrir y calendario, AnimeAV1 Tracker (el registro de los animes que ves) y Biblioteca (lector de PDFs de manga/manhwa/novelas). No hay analíticas ni publicidad, y no se venden datos. Cada servicio externo solo se usa si tú lo activas.</p>
 
-<h2>Qué datos usa y dónde se guardan</h2>
-<ul>
-  <li><strong>En tu dispositivo</strong> (almacenamiento local del navegador): tus listas locales, la copia de trabajo de tus listas de la nube, el enlace de tu hoja, el identificador de cliente de Google, tu correo (para recordar qué cuenta usaste), las sesiones, tus ajustes, las portadas guardadas y un secreto aleatorio que identifica este dispositivo para las notificaciones. Si borras los datos del sitio o desinstalas la app, esto se pierde; exporta tus listas a .json si quieres una copia.</li>
-  <li><strong>En tu hoja de Google Sheets</strong>, si la conectas: con tu permiso (acceso a Google Sheets), la app lee y escribe únicamente en la hoja cuyo enlace le indicas, para mostrar y guardar tu lista de animes.</li>
-  <li><strong>En la nube de la app</strong> (un Worker de Cloudflare con base de datos D1), solo si creas o añades una lista en la nube o activas las notificaciones: tu cuenta (correo y nombre de Google, para identificarte), tus listas y series de la nube, con quién las compartes y con qué permiso, el enlace público de solo lectura si lo generas, y tu suscripción de notificaciones (la dirección de envío que crea tu navegador, sus claves y qué series sigues, para avisarte de capítulos nuevos). Las listas de la nube se sincronizan entre tus dispositivos; si compartes una, las personas que invites ven (y según el permiso, editan) esa lista. Si generas un enlace público, cualquiera que tenga el enlace puede ver esa lista (título, portada, nota, estado y géneros) hasta que lo desactives o lo renueves.</li>
-</ul>
+<h2>Datos en tu dispositivo</h2>
+<p>En el almacenamiento local del navegador se guardan, según lo que uses: tus listas locales y la copia de trabajo de las de la nube, el enlace de tu hoja de Google Sheets, el identificador de cliente de Google, tu correo (para recordar qué cuenta usaste), las sesiones, tus ajustes y un secreto aleatorio que identifica este dispositivo para las notificaciones; tu biblioteca (obras, progreso de lectura, favoritos, portadas, PDFs locales o descargados y rutas de Drive); tu personalización de la interfaz (tema, orden de paneles, acciones, menús y atajos, sin tu lista ni tu biblioteca); y cachés de portadas y de datos públicos de AniList. Si borras los datos del sitio o desinstalas la app, esto se pierde; exporta tus listas y tu biblioteca a .json si quieres una copia.</p>
 
 <h2>Servicios externos</h2>
 <ul>
-  <li><strong>Google</strong>: inicio de sesión y, si conectas una hoja, Google Sheets. El uso de la información recibida de las API de Google se ajusta a la <a href="https://developers.google.com/terms/api-services-user-data-policy">Política de datos de usuario de los servicios de API de Google</a>, incluidos los requisitos de uso limitado.</li>
-  <li><strong>Worker intermediario</strong> (Cloudflare): para leer la ficha pública de un anime a partir de un enlace, y para servir algunas portadas que el navegador no puede cargar directamente, la app le envía ese enlace público. No se le envía tu cuenta de Google ni el contenido de tu hoja.</li>
+  <li><strong>AniList</strong> (Descubrir): consultas públicas a su API (temporada, tendencias, búsqueda y próximos capítulos), sin cuenta de AniList. Para el calendario y las recomendaciones pueden enviarse los identificadores de AniList de las series que sigues; tus notas y géneros se usan en tu dispositivo.</li>
+  <li><strong>Google Sheets</strong> (si conectas una hoja): con tu permiso, la app lee y escribe únicamente en la hoja cuyo enlace le indicas.</li>
+  <li><strong>Google Drive</strong> (Biblioteca, si lo conectas): con tu permiso, la app lista y descarga los PDFs de las carpetas raíz que configures y guarda en tu Drive el progreso de lectura para sincronizarlo. Los PDFs locales no se suben a Drive salvo que tú los pongas allí.</li>
+  <li><strong>Nube de la app</strong> (Worker de Cloudflare con base de datos D1, solo si creas o añades una lista en la nube o activas las notificaciones): tu cuenta (correo y nombre de Google), tus listas y series de la nube, con quién las compartes y con qué permiso, el enlace público de solo lectura si lo generas, y tu suscripción de notificaciones push (la dirección de envío que crea tu navegador, sus claves y qué series sigues). Si compartes una lista, las personas que invites ven (y según el permiso, editan) esa lista. Si generas un enlace público, cualquiera que tenga el enlace puede ver esa lista (título, portada, nota, estado y géneros) hasta que lo desactives o lo renueves.</li>
+  <li><strong>Worker intermediario</strong> (Cloudflare): para leer la ficha pública de un anime a partir de un enlace, y para servir algunas portadas que el navegador no puede cargar directamente, la app le envía ese enlace público. No se le envía tu cuenta de Google ni el contenido de tu hoja o tu Drive.</li>
   <li><strong>Proxies públicos de imágenes</strong>: algunas portadas se piden a través de servicios intermediarios de imágenes, que reciben la dirección de la portada y tu dirección IP, como cualquier web que visites.</li>
-  <li><strong>Servicio de notificaciones de tu navegador</strong> (p. ej. el de Google en Chrome/Android): entrega los avisos de capítulos nuevos a tu dispositivo.</li>
+  <li><strong>Servicio de notificaciones de tu navegador</strong> (p. ej. el de Google en Chrome/Android): entrega los avisos de capítulos nuevos a tu dispositivo, solo si activas las notificaciones.</li>
 </ul>
-<p>No usamos analíticas ni publicidad, y no vendemos tus datos.</p>
+<p>El uso de la información recibida de las API de Google se ajusta a la <a href="https://developers.google.com/terms/api-services-user-data-policy">Política de datos de usuario de los servicios de API de Google</a>, incluidos los requisitos de uso limitado.</p>
 
 <h2>Cómo borrar tus datos</h2>
 <ul>
-  <li><strong>Dispositivo:</strong> borra los datos del sitio en tu navegador o desinstala la app.</li>
-  <li><strong>Google Sheets:</strong> la hoja es tuya; puedes borrarla en Google Drive y revocar el acceso de la app en <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</li>
+  <li><strong>Dispositivo:</strong> borra los datos del sitio en tu navegador o desinstala la app. Restablecer la personalización solo borra el aspecto, no tus datos.</li>
+  <li><strong>Google Sheets / Drive:</strong> la hoja y los archivos son tuyos; puedes borrarlos en Google Drive y revocar el acceso de la app en <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</li>
   <li><strong>Nube:</strong> borra la lista desde la app (si eres el propietario, se elimina también para las personas con las que la compartas), desactiva el enlace público y apaga las notificaciones en Opciones para dar de baja tu suscripción. Para borrar tu cuenta de la nube, escribe al contacto de abajo.</li>
 </ul>
 

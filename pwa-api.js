@@ -39,9 +39,205 @@
   }
   // Guarda en localStorage avisando si falla; por defecto propaga SIN_ESPACIO_LOCAL
   // para que el llamador (que ya maneja errores) no dé el cambio por guardado.
+  // --- Varias pestañas y serialización global (v1.1) -------------------------
+  // Toda operación que cambia la configuración activa o toca una lista pasa
+  // por UNA cola exclusiva en esta pestaña y, si el navegador lo permite,
+  // por un Web Lock entre pestañas del mismo origen. Así conLista ya no
+  // puede cruzarse con otra escritura ni con la misma operación en otra
+  // pestaña. Las lecturas puras de red (capítulos, estado push…) quedan
+  // fuera para no bloquear la interfaz.
+  const idPestana = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  let canalDatos = null;
+  try { if (typeof BroadcastChannel !== "undefined") canalDatos = new BroadcastChannel("animeav1-tracker-datos-v1"); } catch (e) {}
+  const esClaveRelevante = (clave) => /^(config|listas|listaActivaId|fuentes|seriesVinculadas)$/.test(String(clave || ""))
+    || /^(datosLista|vinculoBase2):/.test(String(clave || ""));
+  function avisarCambioLocal(clave) {
+    if (!esClaveRelevante(clave)) return;
+    try { canalDatos?.postMessage({ tipo: "datos", clave: String(clave), origen: idPestana, ts: Date.now() }); } catch (e) {}
+  }
+  function avisarCambioExterno(clave) {
+    if (!esClaveRelevante(clave)) return;
+    try { resetConfig(); } catch (e) {}
+    try { window.dispatchEvent(new CustomEvent("anime:datos-externos", { detail: { clave: String(clave || "") } })); } catch (e) {}
+  }
+  try {
+    if (canalDatos) canalDatos.onmessage = (e) => {
+      if (e?.data?.tipo === "datos" && e.data.origen !== idPestana) avisarCambioExterno(e.data.clave);
+    };
+    window.addEventListener("storage", (e) => { if (e.key) avisarCambioExterno(e.key); });
+  } catch (e) {}
+  let colaGlobal = Promise.resolve();
+  async function conBloqueoDatos(fn) {
+    if (!navigator.locks?.request) return fn();
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 30000);
+    try {
+      return await navigator.locks.request("animeav1-tracker-datos-v1", { signal: ctl.signal }, async () => {
+        clearTimeout(timer);
+        return fn();
+      });
+    } catch (e) {
+      clearTimeout(timer);
+      if (e?.name === "AbortError") throw new Error("OCUPADO_OTRA_PESTANA");
+      throw e;
+    }
+  }
+  function enColaGlobal(fn) {
+    const p = colaGlobal.catch(() => {}).then(() => conBloqueoDatos(fn));
+    colaGlobal = p;
+    return p;
+  }
+  const MENSAJES_FUERA_DE_COLA = new Set([
+    "GET_CAPITULOS", "CAP_EXISTE", "NUBE_ESPERAR_SYNC", "PUSH_ESTADO",
+    "PUSH_SINCRONIZAR", "PUSH_PRUEBA", "GET_CLIENT_ID", "NUBE_ESTADO",
+    "NUBE_LISTAR", "NUBE_MIEMBROS", "NUBE_ENLACE", "GET_FUENTES",
+    "GET_RECUPERACION", "EXPORTAR_RESPALDO",
+  ]);
+
   function guardarLocal(clave, valor, propagar = true) {
-    try { localStorage.setItem(clave, valor); return true; }
+    try { localStorage.setItem(clave, valor); avisarCambioLocal(clave); return true; }
     catch (e) { avisarErrorGuardado(clave, e); if (propagar) throw new Error("SIN_ESPACIO_LOCAL"); return false; }
+  }
+  function borrarLocal(clave) {
+    try { localStorage.removeItem(clave); avisarCambioLocal(clave); return true; } catch (e) { return false; }
+  }
+
+  // --- Validación y recuperación de datos guardados (v1.1) -------------------
+  // Compatibilidad total: los formatos antiguos se aceptan y solo se reparan
+  // en memoria los huecos inequívocos (p. ej. falta «siguiente»). Si algo no
+  // se puede interpretar sin adivinar, se entra en modo recuperación: se
+  // conserva una copia cruda y ninguna escritura sobrescribe el original
+  // hasta que el usuario restaure un respaldo válido o exporte el crudo.
+  const esObjetoPlano = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+  function guardarRespaldoCorrupto(claveRespaldo, crudo, esValido) {
+    if (!crudo) return;
+    try {
+      const previo = localStorage.getItem(claveRespaldo);
+      if (previo && previo !== crudo && esValido && esValido(previo)) return; // un respaldo bueno no se pisa
+      if (previo !== crudo) localStorage.setItem(claveRespaldo, crudo);
+    } catch (e) {}
+  }
+  function validarListasArray(arr) {
+    if (!Array.isArray(arr)) return { ok: false, error: "listas no es una lista" };
+    const porId = new Map(); const limpias = [];
+    for (const l of arr) {
+      if (!esObjetoPlano(l) || !String(l.id || "").trim() || typeof l.name !== "string") return { ok: false, error: "entrada de lista sin id/nombre" };
+      const previa = porId.get(l.id);
+      if (previa) {
+        if (JSON.stringify(previa) === JSON.stringify(l)) continue; // duplicado idéntico: se limpia sin perder nada
+        return { ok: false, error: "dos listas distintas con el mismo id" };
+      }
+      porId.set(l.id, l); limpias.push(l);
+    }
+    return { ok: true, listas: limpias };
+  }
+  function estadoListasGuardadas() {
+    const crudo = localStorage.getItem("listas");
+    if (!crudo) return { listas: [], corrupto: false, crudo: null };
+    try {
+      const v = validarListasArray(JSON.parse(crudo));
+      if (!v.ok) throw new Error(v.error);
+      return { listas: v.listas, corrupto: false, crudo };
+    } catch (e) {
+      guardarRespaldoCorrupto("listasCorruptas", crudo, (x) => { try { return validarListasArray(JSON.parse(x)).ok; } catch (_) { return false; } });
+      return { listas: [], corrupto: true, crudo, error: String(e?.message || e) };
+    }
+  }
+  function leerConfigGuardada() {
+    const crudo = localStorage.getItem("config");
+    if (!crudo) return { config: null, corrupto: false, crudo: null };
+    try {
+      const c = JSON.parse(crudo);
+      if (c !== null && !esObjetoPlano(c)) throw new Error("config no es un objeto");
+      if (c && !c.spreadsheetId && !((c.tipo === "local" || c.tipo === "nube") && c.listaId)) throw new Error("config sin hoja ni lista");
+      return { config: c, corrupto: false, crudo };
+    } catch (e) {
+      guardarRespaldoCorrupto("configCorrupta", crudo, null);
+      return { config: null, corrupto: true, crudo, error: String(e?.message || e) };
+    }
+  }
+  function guardarConfigLocal(config, { recuperacion = false } = {}) {
+    const actual = leerConfigGuardada();
+    if (actual.corrupto && !recuperacion) {
+      // Conectar una hoja es una acción explícita del usuario y el crudo ya
+      // quedó respaldado en configCorrupta: no se pierden series por esto.
+    }
+    guardarLocal("config", JSON.stringify(config));
+  }
+  const LIMITES_NUBE = { title: 300, url: 2000, genre: 300, status: 40, cover: 2000, lastEpisodeUrl: 2000, group: 300 };
+  function urlHttpSeguraApi(u, permitirGrupo = false) {
+    const s = String(u ?? "").trim();
+    if (!s) return "";
+    if (permitirGrupo && /^group:[A-Za-z0-9_-]+$/.test(s)) return s;
+    try { const x = new URL(s); return x.protocol === "http:" || x.protocol === "https:" ? x.href : null; } catch (e) { return null; }
+  }
+  function extraerAnilistId(s) {
+    const directo = s?.anilistId ?? s?.idAniList ?? s?.anilist_id ?? (s?.fuente === "anilist" ? s?.id : undefined);
+    const n = Number(directo);
+    if (Number.isInteger(n) && n > 0) return n;
+    for (const u of [s?.url, s?.siteUrl]) {
+      const m = String(u || "").match(/anilist\.co\/anime\/(\d+)(?:[/?#]|$)/i);
+      if (m) return Number(m[1]);
+    }
+    return null;
+  }
+  function normalizarUrlComparable(u) {
+    const s = String(u || "").trim();
+    if (!s || s.startsWith("group:")) return "";
+    try {
+      const x = new URL(/^https?:\/\//i.test(s) ? s : "https://" + s);
+      if (!/^https?:$/.test(x.protocol)) return "";
+      return "https://" + x.host.toLowerCase().replace(/^www\./, "") + x.pathname.replace(/\/+$/, "");
+    } catch (e) { return ""; }
+  }
+  const normalizarTituloComparable = (t) => normalizarTitulo(String(t || ""));
+  // Duplicado por AniList ID, URL normalizada o título normalizado exacto.
+  // Los grupos se comparan solo con grupos (por título); las series, con series.
+  function buscarDuplicadoEnItems(items, serie) {
+    const lista = Array.isArray(items) ? items : [];
+    const esGrupo = !!serie?.isGroup;
+    const titulo = normalizarTituloComparable(serie?.title);
+    if (esGrupo) return lista.find((a) => a?.isGroup && normalizarTituloComparable(a.title) === titulo && titulo) || null;
+    const anilistId = extraerAnilistId(serie);
+    if (anilistId) {
+      const porId = lista.find((a) => a && !a.isGroup && extraerAnilistId(a) === anilistId);
+      if (porId) return porId;
+    }
+    const url = normalizarUrlComparable(serie?.url || serie?.siteUrl);
+    if (url) {
+      const porUrl = lista.find((a) => a && !a.isGroup && normalizarUrlComparable(a.url) === url);
+      if (porUrl) return porUrl;
+    }
+    if (titulo) return lista.find((a) => a && !a.isGroup && normalizarTituloComparable(a.title) === titulo) || null;
+    return null;
+  }
+  // Campos que la nube (D1) no puede representar tal cual: se rechazan ANTES
+  // de guardar en local, en vez de truncarlos en silencio al sincronizar.
+  function campoNoRepresentableNube(it) {
+    for (const [campo, max] of Object.entries(LIMITES_NUBE)) {
+      const v = String(it?.[campo] ?? "");
+      if (v.length > max) return campo;
+    }
+    for (const campo of ["url", "cover", "lastEpisodeUrl"]) {
+      if (String(it?.[campo] ?? "").trim() && urlHttpSeguraApi(it[campo], campo === "url" && !!it?.isGroup) === null) return campo;
+    }
+    const nota = it?.score === "" || it?.score === null || it?.score === undefined ? null : Number(String(it.score).replace(",", "."));
+    if (nota !== null && (!Number.isFinite(nota) || nota < 0 || nota > 10)) return "score";
+    return null;
+  }
+  function validarSerieEntrada(s, { nube = false } = {}) {
+    const title = String(s?.title ?? "").trim();
+    if (!title) throw new Error("FALTA_TITULO");
+    if (title.length > 5000) throw new Error("CAMPO_NO_REPRESENTABLE:title");
+    for (const campo of ["url", "cover", "lastEpisodeUrl"]) {
+      const v = String(s?.[campo] ?? "").trim();
+      if (v && urlHttpSeguraApi(v, campo === "url" && !!s?.isGroup) === null) throw new Error("URL_INVALIDA:" + campo);
+      if (v.length > 5000) throw new Error("CAMPO_NO_REPRESENTABLE:" + campo);
+    }
+    if (nube) {
+      const campo = campoNoRepresentableNube({ ...s, title });
+      if (campo) throw new Error("CAMPO_NO_REPRESENTABLE:" + campo);
+    }
   }
   // localStorage (no sessionStorage): tiene que sobrevivir a cerrar del
   // todo la app y volver a abrirla, no solo a recargar la pestaña. Sigue
@@ -68,6 +264,7 @@
   let gridColumnas = null;
   let cachedSheetName = null;
   let listaLocalId = null; // id de la lista activa si es una lista local (sin Google Sheets)
+  let configTemporal = null; // conLista: configuración en memoria, nunca se escribe en localStorage
   let tokenClient = null;
   let tokenClientId = null;
   let gisReady = null;
@@ -291,7 +488,9 @@
 
   async function cargarConfig() {
     if (spreadsheetId) return;
-    const config = JSON.parse(localStorage.getItem("config") || "null");
+    const estado = configTemporal ? { config: configTemporal, corrupto: false } : leerConfigGuardada();
+    if (estado.corrupto) throw new Error("DATOS_CORRUPTOS:config");
+    const config = estado.config;
     if ((config?.tipo === "local" || config?.tipo === "nube") && config.listaId) {
       // Lista local: sin hoja. spreadsheetId/gid reciben valores propios para que las claves que
       // dependen de ellos (vínculos de temporadas) sigan siendo únicas.
@@ -322,6 +521,7 @@
   async function guardarConfig(enlace, clientId) {
     const p = parsearEnlaceSheet(enlace);
     if (!p) throw new Error("ENLACE_INVALIDO");
+    if (estadoListasGuardadas().corrupto) throw new Error("DATOS_CORRUPTOS:listas");
     if (clientId !== undefined) {
       const limpio = String(clientId || "").trim();
       if (limpio && limpio !== obtenerClientIdGuardado()) {
@@ -342,40 +542,83 @@
     const hojas = (data.sheets || []).map(s => s.properties);
     const hoja = (p.gid !== null && hojas.find(h => h.sheetId === p.gid)) || hojas[0];
     if (!hoja) throw new Error("El documento no tiene ninguna pestaña");
-    guardarLocal("config", JSON.stringify({
-      spreadsheetId: p.spreadsheetId, gid: p.gid, url: String(enlace).trim(),
-      titulo: data.properties?.title || "", hoja: hoja.title
-    }));
+    const titulo = data.properties?.title || "";
+    const gidEfectivo = p.gid ?? hoja.sheetId;
+    const configNueva = {
+      spreadsheetId: p.spreadsheetId, gid: gidEfectivo, url: String(enlace).trim(),
+      titulo, hoja: hoja.title
+    };
+    // Encabezados antes de comprometer la configuración local: si Sheets
+    // falla, la lista activa anterior sigue intacta.
+    let encabezadosCreados = false;
+    {
+      const previo = { spreadsheetId, gidConfig, gid, gridFilas, gridColumnas, cachedSheetName, listaLocalId, configTemporal };
+      try {
+        configTemporal = configNueva; resetConfig(); configTemporal = configNueva;
+        encabezadosCreados = await asegurarEncabezados();
+      } finally {
+        ({ spreadsheetId, gidConfig, gid, gridFilas, gridColumnas, cachedSheetName, listaLocalId, configTemporal } = previo);
+      }
+    }
+    // Crear/reutilizar la entrada de la hoja y marcarla activa como una
+    // sola operación local: si una escritura falla, se restauran las tres
+    // claves (listas/config/listaActivaId) a su valor anterior.
+    obtenerListasParaUI();
+    const listas = obtenerListasArr();
+    let entrada = listas.find((l) => !l.tipo && l.spreadsheetId === p.spreadsheetId
+      && ((l.gid ?? null) === gidEfectivo || l.gid === null || l.gid === undefined));
+    if (entrada) {
+      entrada.url = configNueva.url; entrada.gid = gidEfectivo;
+      entrada.titulo = titulo; entrada.hoja = hoja.title;
+      if (!entrada.name) entrada.name = titulo || "Mi lista";
+    } else {
+      entrada = {
+        id: nuevoIdLista(), name: titulo || "Mi lista", url: configNueva.url,
+        spreadsheetId: p.spreadsheetId, gid: gidEfectivo, titulo, hoja: hoja.title
+      };
+      listas.push(entrada);
+    }
+    const crudosPrevios = {
+      listas: localStorage.getItem("listas"),
+      config: localStorage.getItem("config"),
+      listaActivaId: localStorage.getItem("listaActivaId"),
+    };
+    try {
+      guardarListasArr(listas);
+      guardarConfigLocal(configNueva);
+      marcarListaActiva(entrada.id);
+    } catch (e) {
+      for (const [clave, valor] of Object.entries(crudosPrevios)) {
+        try { if (valor === null) localStorage.removeItem(clave); else localStorage.setItem(clave, valor); avisarCambioLocal(clave); } catch (_) {}
+      }
+      throw e;
+    }
     resetConfig();
-    const encabezadosCreados = await asegurarEncabezados();
-    return { titulo: data.properties?.title || "", hoja: hoja.title, encabezadosCreados };
+    return { id: entrada.id, name: entrada.name, titulo, hoja: hoja.title, encabezadosCreados };
   }
 
   // --- Varias listas guardadas (por ejemplo, la de un amigo) -------------------
 
   function obtenerListasArr() {
-    const crudo = localStorage.getItem("listas");
-    if (!crudo) return [];
-    try { const l = JSON.parse(crudo); if (Array.isArray(l)) return l; throw new Error("no es una lista"); }
-    catch (e) {
-      // JSON corrupto: se conserva una copia de respaldo (una sola vez) antes de
-      // que cualquier guardado posterior pueda sobrescribir el original.
-      try { if (!localStorage.getItem("listasCorruptas")) localStorage.setItem("listasCorruptas", crudo); } catch (_) {}
-      avisarErrorGuardado("listas (datos corruptos, copia en «listasCorruptas»)", e);
+    const estado = estadoListasGuardadas();
+    if (estado.corrupto) {
+      avisarErrorGuardado("listas (datos corruptos, copia en «listasCorruptas»)", new Error(estado.error || "corrupto"));
       return [];
     }
+    return estado.listas;
   }
-  function guardarListasArr(arr) {
-    guardarLocal("listas", JSON.stringify(arr));
+  function guardarListasArr(arr, { recuperacion = false } = {}) {
+    const v = validarListasArray(arr);
+    if (!v.ok) throw new Error("DATOS_CORRUPTOS:listas");
+    if (!recuperacion && estadoListasGuardadas().corrupto) throw new Error("DATOS_CORRUPTOS:listas");
+    guardarLocal("listas", JSON.stringify(v.listas));
   }
   function idListaActiva() {
     try { return localStorage.getItem("listaActivaId") || null; } catch (e) { return null; }
   }
   function marcarListaActiva(id) {
-    try {
-      if (id) localStorage.setItem("listaActivaId", id);
-      else localStorage.removeItem("listaActivaId");
-    } catch (e) {}
+    if (id) guardarLocal("listaActivaId", id);
+    else borrarLocal("listaActivaId");
   }
   function nuevoIdLista() {
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -385,21 +628,35 @@
   // tenías configurada en la primera entrada de la lista, para que también
   // aparezca en el selector.
   function obtenerListasParaUI() {
-    let listas = obtenerListasArr();
-    let config = null;
-    try { config = JSON.parse(localStorage.getItem("config") || "null"); } catch (e) { avisarErrorGuardado("config (datos corruptos)", e); }
-    if (listas.length === 0 && config?.spreadsheetId) {
+    const estado = estadoListasGuardadas();
+    if (estado.corrupto) return [];
+    let listas = estado.listas;
+    const { config, corrupto: configCorrupta } = leerConfigGuardada();
+    if (listas.length === 0 && !configCorrupta && config?.spreadsheetId) {
       const migrada = {
         id: nuevoIdLista(), name: "Mi lista", url: config.url,
         spreadsheetId: config.spreadsheetId, gid: config.gid,
         titulo: config.titulo, hoja: config.hoja
       };
       listas = [migrada];
-      try { guardarListasArr(listas); } catch (e) { /* ya avisado; la lista se enseña igual */ }
-      marcarListaActiva(migrada.id);
+      try { guardarListasArr(listas); marcarListaActiva(migrada.id); } catch (e) { /* ya avisado; la lista se enseña igual */ }
     }
     const activaId = idListaActiva();
-    return listas.map((l) => ({ ...l, activa: l.id === activaId }));
+    return listas.map((l) => {
+      const extra = { activa: l.id === activaId };
+      if (l.tipo === "local" || l.tipo === "nube") {
+        try {
+          const d = leerDatosLocal(l.id);
+          extra.corrupto = !!d.corrupto;
+          if (l.tipo === "nube" && !d.corrupto) {
+            extra.pendientesNube = pendientesNubeDeDatos(d);
+            const n = metaNube(d);
+            extra.conflictosNube = Object.keys(n.conflictos || {}).length + Object.keys(n.remotosSaltados || {}).length;
+          }
+        } catch (e) { extra.corrupto = true; }
+      }
+      return { ...l, ...extra };
+    });
   }
 
   async function verificarAccesoHoja(p) {
@@ -427,6 +684,9 @@
     const { titulo, hoja } = await verificarAccesoHoja(p);
     obtenerListasParaUI(); // asegura la migración de "Mi lista" si hacía falta
     const listas = obtenerListasArr();
+    const existente = listas.find((l) => !l.tipo && l.spreadsheetId === p.spreadsheetId
+      && ((l.gid ?? null) === (p.gid ?? null) || l.gid === null || l.gid === undefined || p.gid === null));
+    if (existente) return { id: existente.id, name: existente.name, titulo: existente.titulo || titulo, hoja: existente.hoja || hoja, yaExistia: true };
     const nueva = {
       id: nuevoIdLista(), name: nombreLimpio, url: String(enlace).trim(),
       spreadsheetId: p.spreadsheetId, gid: p.gid, titulo, hoja
@@ -436,42 +696,71 @@
     return { id: nueva.id, name: nueva.name, titulo, hoja };
   }
 
-  function renombrarLista(id, nombre) {
+  async function renombrarLista(id, nombre) {
     const name = String(nombre ?? "").trim().slice(0, 60);
     if (!name) throw new Error("FALTA_NOMBRE");
     const listas = obtenerListasArr();
     const l = listas.find((x) => x.id === id);
     if (!l) throw new Error("LISTA_NO_ENCONTRADA");
-    l.name = name;
-    if (l.tipo === "local" || l.tipo === "nube") l.titulo = name;
-    guardarListasArr(listas);
-    if (l.tipo === "nube" && l.rol === "propietario") nubeFetch(`/api/listas/${encodeURIComponent(id)}`, { method: "PATCH", body: { nombre: name } }).catch(() => {});
-    if (idListaActiva() === id && (l.tipo === "local" || l.tipo === "nube")) {
-      try { const c = JSON.parse(localStorage.getItem("config") || "null"); if (c) localStorage.setItem("config", JSON.stringify({ ...c, titulo: name })); } catch (e) {}
+    const anterior = l.name;
+    const esPropietarioNube = l.tipo === "nube" && l.rol === "propietario";
+    if (esPropietarioNube) await nubeFetch(`/api/listas/${encodeURIComponent(id)}`, { method: "PATCH", body: { nombre: name } });
+    try {
+      l.name = name;
+      if (l.tipo === "local" || l.tipo === "nube") l.titulo = name;
+      guardarListasArr(listas);
+      if (idListaActiva() === id && (l.tipo === "local" || l.tipo === "nube")) {
+        const { config } = leerConfigGuardada();
+        if (config) guardarConfigLocal({ ...config, titulo: name });
+      }
+    } catch (e) {
+      if (esPropietarioNube) nubeFetch(`/api/listas/${encodeURIComponent(id)}`, { method: "PATCH", body: { nombre: anterior } }).catch(() => {});
+      throw e;
     }
   }
 
-  async function eliminarListaGuardada(id) {
+  async function eliminarListaGuardada(id, { forzarPendientes = false } = {}) {
     const listas = obtenerListasArr();
     const restantes = listas.filter((l) => l.id !== id);
     if (restantes.length === listas.length) throw new Error("LISTA_NO_ENCONTRADA");
     const quitada = listas.find((l) => l.id === id);
+    // Pendientes de nube sin enviar: no se borra nada (ni datosLista) hasta
+    // sincronizar o confirmar explícitamente que se pierden.
+    if (quitada?.tipo === "nube" && !forzarPendientes) {
+      const d = leerDatosLocal(id);
+      if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + id);
+      const pendientes = pendientesNubeDeDatos(d);
+      if (pendientes > 0) throw new Error("NUBE_PENDIENTES:" + pendientes);
+    }
+    const eraActiva = idListaActiva() === id;
+    const siguiente = eraActiva ? (restantes[0] || null) : null;
     if (quitada?.vinculo) { // la otra lista del vínculo queda suelta
       const par = restantes.find((l) => l.id === quitada.vinculo.con);
       if (par) delete par.vinculo;
-      try { localStorage.removeItem(claveBaseVinculo(id, quitada.vinculo.con)); localStorage.removeItem(claveBaseVinculo(quitada.vinculo.con, id)); } catch (e) {}
     }
-    guardarListasArr(restantes);
-    if (quitada?.tipo === "local" || quitada?.tipo === "nube") { try { localStorage.removeItem(claveDatosLocal(id)); } catch (e) {} }
-    if (idListaActiva() === id) {
-      const siguiente = restantes[0] || null;
-      marcarListaActiva(siguiente?.id || null);
-      // La configuración activa debe seguir a la lista activa (si no, seguiría apuntando a la borrada)
-      if (siguiente) guardarLocal("config", JSON.stringify(configDeLista(siguiente)));
-      else localStorage.removeItem("config");
-      resetConfig();
+    const crudosPrevios = {
+      listas: localStorage.getItem("listas"),
+      config: localStorage.getItem("config"),
+      listaActivaId: localStorage.getItem("listaActivaId"),
+    };
+    try {
+      guardarListasArr(restantes);
+      if (eraActiva) {
+        if (siguiente) guardarConfigLocal(configDeLista(siguiente));
+        else borrarLocal("config");
+        marcarListaActiva(siguiente?.id || null);
+      }
+    } catch (e) {
+      for (const [clave, valor] of Object.entries(crudosPrevios)) {
+        try { if (valor === null) localStorage.removeItem(clave); else localStorage.setItem(clave, valor); avisarCambioLocal(clave); } catch (_) {}
+      }
+      throw e;
     }
-    return { removed: true };
+    // Solo al final, con listas/config ya coherentes, se sueltan los datos.
+    if (quitada?.vinculo) { borrarLocal(claveBaseVinculo(id, quitada.vinculo.con)); borrarLocal(claveBaseVinculo(quitada.vinculo.con, id)); }
+    if (quitada?.tipo === "local" || quitada?.tipo === "nube") borrarLocal(claveDatosLocal(id));
+    if (eraActiva) resetConfig();
+    return { removed: true, eraActiva, activaId: eraActiva ? (siguiente?.id || null) : idListaActiva(), siguienteNombre: siguiente?.name || null };
   }
 
   // Configuración activa que corresponde a una lista guardada (hoja de Google o lista local)
@@ -484,10 +773,18 @@
     const listas = obtenerListasArr();
     const lista = listas.find((l) => l.id === id);
     if (!lista) throw new Error("LISTA_NO_ENCONTRADA");
-    guardarLocal("config", JSON.stringify(configDeLista(lista)));
-    marcarListaActiva(id);
+    const previos = { config: localStorage.getItem("config"), listaActivaId: localStorage.getItem("listaActivaId") };
+    try {
+      guardarConfigLocal(configDeLista(lista));
+      marcarListaActiva(id);
+    } catch (e) {
+      for (const [clave, valor] of Object.entries(previos)) {
+        try { if (valor === null) localStorage.removeItem(clave); else localStorage.setItem(clave, valor); avisarCambioLocal(clave); } catch (_) {}
+      }
+      throw e;
+    }
     resetConfig();
-    return { titulo: lista.titulo, hoja: lista.hoja, name: lista.name };
+    return { id: lista.id, titulo: lista.titulo, hoja: lista.hoja, name: lista.name };
   }
 
   async function asegurarEncabezados() {
@@ -535,7 +832,9 @@
         lanzarSyncAlAbrir(listaLocalId);
         estadoNube = { id: listaLocalId, ok: true, pendiente: true };
       }
-      return leerDatosLocal().items;
+      const datos = leerDatosLocal();
+      if (datos.corrupto) throw new Error("DATOS_CORRUPTOS:" + listaLocalId);
+      return datos.items;
     }
     // Al abrir la app no se abre el selector de cuentas de Google sin un toque:
     // primero se intenta en silencio (con tiempo máximo en pedirToken) y, si no
@@ -559,7 +858,8 @@
       if (!title) return;
       lista.push({ row:i+1, genre:v[0]?.formattedValue || "", score:v[2]?.formattedValue || "", title,
         url:v[3]?.hyperlink || "", status:(v[5]?.formattedValue || "").trim(), cover:extraerUrlImagen(v[9]),
-        lastEpisodeUrl:v[10]?.formattedValue || v[10]?.hyperlink || "", group:v[11]?.formattedValue || "", isGroup:String(v[3]?.hyperlink || "").startsWith("group:") || (!!v[11]?.formattedValue && String(v[11].formattedValue).trim() === title.trim() && !v[3]?.hyperlink && !v[10]?.formattedValue) });
+        lastEpisodeUrl:v[10]?.formattedValue || v[10]?.hyperlink || "", group:v[11]?.formattedValue || "", isGroup:String(v[3]?.hyperlink || "").startsWith("group:") || (!!v[11]?.formattedValue && String(v[11].formattedValue).trim() === title.trim() && !v[3]?.hyperlink && !v[10]?.formattedValue),
+        ...(extraerAnilistId({ url: v[3]?.hyperlink || "" }) ? { anilistId: extraerAnilistId({ url: v[3]?.hyperlink || "" }) } : {}) });
     });
     return lista;
   }
@@ -571,22 +871,58 @@
   // PENDIENTE (documentado en README/CAMBIOS): identidad fuerte con un ID estable
   // por serie en una columna oculta; hoy el protocolo de mensajes solo trae la
   // fila, sin título/URL esperados, así que no se puede comparar contra ellos.
-  async function verificarFilaHoja(sheetName, row) {
-    let titulo = null;
+  async function verificarFilaHoja(sheetName, row, esperado = null) {
+    const n = Number(row);
+    if (!Number.isInteger(n) || n < 2) throw new Error("FILA_NO_ENCONTRADA");
+    let celda;
     try {
-      const data = await sheetsFetch(`?ranges=${encodeURIComponent(rango(sheetName, `D${row}:D${row}`))}&fields=sheets.data.rowData.values(formattedValue,hyperlink)`);
-      titulo = data.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.formattedValue || "";
+      const data = await sheetsFetch(`?ranges=${encodeURIComponent(rango(sheetName, `D${n}:D${n}`))}&fields=sheets.data.rowData.values(formattedValue,hyperlink)`);
+      celda = data.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.[0] || {};
     } catch (e) {
-      // Si la comprobación no se puede hacer (red), no se bloquea la escritura de siempre.
-      console.warn("[AnimeAV1 Tracker] No se pudo verificar la fila " + row + " antes de escribir:", e);
-      return;
+      // Sin poder verificar no se escribe a ciegas por número de fila.
+      throw new Error(/SIN_CONEXION|TOKEN|SIN_PERMISO|HOJA_NO/.test(String(e?.message || e)) ? String(e.message || e) : "SIN_CONEXION_SHEETS");
     }
-    if (!String(titulo).trim()) throw new Error("FILA_CAMBIADA");
+    const titulo = String(celda.formattedValue || "").trim();
+    if (!titulo) throw new Error("FILA_CAMBIADA");
+    if (esperado?.title && normalizarTituloComparable(titulo) !== normalizarTituloComparable(esperado.title)) throw new Error("FILA_CAMBIADA");
+    if (esperado?.url) {
+      const esperada = normalizarUrlComparable(esperado.url);
+      const actual = normalizarUrlComparable(celda.hyperlink || "");
+      const idEsperado = extraerAnilistId({ url: esperado.url });
+      const idActual = extraerAnilistId({ url: celda.hyperlink || "" });
+      if (esperada && actual && esperada !== actual && !(idEsperado && idEsperado === idActual)) throw new Error("FILA_CAMBIADA");
+      if (esperada && !actual && !String(esperado.url).startsWith("group:")) throw new Error("FILA_CAMBIADA");
+    }
+    return { title: titulo, url: celda.hyperlink || "" };
   }
-  async function actualizarCampo(row, campo, valor) {
-    if (await esListaLocal()) return actualizarCampoLocal(row, campo, valor);
+  // Verifica varias filas en una sola lectura (géneros en lote, grupos).
+  async function verificarFilasHoja(sheetName, esperados) {
+    const lista = (esperados || []).filter((x) => Number.isInteger(Number(x?.row)) && Number(x.row) >= 2);
+    if (!lista.length) return;
+    const min = Math.min(...lista.map((x) => Number(x.row)));
+    const max = Math.max(...lista.map((x) => Number(x.row)));
+    let filas;
+    try {
+      const data = await sheetsFetch(`?ranges=${encodeURIComponent(rango(sheetName, `D${min}:D${max}`))}&fields=sheets.data.rowData.values(formattedValue,hyperlink)`);
+      filas = data.sheets?.[0]?.data?.[0]?.rowData || [];
+    } catch (e) { throw new Error("SIN_CONEXION_SHEETS"); }
+    for (const esp of lista) {
+      const celda = filas[Number(esp.row) - min]?.values?.[0] || {};
+      const titulo = String(celda.formattedValue || "").trim();
+      if (!titulo) throw new Error("FILA_CAMBIADA");
+      if (esp.title && normalizarTituloComparable(titulo) !== normalizarTituloComparable(esp.title)) throw new Error("FILA_CAMBIADA");
+      if (esp.url) {
+        const esperada = normalizarUrlComparable(esp.url), actual = normalizarUrlComparable(celda.hyperlink || "");
+        if (esperada && esperada !== actual) throw new Error("FILA_CAMBIADA");
+      }
+    }
+  }
+  async function actualizarCampo(row, campo, valor, esperado = null) {
+    if (await esListaLocal()) return actualizarCampoLocal(row, campo, valor, esperado);
+    if (["cover", "lastEpisodeUrl"].includes(campo) && String(valor ?? "").trim() && urlHttpSeguraApi(valor) === null) throw new Error("URL_INVALIDA:" + campo);
+    if (String(valor ?? "").length > 5000) throw new Error("CAMPO_NO_REPRESENTABLE:" + campo);
     const sheetName = await getSheetName();
-    await verificarFilaHoja(sheetName, row);
+    await verificarFilaHoja(sheetName, row, esperado);
     const colIndex = COLUMNAS_EDITABLES[campo];
     if (colIndex === undefined) throw new Error("Campo desconocido: " + campo);
     const celda = { userEnteredValue: null };
@@ -608,23 +944,36 @@
   }
 
   // Cambia la columna A de varias filas en una sola petición (renombrar/quitar géneros)
-  async function actualizarGenerosLote(cambios) {
-    if (await esListaLocal()) return actualizarGenerosLoteLocal(cambios);
-    await getSheetName();
+  async function actualizarGenerosLote(cambios, esperados = null) {
+    if (await esListaLocal()) return actualizarGenerosLoteLocal(cambios, esperados);
+    const sheetName = await getSheetName();
     if (!cambios?.length) return;
-    await sheetsFetch(":batchUpdate", { method:"POST", body:JSON.stringify({ requests:cambios.map(c => ({ updateCells:{
-      range:{sheetId:gid,startRowIndex:c.row-1,endRowIndex:c.row,startColumnIndex:0,endColumnIndex:1},
-      rows:[{values:[{userEnteredValue:{stringValue:String(c.valor ?? "")}}]}], fields:"userEnteredValue"
-    }})) }) });
+    const limpios = cambios.filter((c) => Number.isInteger(Number(c?.row)) && Number(c.row) >= 2);
+    if (limpios.length !== cambios.length) throw new Error("FILA_NO_ENCONTRADA");
+    await verificarFilasHoja(sheetName, esperados?.length ? esperados : limpios.map((c) => ({ row: c.row, title: c.title, url: c.url })));
+    for (let i = 0; i < limpios.length; i += 200) {
+      const trozo = limpios.slice(i, i + 200);
+      await sheetsFetch(":batchUpdate", { method:"POST", body:JSON.stringify({ requests:trozo.map(c => ({ updateCells:{
+        range:{sheetId:gid,startRowIndex:c.row-1,endRowIndex:c.row,startColumnIndex:0,endColumnIndex:1},
+        rows:[{values:[{userEnteredValue:{stringValue:String(c.valor ?? "")}}]}], fields:"userEnteredValue"
+      }})) }) });
+    }
   }
 
-  async function actualizarTituloUrl(row, title, url) {
-    if (await esListaLocal()) return actualizarTituloUrlLocal(row, title, url);
+  async function actualizarTituloUrl(row, title, url, esperado = null) {
+    const titulo = String(title ?? "").trim();
+    if (!titulo) throw new Error("FALTA_TITULO");
+    const enlace = String(url ?? "").trim();
+    if (enlace && urlHttpSeguraApi(enlace, true) === null) throw new Error("URL_INVALIDA:url");
+    if (await esListaLocal()) return actualizarTituloUrlLocal(row, titulo, enlace, esperado);
     const sheetName = await getSheetName();
-    await verificarFilaHoja(sheetName, row);
+    await verificarFilaHoja(sheetName, row, esperado);
+    const celda = enlace && !enlace.startsWith("group:")
+      ? { userEnteredValue:{stringValue:titulo}, textFormatRuns:[{startIndex:0,format:{link:{uri:enlace}}}] }
+      : { userEnteredValue:{stringValue:titulo}, textFormatRuns:[] };
     await sheetsFetch(":batchUpdate", { method:"POST", body:JSON.stringify({ requests:[{ updateCells:{
       range:{sheetId:gid,startRowIndex:row-1,endRowIndex:row,startColumnIndex:3,endColumnIndex:4},
-      rows:[{values:[{userEnteredValue:{stringValue:title},textFormatRuns:[{startIndex:0,format:{link:{uri:url}}}]}]}],
+      rows:[{values:[celda]}],
       fields:"userEnteredValue,textFormatRuns"
     }}] }) });
   }
@@ -705,9 +1054,7 @@
   function leerVinculos() {
     try { return JSON.parse(localStorage.getItem("seriesVinculadas") || "{}") || {}; } catch (e) { return {}; }
   }
-  function guardarVinculos(v) {
-    try { localStorage.setItem("seriesVinculadas", JSON.stringify(v)); } catch (e) {}
-  }
+  function guardarVinculos(v) { guardarLocal("seriesVinculadas", JSON.stringify(v), false); }
 
   function filaExistente(lista, url, titulo) {
     const slug = slugDeUrl(url);
@@ -727,12 +1074,15 @@
   }
 
   async function marcarViendo(anime, episodeUrl) {
-    if (anime.status !== ESTADO_VIENDO) await actualizarCampo(anime.row, "status", ESTADO_VIENDO);
-    if (episodeUrl) await actualizarCampo(anime.row, "lastEpisodeUrl", String(episodeUrl).trim());
+    if (anime.status !== ESTADO_VIENDO) await actualizarCampo(anime.row, "status", ESTADO_VIENDO, anime);
+    if (episodeUrl) await actualizarCampo(anime.row, "lastEpisodeUrl", String(episodeUrl).trim(), anime);
   }
 
   async function escribirAnimeNuevo({ title, url, cover, episodeUrl }) {
+    validarSerieEntrada({ title, url, cover, lastEpisodeUrl: episodeUrl });
     if (await esListaLocal()) return escribirAnimeNuevoLocal({ title, url, cover, episodeUrl });
+    const existentes = await obtenerListaCompleta();
+    if (buscarDuplicadoEnItems(existentes, { title, url })) throw new Error("YA_EXISTE");
     const sheetName = await getSheetName();
     const fila = await siguienteFilaLibre(sheetName);
 
@@ -761,8 +1111,40 @@
   function claveDatosLocal(id) { return `datosLista:${id}`; }
 
   async function esListaLocal() {
-    try { await cargarConfig(); } catch (e) { return false; }
+    try { await cargarConfig(); } catch (e) {
+      if (/DATOS_CORRUPTOS/.test(String(e?.message || e))) throw e;
+      return false;
+    }
     return listaLocalId !== null;
+  }
+  function validarDatosLocalObjeto(d) {
+    if (!esObjetoPlano(d) || !Array.isArray(d.items)) return { ok: false, error: "items no es una lista" };
+    if (d.items.length > 20000) return { ok: false, error: "demasiadas series" };
+    if (d.nube !== undefined && !esObjetoPlano(d.nube)) return { ok: false, error: "metadatos de nube no válidos" };
+    for (const k of ["ids", "rec", "borradas", "conflictos", "remotosSaltados"]) {
+      if (d.nube?.[k] !== undefined && !esObjetoPlano(d.nube[k])) return { ok: false, error: "metadatos de nube no válidos: " + k };
+    }
+    const tieneNube = !!d.nube && (Object.keys(d.nube.ids || {}).length || Object.keys(d.nube.rec || {}).length);
+    const filas = new Set(); let maxFila = 1; let filasMal = false;
+    for (const it of d.items) {
+      if (!esObjetoPlano(it) || typeof it.title !== "string" || !it.title.trim()) return { ok: false, error: "serie sin título" };
+      for (const campo of ["genre", "url", "status", "cover", "lastEpisodeUrl", "group"]) {
+        if (it[campo] !== undefined && typeof it[campo] !== "string") return { ok: false, error: "campo no textual: " + campo };
+      }
+      const row = Number(it.row);
+      if (!Number.isInteger(row) || row < 2 || filas.has(row)) filasMal = true;
+      else { filas.add(row); maxFila = Math.max(maxFila, row); }
+    }
+    if (filasMal) {
+      // Sin metadatos de nube, renumerar en orden es inequívoco. Con nube,
+      // la fila liga cada serie con su id remoto: adivinar perdería datos.
+      if (tieneNube) return { ok: false, error: "filas duplicadas o no válidas en lista de nube" };
+      d.items.forEach((it, i) => { it.row = i + 2; });
+      maxFila = d.items.length + 1;
+    }
+    const siguiente = Number(d.siguiente);
+    if (!Number.isInteger(siguiente) || siguiente <= maxFila) d.siguiente = maxFila + 1;
+    return { ok: true, datos: d };
   }
 
   function leerDatosLocal(id = listaLocalId) {
@@ -770,27 +1152,49 @@
     if (!crudo) return { items: [], siguiente: 2 };
     try {
       const d = JSON.parse(crudo);
-      if (d && Array.isArray(d.items)) return d;
-      throw new Error("formato inesperado");
+      const v = validarDatosLocalObjeto(d);
+      if (!v.ok) throw new Error(v.error);
+      return v.datos;
     } catch (e) {
-      // JSON corrupto: NO se devuelve un vacío «normal» que el siguiente guardado
-      // sobrescribiría sin dejar rastro. Se conserva el original en una clave de
-      // respaldo (una sola vez, para no pisar la primera copia) y se avisa; el
-      // objeto devuelto lleva corrupto:true para que quien guarde lo sepa.
+      // Modo recuperación: copia cruda conservada y corrupto:true. Ningún
+      // guardado posterior sobrescribe el original (ver guardarDatosCrudo).
       const respaldo = `datosListaCorrupta:${id}`;
-      try { if (!localStorage.getItem(respaldo)) localStorage.setItem(respaldo, crudo); } catch (_) {}
+      guardarRespaldoCorrupto(respaldo, crudo, (x) => { try { return validarDatosLocalObjeto(JSON.parse(x)).ok; } catch (_) { return false; } });
       avisarErrorGuardado(claveDatosLocal(id) + " (datos corruptos, copia en «" + respaldo + "»)", e);
-      return { items: [], siguiente: 2, corrupto: true };
+      return { items: [], siguiente: 2, corrupto: true, error: String(e?.message || e) };
     }
   }
-  // Sin gancho de la nube: lo usa la propia sincronización (y el alta de listas) para guardar tal cual.
-  // Si el guardado falla (cuota) avisa y propaga SIN_ESPACIO_LOCAL: nadie debe creer que guardó.
-  function guardarDatosCrudo(d, id = listaLocalId) { guardarLocal(claveDatosLocal(id), JSON.stringify(d)); }
+  function guardarDatosCrudo(d, id = listaLocalId, { recuperacion = false } = {}) {
+    if (!d || d.corrupto) throw new Error("DATOS_CORRUPTOS:" + id);
+    const v = validarDatosLocalObjeto(d);
+    if (!v.ok) throw new Error("DATOS_CORRUPTOS:" + id);
+    if (!recuperacion) {
+      const crudo = localStorage.getItem(claveDatosLocal(id));
+      if (crudo) {
+        let actualOk = false;
+        try { actualOk = validarDatosLocalObjeto(JSON.parse(crudo)).ok; } catch (e) {}
+        if (!actualOk) throw new Error("DATOS_CORRUPTOS:" + id);
+      }
+    }
+    const { corrupto, error, ...limpio } = d;
+    guardarLocal(claveDatosLocal(id), JSON.stringify(limpio));
+  }
   function guardarDatosLocal(d, id = listaLocalId) {
     const nube = listaNube(id);
     if (!nube) { guardarDatosCrudo(d, id); return; }
     if (nube.rol === "lectura") throw new Error("SOLO_LECTURA");
     registrarCambiosNube(d);
+    // Solo se validan los cambios pendientes: un dato antiguo no
+    // representable no bloquea guardar cambios ajenos, pero ningún cambio
+    // nuevo se guarda en local para luego truncarse al sincronizar.
+    const n = metaNube(d);
+    for (const it of d.items) {
+      const sid = n.ids[it.row]; const rec = sid && n.rec[sid];
+      if (rec && rec.l !== rec.h) {
+        const campo = campoNoRepresentableNube(it);
+        if (campo) throw new Error("CAMPO_NO_REPRESENTABLE:" + campo);
+      }
+    }
     guardarDatosCrudo(d, id);
     programarEnvioNube(id);
   }
@@ -804,10 +1208,14 @@
   function itemLocal(x, row) {
     const title = String(x?.title ?? "").trim();
     if (!title) return null;
+    const anilistId = extraerAnilistId(x);
+    const url = String(x.url ?? x.siteUrl ?? "").trim() || (anilistId ? `https://anilist.co/anime/${anilistId}` : "");
     return {
       row, genre: String(x.genre ?? "").trim(), score: notaLocal(x.score), title,
-      url: String(x.url ?? "").trim(), status: String(x.status ?? "").trim(),
+      url, status: String(x.status ?? "").trim(),
       cover: String(x.cover ?? "").trim(), lastEpisodeUrl: String(x.lastEpisodeUrl ?? "").trim(), group: String(x.group ?? "").trim(), isGroup: !!x.isGroup,
+      ...(anilistId ? { anilistId } : {}),
+      ...(x.groupId ? { groupId: String(x.groupId) } : {}),
     };
   }
 
@@ -828,29 +1236,50 @@
   }
 
   function agregarListaLocal(nombre, series) {
-    const nombreLimpio = String(nombre || "").trim();
+    const nombreLimpio = String(nombre || "").trim().slice(0, 60);
     if (!nombreLimpio) throw new Error("FALTA_NOMBRE");
     if (series !== undefined && !Array.isArray(series)) throw new Error("JSON_INVALIDO");
+    if ((series || []).length > 5000) throw new Error("JSON_DEMASIADO_GRANDE");
     const items = [];
-    let fila = 2; // como en la hoja, la fila 1 serían los encabezados
-    for (const x of series || []) { const it = itemLocal(x, fila); if (it) { items.push(it); fila++; } }
-    obtenerListasParaUI(); // asegura la migración de "Mi lista" si hacía falta
+    let fila = 2, duplicadas = 0, invalidas = 0, grupos = 0;
+    // Grupos primero: así un miembro nunca queda apuntando a un grupo que
+    // aún no se ha importado, y los duplicados se detectan contra todo.
+    const ordenadas = [...(series || [])].sort((a, b) => Number(!!b?.isGroup) - Number(!!a?.isGroup));
+    for (const x of ordenadas) {
+      let it = null;
+      try {
+        if (!esObjetoPlano(x)) throw new Error("inválida");
+        validarSerieEntrada(x);
+        it = itemLocal(x, fila);
+      } catch (e) { invalidas++; continue; }
+      if (!it) { invalidas++; continue; }
+      if (buscarDuplicadoEnItems(items, it)) { duplicadas++; continue; }
+      if (it.isGroup) { grupos++; if (!it.group) it.group = it.title; }
+      items.push(it); fila++;
+    }
+    if ((series || []).length && !items.length) throw new Error("JSON_INVALIDO");
+    obtenerListasParaUI();
     const id = nuevoIdLista();
-    guardarDatosLocal({ items, siguiente: fila }, id);
-    const listas = obtenerListasArr();
-    listas.push({ id, name: nombreLimpio, tipo: "local", url: `local:${id}`, spreadsheetId: "", gid: null, titulo: nombreLimpio, hoja: "" });
-    guardarListasArr(listas);
-    return { id, name: nombreLimpio, total: contarElementosLista(items) };
+    guardarDatosCrudo({ items, siguiente: fila }, id);
+    try {
+      const listas = obtenerListasArr();
+      listas.push({ id, name: nombreLimpio, tipo: "local", url: `local:${id}`, spreadsheetId: "", gid: null, titulo: nombreLimpio, hoja: "" });
+      guardarListasArr(listas);
+    } catch (e) { borrarLocal(claveDatosLocal(id)); throw e; }
+    return { id, name: nombreLimpio, total: contarElementosLista(items), series: items.filter((i) => !i.isGroup).length, grupos, duplicadas, invalidas };
   }
 
   function exportarListaLocal(id) {
     const lista = obtenerListasArr().find((l) => l.id === id && (l.tipo === "local" || l.tipo === "nube"));
     if (!lista) throw new Error("LISTA_NO_ENCONTRADA");
-    return { nombre: lista.name, series: leerDatosLocal(id).items.map(({ row, ...resto }) => resto) };
+    const d = leerDatosLocal(id);
+    if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + id);
+    return { nombre: lista.name, series: d.items.map(({ row, ...resto }) => resto) };
   }
 
   // Exporta cualquier lista guardada sin abrirla: local/nube como
   // EXPORT_LISTA_LOCAL; una hoja (activa o no) se lee con conLista, sin row.
+  // Incluye grupos (isGroup/group) también si es la hoja activa.
   async function exportarLista(id) {
     const lista = obtenerListasArr().find((l) => l.id === id);
     if (!lista) throw new Error("LISTA_NO_ENCONTRADA");
@@ -859,61 +1288,91 @@
     return { nombre: lista.name, series: series.map(({ row, ...resto }) => resto) };
   }
 
-  // Mover series entre listas: se ejecuta contra la lista indicada cambiando la configuración un momento
+  // Opera contra la lista indicada SIN tocar localStorage: la configuración
+  // temporal vive en memoria y se restaura al salir. Debe llamarse dentro
+  // de la cola global (handle/background), que es quien serializa.
   async function conLista(listaId, fn) {
     if (!listaId || listaId === idListaActiva()) return fn();
     const lista = obtenerListasArr().find((l) => l.id === listaId);
     if (!lista) throw new Error("LISTA_NO_ENCONTRADA");
-    const previa = localStorage.getItem("config");
-    guardarLocal("config", JSON.stringify(configDeLista(lista)));
-    resetConfig();
-    try { return await fn(); }
-    finally {
-      if (previa === null) localStorage.removeItem("config"); else guardarLocal("config", previa, false);
+    const previo = { spreadsheetId, gidConfig, gid, gridFilas, gridColumnas, cachedSheetName, listaLocalId, configTemporal };
+    try {
+      configTemporal = configDeLista(lista);
       resetConfig();
+      configTemporal = configDeLista(lista);
+      return await fn();
+    } finally {
+      ({ spreadsheetId, gidConfig, gid, gridFilas, gridColumnas, cachedSheetName, listaLocalId, configTemporal } = previo);
     }
   }
 
+  // Alta completa (mover/importar/Descubrir/deshacer). Deduplica por AniList
+  // ID, URL normalizada y título normalizado. El id va en url/siteUrl si no
+  // hay otra URL; en local/nube además se guarda como anilistId (aditivo).
+  // En Sheets, si la URL es de otro sitio, el id no cabe sin romper el
+  // formato A:L: se avisa en la respuesta (avisos) en vez de perderlo en silencio.
   async function agregarSerieCompleta(s) {
     const title = String(s?.title ?? "").trim();
     if (!title) throw new Error("FALTA_TITULO");
-    if (await esListaLocal()) return agregarSerieLocal({ ...s, title });
+    const anilistId = extraerAnilistId(s);
+    const serie = {
+      ...s, title,
+      url: String(s.url ?? s.siteUrl ?? "").trim() || (anilistId ? `https://anilist.co/anime/${anilistId}` : ""),
+      ...(anilistId ? { anilistId } : {}),
+    };
+    const esLocal = await esListaLocal();
+    if (!esLocal) {
+      const estadoCfg = configTemporal ? { config: configTemporal } : leerConfigGuardada();
+      if (!estadoCfg.config?.spreadsheetId) throw new Error("SIN_LISTA: configura primero tu lista en Anime");
+    }
+    validarSerieEntrada(serie, { nube: esLocal && !!listaNube(listaLocalId) });
+    if (esLocal) return agregarSerieLocal(serie);
+    const existentes = await obtenerListaCompleta();
+    if (buscarDuplicadoEnItems(existentes, serie)) throw new Error("YA_EXISTE");
     const sheetName = await getSheetName();
-    const filas = await getFilasDaK(sheetName);
-    const slug = slugDeUrl(s.url), tit = title.toLowerCase();
-    const existe = filas.some((f, i) => i >= 1 && ((slug && slugDeUrl(f.values?.[0]?.hyperlink) === slug) || (f.values?.[0]?.formattedValue || "").trim().toLowerCase() === tit));
-    if (existe) throw new Error("YA_EXISTE");
     const fila = await siguienteFilaLibre(sheetName);
-    const num = parseFloat(String(s.score ?? "").replace(",", "."));
+    const num = parseFloat(String(serie.score ?? "").replace(",", "."));
     const valores = new Array(12).fill(null).map(() => ({}));
-    valores[0] = { userEnteredValue: { stringValue: String(s.genre ?? "") } };
+    valores[0] = { userEnteredValue: { stringValue: String(serie.genre ?? "") } };
     valores[2] = Number.isFinite(num) && num > 0 ? { userEnteredValue: { numberValue: num }, userEnteredFormat: { numberFormat: { type: "NUMBER", pattern: "0.0" } } } : {};
-    valores[3] = s.url ? { userEnteredValue: { stringValue: title }, textFormatRuns: [{ startIndex: 0, format: { link: { uri: String(s.url) } } }] } : { userEnteredValue: { stringValue: title } };
-    valores[5] = { userEnteredValue: { stringValue: String(s.status ?? "") } };
-    if (s.cover) valores[9] = { userEnteredValue: { formulaValue: formulaImagen(s.cover) } };
-    if (s.lastEpisodeUrl) valores[10] = { userEnteredValue: { stringValue: String(s.lastEpisodeUrl) } };
-    if (s.group) valores[11] = { userEnteredValue: { stringValue: String(s.group) } };
+    valores[3] = serie.url && !String(serie.url).startsWith("group:")
+      ? { userEnteredValue: { stringValue: title }, textFormatRuns: [{ startIndex: 0, format: { link: { uri: String(serie.url) } } }] }
+      : { userEnteredValue: { stringValue: title } };
+    valores[5] = { userEnteredValue: { stringValue: String(serie.status ?? "") } };
+    if (serie.cover) valores[9] = { userEnteredValue: { formulaValue: formulaImagen(serie.cover) } };
+    if (serie.lastEpisodeUrl) valores[10] = { userEnteredValue: { stringValue: String(serie.lastEpisodeUrl) } };
+    const grupo = String(serie.group ?? "").trim() || (serie.isGroup ? title : "");
+    if (grupo) valores[11] = { userEnteredValue: { stringValue: grupo } };
     await sheetsFetch(":batchUpdate", { method: "POST", body: JSON.stringify({ requests: [{ updateCells: {
       range: { sheetId: gid, startRowIndex: fila - 1, endRowIndex: fila, startColumnIndex: 0, endColumnIndex: 12 },
       rows: [{ values: valores }], fields: "userEnteredValue,textFormatRuns,userEnteredFormat.numberFormat"
     }}] }) });
-    if (s.cover) precachearImagen(s.cover);
-    return fila;
+    if (serie.cover) precachearImagen(serie.cover);
+    const avisos = [];
+    if (anilistId && extraerAnilistId({ url: serie.url }) !== anilistId) avisos.push("ANILIST_ID_NO_GUARDADO_EN_SHEETS");
+    if (serie.groupId && !serie.isGroup) avisos.push("GROUP_ID_NO_GUARDADO_EN_SHEETS");
+    return avisos.length ? { row: fila, avisos } : fila;
   }
 
-  async function eliminarSerie(row, title) {
-    if (await esListaLocal()) return eliminarSerieLocal(row);
+  async function eliminarSerie(row, title, url = "") {
+    if (await esListaLocal()) return eliminarSerieLocal(row, { title, url });
     const n = Number(row);
     if (!Number.isInteger(n) || n < 2) throw new Error("FILA_NO_ENCONTRADA");
     const sheetName = await getSheetName();
-    const data = await sheetsFetch(`?ranges=${encodeURIComponent(rango(sheetName, `D${n}`))}&fields=sheets.data.rowData.values(formattedValue)`);
-    const actual = (data.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim().toLowerCase();
-    if (!actual || actual !== String(title || "").trim().toLowerCase()) throw new Error("FILA_CAMBIADA");
+    await verificarFilaHoja(sheetName, n, { title, url });
     await sheetsFetch(":batchUpdate", { method: "POST", body: JSON.stringify({ requests: [{ deleteDimension: { range: { sheetId: gid, dimension: "ROWS", startIndex: n - 1, endIndex: n } } }] }) });
   }
 
   function idGrupoNuevo() {
     return "g" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  }
+  // Nombre de grupo ocupado: otro grupo con ese título O cualquier serie
+  // cuyo campo grupo ya sea ese nombre (grupo huérfano/duplicado).
+  function nombreGrupoOcupado(items, nombre, filaPropia = null) {
+    const n = normalizarTituloComparable(nombre);
+    return (items || []).some((a) => Number(a.row) !== Number(filaPropia)
+      && ((a.isGroup && normalizarTituloComparable(a.title) === n)
+        || (!a.isGroup && normalizarTituloComparable(a.group) === n && Number(a.row) !== Number(filaPropia))));
   }
 
   async function crearGrupo(nombre, filas, datos = {}) {
@@ -926,7 +1385,8 @@
       const miembros = d.items.filter(it => rows.includes(Number(it.row)));
       if (miembros.length !== rows.length) throw new Error("FILA_NO_ENCONTRADA");
       if (miembros.some(it => it.isGroup)) throw new Error("NO_SE_PUEDE_AGRUPAR_GRUPO");
-      if (d.items.some(it => !it.isGroup && String(it.group || "").trim() === n)) throw new Error("NOMBRE_GRUPO_EXISTE");
+      if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + listaLocalId);
+      if (nombreGrupoOcupado(d.items, n)) throw new Error("NOMBRE_GRUPO_EXISTE");
       const gid = idGrupoNuevo();
       const grupo = {
         row: d.siguiente++, genre: String(datos.genre || miembros.flatMap(x => String(x.genre || "").split(",").map(s => s.trim()).filter(Boolean)).filter(Boolean).join(", ")).trim(),
@@ -944,7 +1404,7 @@
     const miembros = lista.filter(it => rows.includes(Number(it.row)));
     if (miembros.length !== rows.length) throw new Error("FILA_NO_ENCONTRADA");
     if (miembros.some(it => it.isGroup)) throw new Error("NO_SE_PUEDE_AGRUPAR_GRUPO");
-    if (lista.some(it => it.isGroup && String(it.title || "").trim().toLowerCase() === n.toLowerCase())) throw new Error("NOMBRE_GRUPO_EXISTE");
+    if (nombreGrupoOcupado(lista, n)) throw new Error("NOMBRE_GRUPO_EXISTE");
     const fila = await siguienteFilaLibre(sheetName);
     const groupId = idGrupoNuevo();
     const num = parseFloat(String(datos.score ?? "").replace(",", "."));
@@ -989,9 +1449,11 @@
     const nombreAnterior = grupo.title;
     const nombreNuevo = cambios.title !== undefined ? String(cambios.title || "").trim() : nombreAnterior;
     if (!nombreNuevo) throw new Error("FALTA_NOMBRE_GRUPO");
-    if (nombreNuevo !== nombreAnterior && lista.some(a => a.isGroup && Number(a.row) !== Number(row) && String(a.title || "").trim().toLowerCase() === nombreNuevo.toLowerCase())) {
+    if (normalizarTituloComparable(nombreNuevo) !== normalizarTituloComparable(nombreAnterior)
+      && nombreGrupoOcupado(lista, nombreNuevo, row)) {
       throw new Error("NOMBRE_GRUPO_EXISTE");
     }
+    if (cambios.cover !== undefined && String(cambios.cover || "").trim() && urlHttpSeguraApi(cambios.cover) === null) throw new Error("URL_INVALIDA:cover");
     if (await esListaLocal()) {
       const d = leerDatosLocal();
       const g = d.items.find(a => Number(a.row) === Number(row) && a.isGroup);
@@ -1046,6 +1508,15 @@
         }
       });
     }
+    if (cambios.title !== undefined) {
+      // La fila del grupo lleva su propio nombre también en L: sin esto, al
+      // recargar dejaba de reconocerse como grupo (título != L).
+      requests.push({ updateCells: {
+        range: { sheetId: gid, startRowIndex: row - 1, endRowIndex: row, startColumnIndex: 11, endColumnIndex: 12 },
+        rows: [{ values: [{ userEnteredValue: { stringValue: nombreNuevo } }] }],
+        fields: "userEnteredValue"
+      }});
+    }
     if (cambios.title !== undefined || miembros.length) {
       const val = nombreNuevo;
       for (const m of miembros) requests.push({ updateCells: {
@@ -1054,7 +1525,11 @@
         fields: "userEnteredValue"
       }});
     }
-    if (requests.length) await sheetsFetch(":batchUpdate", { method: "POST", body: JSON.stringify({ requests }) });
+    const sheetNameGrupo = await getSheetName();
+    await verificarFilasHoja(sheetNameGrupo, [grupo, ...miembros]);
+    for (let i = 0; i < requests.length; i += 200) {
+      await sheetsFetch(":batchUpdate", { method: "POST", body: JSON.stringify({ requests: requests.slice(i, i + 200) }) });
+    }
     if (cambios.cover) precachearImagen(cambios.cover);
     return true;
   }
@@ -1064,6 +1539,11 @@
     const grupo = lista.find(a => Number(a.row) === Number(row) && a.isGroup);
     if (!grupo) throw new Error("GRUPO_NO_ENCONTRADO");
     const rows = new Set((filas || []).map(Number).filter(x => Number.isInteger(x) && x >= 2));
+    for (const r of rows) {
+      const it = lista.find((a) => Number(a.row) === r);
+      if (!it) throw new Error("FILA_NO_ENCONTRADA");
+      if (it.isGroup) throw new Error("NO_SE_PUEDE_AGRUPAR_GRUPO");
+    }
     const miembrosActuales = lista.filter(a => !a.isGroup && String(a.group || "") === String(grupo.title || ""));
     if (await esListaLocal()) {
       const d = leerDatosLocal();
@@ -1097,7 +1577,11 @@
     if (!rows.size) {
       requests.push({ deleteDimension: { range: { sheetId: gid, dimension: "ROWS", startIndex: Number(row) - 1, endIndex: Number(row) } } });
     }
-    if (requests.length) await sheetsFetch(":batchUpdate", { method: "POST", body: JSON.stringify({ requests }) });
+    const sheetNameMiembros = await getSheetName();
+    await verificarFilasHoja(sheetNameMiembros, lista.filter((a) => Number(a.row) === Number(row) || rows.has(Number(a.row)) || miembrosActuales.includes(a)));
+    for (let i = 0; i < requests.length; i += 200) {
+      await sheetsFetch(":batchUpdate", { method: "POST", body: JSON.stringify({ requests: requests.slice(i, i + 200) }) });
+    }
     return true;
   }
 
@@ -1120,61 +1604,84 @@
       fields: "userEnteredValue"
     }}));
     requests.push({ deleteDimension: { range: { sheetId: gid, dimension: "ROWS", startIndex: Number(row) - 1, endIndex: Number(row) } } });
-    await sheetsFetch(":batchUpdate", { method: "POST", body: JSON.stringify({ requests }) });
+    const sheetNameDes = await getSheetName();
+    await verificarFilasHoja(sheetNameDes, [grupo, ...miembros]);
+    for (let i = 0; i < requests.length; i += 200) {
+      await sheetsFetch(":batchUpdate", { method: "POST", body: JSON.stringify({ requests: requests.slice(i, i + 200) }) });
+    }
     return true;
   }
 
+  function verificarEsperadoLocal(it, esperado) {
+    if (!esperado) return;
+    if (esperado.title && normalizarTituloComparable(it.title) !== normalizarTituloComparable(esperado.title)) throw new Error("FILA_CAMBIADA");
+    if (esperado.url && normalizarUrlComparable(it.url) !== normalizarUrlComparable(esperado.url)) throw new Error("FILA_CAMBIADA");
+  }
   function buscarItemLocal(items, url, titulo) {
-    const slug = slugDeUrl(url);
-    const tit = String(titulo || "").trim().toLowerCase();
-    return (slug && items.find((i) => slugDeUrl(i.url) === slug))
-      || (tit && items.find((i) => i.title.trim().toLowerCase() === tit))
-      || null;
+    return buscarDuplicadoEnItems(items, { url, title: titulo });
   }
 
-  function anadirItemLocal(d, { title, url, score, cover, episodeUrl, status, group, isGroup }) {
+  function anadirItemLocal(d, { title, url, score, cover, episodeUrl, status, group, isGroup, anilistId, groupId }) {
     const it = { row: d.siguiente++, genre: "", score: notaLocal(score), title: String(title || "").trim(), url: url || "",
-      status: status ?? ESTADO_VIENDO, cover: cover || "", lastEpisodeUrl: episodeUrl || "", group: String(group || "").trim(), isGroup: !!isGroup };
+      status: status ?? ESTADO_VIENDO, cover: cover || "", lastEpisodeUrl: episodeUrl || "", group: String(group || "").trim(), isGroup: !!isGroup,
+      ...(anilistId ? { anilistId } : {}), ...(groupId ? { groupId } : {}) };
     d.items.push(it);
     return it;
   }
 
-  function actualizarCampoLocal(row, campo, valor) {
+  function actualizarCampoLocal(row, campo, valor, esperado = null) {
     if (COLUMNAS_EDITABLES[campo] === undefined) throw new Error("Campo desconocido: " + campo);
+    if (["cover", "lastEpisodeUrl"].includes(campo) && String(valor ?? "").trim() && urlHttpSeguraApi(valor) === null) throw new Error("URL_INVALIDA:" + campo);
     const d = leerDatosLocal();
+    if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + listaLocalId);
     const it = d.items.find((i) => i.row === Number(row));
     if (!it) throw new Error("FILA_NO_ENCONTRADA");
+    verificarEsperadoLocal(it, esperado);
     if (campo === "score") it.score = notaLocal(valor);
     else if (campo === "cover") { it.cover = String(valor || ""); if (it.cover) precachearImagen(it.cover); }
+    else if (campo === "group" && it.isGroup) { it.group = String(valor ?? ""); }
     else it[campo] = String(valor ?? "");
     guardarDatosLocal(d);
   }
 
-  function actualizarGenerosLoteLocal(cambios) {
+  function actualizarGenerosLoteLocal(cambios, esperados = null) {
     if (!Array.isArray(cambios) || !cambios.length) return;
     const d = leerDatosLocal();
+    if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + listaLocalId);
     const porFila = new Map(d.items.map((i) => [i.row, i]));
-    for (const c of cambios) { const it = porFila.get(Number(c.row)); if (it) it.genre = String(c.valor ?? ""); }
+    for (const c of cambios) {
+      const it = porFila.get(Number(c.row));
+      if (!it) throw new Error("FILA_NO_ENCONTRADA");
+      verificarEsperadoLocal(it, esperados?.find((e) => Number(e.row) === Number(c.row)) || c);
+    }
+    for (const c of cambios) porFila.get(Number(c.row)).genre = String(c.valor ?? "");
     guardarDatosLocal(d);
   }
 
-  function actualizarTituloUrlLocal(row, title, url) {
+  function actualizarTituloUrlLocal(row, title, url, esperado = null) {
     const d = leerDatosLocal();
+    if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + listaLocalId);
     const it = d.items.find((i) => i.row === Number(row));
     if (!it) throw new Error("FILA_NO_ENCONTRADA");
+    verificarEsperadoLocal(it, esperado);
     it.title = String(title || "").trim() || it.title;
     it.url = String(url || "").trim();
+    const anilistId = extraerAnilistId(it);
+    if (anilistId) it.anilistId = anilistId; else delete it.anilistId;
     guardarDatosLocal(d);
   }
 
-  // Añadir una serie escribiendo los datos a mano (solo listas locales)
   async function agregarSerieLocal(datos) {
     if (!(await esListaLocal())) throw new Error("NO_ES_LISTA_LOCAL");
     const title = String(datos?.title ?? "").trim();
     if (!title) throw new Error("FALTA_TITULO");
+    const anilistId = extraerAnilistId(datos);
+    const serie = { ...datos, title, url: String(datos.url ?? datos.siteUrl ?? "").trim() || (anilistId ? `https://anilist.co/anime/${anilistId}` : ""), ...(anilistId ? { anilistId } : {}) };
+    validarSerieEntrada(serie, { nube: !!listaNube(listaLocalId) });
     const d = leerDatosLocal();
-    if (buscarItemLocal(d.items, datos.url, title)) throw new Error("YA_EXISTE");
-    const it = itemLocal({ ...datos, title }, d.siguiente);
+    if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + listaLocalId);
+    if (buscarDuplicadoEnItems(d.items, serie)) throw new Error("YA_EXISTE");
+    const it = itemLocal(serie, d.siguiente);
     d.siguiente++;
     d.items.push(it);
     guardarDatosLocal(d);
@@ -1182,19 +1689,22 @@
     return it.row;
   }
 
-  // Las listas locales no tienen hoja de la que borrar filas: se borra desde aquí
-  async function eliminarSerieLocal(row) {
+  async function eliminarSerieLocal(row, esperado = null) {
     if (!(await esListaLocal())) throw new Error("NO_ES_LISTA_LOCAL");
     const d = leerDatosLocal();
-    const antes = d.items.length;
+    if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + listaLocalId);
+    const it = d.items.find((i) => i.row === Number(row));
+    if (!it) throw new Error("FILA_NO_ENCONTRADA");
+    verificarEsperadoLocal(it, esperado);
     d.items = d.items.filter((i) => i.row !== Number(row));
-    if (d.items.length === antes) throw new Error("FILA_NO_ENCONTRADA");
     guardarDatosLocal(d);
   }
 
   // Serie nueva desde un enlace de AnimeAV1 (equivale a escribirAnimeNuevo, contra la lista local)
   function escribirAnimeNuevoLocal({ title, url, cover, episodeUrl }) {
     const d = leerDatosLocal();
+    if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + listaLocalId);
+    if (buscarDuplicadoEnItems(d.items, { title, url })) throw new Error("YA_EXISTE");
     const it = anadirItemLocal(d, { title, url, cover, episodeUrl });
     guardarDatosLocal(d);
     if (cover) precachearImagen(cover);
@@ -1208,12 +1718,13 @@
       try {
         const img = extraerPortadaDesdeHtml(await (await fetch(it.url)).text());
         if (!img) { sinImagen++; continue; }
-        hallazgos.push([it.row, img]); precachearImagen(img);
+        hallazgos.push([it.row, img, it.title, it.url]); precachearImagen(img);
       } catch (e) { sinImagen++; }
     }
     if (hallazgos.length) { // se vuelve a leer: durante las descargas la lista pudo cambiar
       const d = leerDatosLocal();
-      for (const [row, img] of hallazgos) { const it = d.items.find((i) => i.row === row); if (it && !it.cover) it.cover = img; }
+      if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + listaLocalId);
+      for (const [row, img, title, url] of hallazgos) { const it = d.items.find((i) => i.row === row); if (it && !it.cover && it.title === title && it.url === url) it.cover = img; }
       guardarDatosLocal(d);
     }
     return { encontradas: hallazgos.length, sinImagen };
@@ -1225,19 +1736,20 @@
       if (!it.url.includes("animeflv")) continue;
       const encontrado = await buscarEnAnimeAV1(it.title);
       if (encontrado) {
-        const c = { row: it.row, url: encontrado.url };
+        const c = { row: it.row, url: encontrado.url, title: it.title, urlAnterior: it.url };
         if (!it.cover) { const img = extraerPortadaDesdeHtml(encontrado.html); if (img) { c.cover = img; precachearImagen(img); } }
         cambios.push(c); migradas++;
       } else if (!it.cover) {
         try {
           const img = extraerPortadaAnimeFlv(await (await fetch(it.url)).text());
-          if (img) { cambios.push({ row: it.row, cover: img }); precachearImagen(img); portadasFlv++; } else sinCambios++;
+          if (img) { cambios.push({ row: it.row, cover: img, title: it.title, urlAnterior: it.url }); precachearImagen(img); portadasFlv++; } else sinCambios++;
         } catch (e) { sinCambios++; }
       } else sinCambios++;
     }
     if (cambios.length) {
       const d = leerDatosLocal();
-      for (const c of cambios) { const it = d.items.find((i) => i.row === c.row); if (!it) continue; if (c.url) it.url = c.url; if (c.cover) it.cover = c.cover; }
+      if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + listaLocalId);
+      for (const c of cambios) { const it = d.items.find((i) => i.row === c.row); if (!it || it.title !== c.title || it.url !== c.urlAnterior) continue; if (c.url) it.url = c.url; if (c.cover && !it.cover) it.cover = c.cover; }
       guardarDatosLocal(d);
     }
     return { migradas, portadasFlv, sinCambios };
@@ -1312,8 +1824,20 @@
   // --- Otras páginas fuente (BETA) --------------------------------------------------------
   // Las recetas se crean en la extensión y se pegan aquí (IMPORTAR_FUENTES). La PWA no puede abrir las webs ni
   // ejecutar su JavaScript: lee el HTML de la página a través del Worker y aplica los selectores de la receta.
-  function leerFuentes() { try { const f = JSON.parse(localStorage.getItem("fuentes") || "[]"); return Array.isArray(f) ? f : []; } catch (e) { return []; } }
-  function guardarFuentes(f) { try { localStorage.setItem("fuentes", JSON.stringify(f)); } catch (e) {} }
+  function leerFuentes() {
+    const crudo = localStorage.getItem("fuentes");
+    if (!crudo) return [];
+    try { const f = JSON.parse(crudo); if (Array.isArray(f)) return f; throw new Error("FUENTES_INVALIDAS"); }
+    catch (e) { guardarRespaldoCorrupto("fuentesCorruptas", crudo); return []; }
+  }
+  function guardarFuentes(f) {
+    const crudo = localStorage.getItem("fuentes");
+    if (crudo) {
+      try { if (!Array.isArray(JSON.parse(crudo))) throw new Error("FUENTES_INVALIDAS"); }
+      catch (e) { guardarRespaldoCorrupto("fuentesCorruptas", crudo); throw new Error("DATOS_CORRUPTOS:fuentes"); }
+    }
+    guardarLocal("fuentes", JSON.stringify(f), false);
+  }
   // Capítulos ya confirmados por origen y último escaneo, mismo formato que la extensión:
   // capsConocidos {origen:[rutas]} y capsEscaneos {origen:{total,ultimoEscaneo}}.
   function leerObjetoLocal(clave) {
@@ -2010,10 +2534,33 @@
     }
   }
 
+  function pendientesNubeDeDatos(d) {
+    if (!d || d.corrupto) return 0;
+    const n = metaNube(d);
+    let total = Object.keys(n.borradas || {}).length;
+    for (const rec of Object.values(n.rec || {})) if (rec && rec.l !== rec.h) total++;
+    return total;
+  }
   function cambioDeItem(sid, it, loc) {
+    const anilistId = extraerAnilistId(it);
     return {
       id: sid, titulo: it.title, url: it.url, nota: it.score === "" ? null : Number(it.score), estado: it.status,
-      genero: it.genre, portada: it.cover, ultimo_cap_url: it.lastEpisodeUrl, extra: { group: it.group || "", isGroup: !!it.isGroup }, actualizado: loc,
+      genero: it.genre, portada: it.cover, ultimo_cap_url: it.lastEpisodeUrl,
+      extra: { group: it.group || "", isGroup: !!it.isGroup, ...(anilistId ? { anilistId } : {}), ...(it.groupId ? { groupId: it.groupId } : {}) },
+      actualizado: loc,
+    };
+  }
+  function conflictosNube(id) {
+    const lista = listaNube(id);
+    if (!lista) throw new Error("LISTA_NO_ENCONTRADA");
+    const d = leerDatosLocal(id);
+    if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + id);
+    const n = metaNube(d);
+    return {
+      nombre: lista.name,
+      conflictos: Object.entries(n.conflictos || {}).map(([sid, c]) => ({ id: sid, ...c })),
+      remotosSaltados: Object.values(n.remotosSaltados || {}),
+      pendientes: pendientesNubeDeDatos(d),
     };
   }
 
@@ -2038,13 +2585,18 @@
     for (let ronda = 0; ; ronda++) {
       if (ronda >= 50) throw new Error("NUBE_SIN_PROGRESO");
       const d = leerDatosLocal(id);
+      if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + id);
       const n = metaNube(d);
       const lote = [];
       for (const it of d.items) {
         if (lote.length >= NUBE_LOTE) break;
         const sid = n.ids[it.row];
         const rec = sid && n.rec[sid];
-        if (rec && rec.l !== rec.h) lote.push({ sid, hash: rec.l, cambio: cambioDeItem(sid, it, rec.loc) });
+        if (rec && rec.l !== rec.h) {
+          const campo = campoNoRepresentableNube(it);
+          if (campo) throw new Error("CAMPO_NO_REPRESENTABLE:" + campo);
+          lote.push({ sid, hash: rec.l, cambio: cambioDeItem(sid, it, rec.loc) });
+        }
       }
       for (const [sid, ts] of Object.entries(n.borradas)) {
         if (lote.length >= NUBE_LOTE) break;
@@ -2061,6 +2613,7 @@
       const enConflicto = new Set((Array.isArray(resp?.conflictos) ? resp.conflictos : []).map((c) => (c && typeof c === "object" ? c.id : c)));
       // Se vuelve a leer: mientras se enviaba pudo haber cambios locales nuevos (esos siguen pendientes)
       const d2 = leerDatosLocal(id);
+      if (d2.corrupto) throw new Error("DATOS_CORRUPTOS:" + id);
       const n2 = metaNube(d2);
       let sinAck = false;
       for (const x of lote) {
@@ -2088,10 +2641,13 @@
   }
 
   async function _traerNube(id) {
+    const previos = leerDatosLocal(id);
+    if (previos.corrupto) throw new Error("DATOS_CORRUPTOS:" + id);
     // Se pide con 2 s de margen: aplicar dos veces el mismo cambio es inofensivo, perderlo no
-    const desde = Math.max(0, (metaNube(leerDatosLocal(id)).desde || 0) - 2000);
+    const desde = Math.max(0, (metaNube(previos).desde || 0) - 2000);
     const r = await nubeFetch(`/api/listas/${id}/series?since=${desde}`);
     const d = leerDatosLocal(id);
+    if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + id);
     const n = metaNube(d);
     const filaDe = new Map(Object.entries(n.ids).map(([row, sid]) => [sid, Number(row)]));
     // Si la lista es (o pasa a ser) de solo lectura, los cambios remotos que se
@@ -2100,7 +2656,15 @@
     const esLectura = listaNube(id)?.rol === "lectura" || r.rol === "lectura";
     const entrantes = [];
     if (esLectura) for (const s of Object.values(n.remotosSaltados)) if (s && s.id) entrantes.push(s);
-    entrantes.push(...(r.series || []));
+    {
+      const porId = new Map();
+      for (const s of (r.series || [])) {
+        if (!s?.id) continue;
+        const previa = porId.get(s.id);
+        if (!previa || Number(s.actualizado || 0) >= Number(previa.actualizado || 0)) porId.set(s.id, s);
+      }
+      entrantes.push(...porId.values());
+    }
     let cambios = 0, saltados = 0;
     for (const s of entrantes) {
       const rec = n.rec[s.id];
@@ -2116,11 +2680,13 @@
         delete n.rec[s.id]; delete n.borradas[s.id];
         continue;
       }
-      if (!s.titulo) continue; // sin título no se aplica ni se pierde: sigue en remotosSaltados si estaba
+      if (!s.titulo) { n.remotosSaltados[s.id] = { ...s }; saltados++; continue; } // no se aplica ni se pierde
       delete n.remotosSaltados[s.id];
       const campos = {
         genre: s.genero || "", score: notaLocal(s.nota ?? ""), title: s.titulo, url: s.url || "",
         status: s.estado || "", cover: s.portada || "", lastEpisodeUrl: s.ultimo_cap_url || "", group: String(s.extra?.group || "").trim(), isGroup: !!s.extra?.isGroup,
+        ...(extraerAnilistId({ anilistId: s.extra?.anilistId, url: s.url }) ? { anilistId: extraerAnilistId({ anilistId: s.extra?.anilistId, url: s.url }) } : {}),
+        ...(s.extra?.groupId ? { groupId: String(s.extra.groupId) } : {}),
       };
       let it;
       if (idx >= 0) { it = d.items[idx]; if (hashItem({ ...it, ...campos }) !== hashItem(it)) cambios++; Object.assign(it, campos); }
@@ -2153,14 +2719,14 @@
   const temporizadoresNube = {};
   function programarEnvioNube(id) {
     clearTimeout(temporizadoresNube[id]);
-    temporizadoresNube[id] = setTimeout(() => { enviarCambiosNube(id).catch(() => {}); }, 500);
+    temporizadoresNube[id] = setTimeout(() => { enColaGlobal(() => enviarCambiosNube(id)).catch(() => {}); }, 500);
   }
   // Al salir de la app (o ocultarla) se envía ya lo pendiente: un temporizador no sobreviviría
   const enviarPendientesYa = () => {
     for (const l of obtenerListasArr()) {
       if (l.tipo !== "nube" || l.rol === "lectura") continue;
       clearTimeout(temporizadoresNube[l.id]);
-      enviarCambiosNube(l.id).catch(() => {});
+      enColaGlobal(() => enviarCambiosNube(l.id)).catch(() => {});
     }
   };
   try {
@@ -2170,7 +2736,7 @@
   try {
     window.addEventListener("online", () => {
       const id = idListaActiva();
-      if (id && listaNube(id)) enviarCambiosNube(id).catch(() => {});
+      if (id && listaNube(id)) enColaGlobal(() => enviarCambiosNube(id)).catch(() => {});
     });
   } catch (e) {}
 
@@ -2187,7 +2753,7 @@
       let timer;
       try {
         const r = await Promise.race([
-          sincronizarNube(id),
+          enColaGlobal(() => sincronizarNube(id)),
           new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("NUBE_SIN_CONEXION")), 10000); }),
         ]);
         return { id, ok: true, cambios: r?.cambios || 0, conflictos: r?.conflictos?.length || 0 };
@@ -2201,7 +2767,9 @@
   // La nube al día para quien la necesite ya: si se está sincronizando se espera a esa; si acaba de sincronizarse
   // (menos de maxEdadMs) solo se envía lo pendiente, sin volver a pedir nada.
   function nubeAlDia(id, maxEdadMs = 8000) {
-    if (syncAlAbrir[id]) return syncAlAbrir[id].then((r) => { if (!r.ok) throw new Error(r.error); return r; });
+    // No se espera a syncAlAbrir: puede estar encolada detrás de la
+    // operación actual (vínculo) y esperar sería un interbloqueo. La cola
+    // por lista serializa ambas sincronizaciones de todos modos.
     if (Date.now() - (ultimaSincNube[id] || 0) < maxEdadMs) return enviarCambiosNube(id);
     return sincronizarNube(id);
   }
@@ -2229,8 +2797,14 @@
     const name = nombreListaNube(nombre);
     const id = nuevoIdLista();
     await nubeFetch("/api/listas", { method: "POST", body: { id, nombre: name } });
-    guardarDatosCrudo({ items: [], siguiente: 2 }, id);
-    anadirEntradaNube(id, name, "propietario");
+    try {
+      guardarDatosCrudo({ items: [], siguiente: 2 }, id);
+      anadirEntradaNube(id, name, "propietario");
+    } catch (e) {
+      await nubeFetch(`/api/listas/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+      borrarLocal(claveDatosLocal(id));
+      throw e;
+    }
     return { id, name };
   }
 
@@ -2238,7 +2812,11 @@
   async function nubeAnadirLista(id) {
     if (obtenerListasArr().some((l) => l.id === id)) throw new Error("LISTA_YA_EN_DISPOSITIVO");
     const r = await nubeFetch(`/api/listas/${encodeURIComponent(id)}`);
-    guardarDatosCrudo({ items: [], siguiente: 2 }, id);
+    const previos = leerDatosLocal(id);
+    if (previos.corrupto) throw new Error("DATOS_CORRUPTOS:" + id);
+    // Si quedaban datos huérfanos de esta lista en el dispositivo, no se
+    // pisan con un vacío: la sincronización los fusiona con la nube.
+    if (!localStorage.getItem(claveDatosLocal(id))) guardarDatosCrudo({ items: [], siguiente: 2 }, id);
     anadirEntradaNube(id, r.lista.nombre, r.lista.rol);
     let total = 0;
     try { await sincronizarNube(id); total = contarElementosLista(leerDatosLocal(id).items); } catch (e) { /* se completará al abrirla */ }
@@ -2251,16 +2829,33 @@
     if (!origen) throw new Error("LISTA_NO_ENCONTRADA");
     if (origen.tipo === "nube") throw new Error("YA_ESTA_EN_LA_NUBE");
     const name = nombreListaNube(nombre || origen.name);
-    const filas = origen.tipo === "local" ? leerDatosLocal(origenId).items : await conLista(origenId, () => obtenerListaCompleta());
+    let filas;
+    if (origen.tipo === "local") {
+      const datosOrigen = leerDatosLocal(origenId);
+      if (datosOrigen.corrupto) throw new Error("DATOS_CORRUPTOS:" + origenId);
+      filas = datosOrigen.items;
+    } else filas = await conLista(origenId, () => obtenerListaCompleta());
     const items = [];
     let fila = 2;
-    for (const x of filas) { const it = itemLocal(x, fila); if (it) { items.push(it); fila++; } }
+    for (const x of [...filas].sort((a, b) => Number(!!b.isGroup) - Number(!!a.isGroup))) {
+      const it = itemLocal(x, fila);
+      if (!it || buscarDuplicadoEnItems(items, it)) continue;
+      const campo = campoNoRepresentableNube(it);
+      if (campo) throw new Error("CAMPO_NO_REPRESENTABLE:" + campo);
+      items.push(it); fila++;
+    }
     const id = nuevoIdLista();
     await nubeFetch("/api/listas", { method: "POST", body: { id, nombre: name } }); // si falla aquí, no queda nada a medias
     const d = { items, siguiente: fila };
     registrarCambiosNube(d);
-    guardarDatosCrudo(d, id);
-    anadirEntradaNube(id, name, "propietario");
+    try {
+      guardarDatosCrudo(d, id);
+      anadirEntradaNube(id, name, "propietario");
+    } catch (e) {
+      await nubeFetch(`/api/listas/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+      borrarLocal(claveDatosLocal(id));
+      throw e;
+    }
     let error = "";
     try { await sincronizarNube(id); } catch (e) { error = String(e?.message || e).replace(/^Error:\s*/, ""); }
     return { id, name, total: contarElementosLista(items), error };
@@ -2390,9 +2985,18 @@
   }
   function planificarVinculo(base, hoja, nube) {
     base = base || {};
-    const mapa = (arr) => { const m = new Map(); for (const it of arr) { const k = claveSerieVinculo(it); if (!m.has(k)) m.set(k, it); } return m; };
-    const H = mapa(hoja), N = mapa(nube);
-    const plan = { aHoja: { actualizar: [], anadir: [], eliminar: [] }, aNube: { actualizar: [], anadir: [], eliminar: [] }, base: {}, previo: base, sospechoso: false, borrados: 0 };
+    const duplicados = [];
+    const mapa = (arr, lado) => {
+      const m = new Map();
+      for (const it of arr) {
+        const k = claveSerieVinculo(it);
+        if (!m.has(k)) m.set(k, it);
+        else duplicados.push({ lado, clave: k, titulos: [m.get(k).title, it.title] });
+      }
+      return m;
+    };
+    const H = mapa(hoja, "hoja"), N = mapa(nube, "nube");
+    const plan = { aHoja: { actualizar: [], anadir: [], eliminar: [] }, aNube: { actualizar: [], anadir: [], eliminar: [] }, base: {}, previo: base, sospechoso: false, borrados: 0, duplicados };
     for (const k of new Set([...H.keys(), ...N.keys()])) {
       const s = H.get(k), c = N.get(k), b = base[k];
       const hs = s ? hashVinculo(s) : undefined, hc = c ? hashVinculo(c) : undefined;
@@ -2412,7 +3016,7 @@
     }
     // Seguro: si el plan borraría una parte grande de la lista (hoja vacía por un error, pestaña equivocada…), no se hace nada
     plan.borrados = plan.aHoja.eliminar.length + plan.aNube.eliminar.length;
-    plan.sospechoso = plan.borrados > Math.max(5, Math.ceil(0.4 * Math.max(H.size, N.size)));
+    plan.sospechoso = plan.borrados >= 3 && plan.borrados > Math.ceil(0.25 * Math.max(H.size, N.size));
     return plan;
   }
   const claveBaseVinculo = (nubeId, hojaId) => `vinculoBase2:${nubeId}:${hojaId}`; // v2: la base incluye ya los grupos
@@ -2522,13 +3126,7 @@
   // sesión de Google Sheets (o no hay conexión) no hace nada ni abre ventanas: la lista de la nube sigue funcionando.
   // Para tocar la hoja se cambia un momento la configuración activa (conLista); mientras tanto el resto de la API
   // espera (pausaApi), para que ninguna acción de la pantalla se ejecute contra la lista equivocada.
-  let pausaApi = null;
-  async function conListaExclusiva(listaId, fn) {
-    let liberar;
-    pausaApi = new Promise((r) => { liberar = r; });
-    try { return await conLista(listaId, fn); }
-    finally { pausaApi = null; liberar(); }
-  }
+  // La exclusividad la da la cola global de enviarMensajePWA.
   const activaVinculada = () => !!obtenerListasArr().find((l) => l.id === idListaActiva())?.vinculo;
 
   let colaVinculo = Promise.resolve();
@@ -2539,7 +3137,7 @@
     return p;
   };
 
-  async function _sincronizarVinculo(id, { forzar = false, interactivo = false } = {}) {
+  async function _sincronizarVinculo(id, { forzar = false, interactivo = false, forzarBorrados = false } = {}) {
     if (!id) id = idListaActiva();
     const listas = obtenerListasArr();
     const l = listas.find((x) => x.id === id);
@@ -2557,15 +3155,29 @@
     try { await ensureToken(interactivo); } catch (e) { return { omitido: "sin_sesion_hoja" }; }
     // 2) En paralelo: la lista de la nube al día y la hoja leída (no dependen una de otra). Si la nube se acaba de
     //    sincronizar (al abrir la lista) no se repite.
-    const pNube = nubeAlDia(nubeL.id, forzar ? 0 : 8000).then(() => null, (e) => e);
+    const crudoBase = localStorage.getItem(clave);
     let baseGuardada = null;
-    try { baseGuardada = JSON.parse(localStorage.getItem(clave) || "null"); } catch (e) {}
-    const resultado = await conListaExclusiva(hojaL.id, async () => {
+    if (crudoBase) {
+      try {
+        baseGuardada = JSON.parse(crudoBase);
+        if (!esObjetoPlano(baseGuardada) || Object.values(baseGuardada).some((v) => typeof v !== "string")) throw new Error("BASE_INVALIDA");
+      } catch (e) {
+        guardarRespaldoCorrupto(`vinculoBaseCorrupta:${nubeL.id}:${hojaL.id}`, crudoBase);
+        return { omitido: "base_corrupta" };
+      }
+    }
+    const datosNubePrevios = leerDatosLocal(nubeL.id);
+    if (datosNubePrevios.corrupto) return { omitido: "datos_corruptos" };
+    const pNube = nubeAlDia(nubeL.id, forzar ? 0 : 8000).then(() => null, (e) => e);
+    const resultado = await conLista(hojaL.id, async () => {
       const [errNube, hoja] = await Promise.all([pNube, obtenerListaCompleta()]);
       if (errNube) return { omitido: "sin_nube", error: String(errNube?.message || errNube).replace(/^Error:\s*/, "") };
       const base = baseGuardada || {};
-      const plan = planificarVinculo(base, hoja, leerDatosLocal(nubeL.id).items);
-      if (plan.sospechoso) return { omitido: "borrados_masivos", borrados: plan.borrados };
+      const datosNube = leerDatosLocal(nubeL.id);
+      if (datosNube.corrupto) return { omitido: "datos_corruptos" };
+      const plan = planificarVinculo(base, hoja, datosNube.items);
+      if (plan.duplicados.length) return { omitido: "duplicados", duplicados: plan.duplicados.slice(0, 20) };
+      if (plan.sospechoso && !forzarBorrados) return { omitido: "borrados_masivos", borrados: plan.borrados };
       const res = resumenVinculoVacio();
       const fallos = new Set();
       // --- Hoja: todos los cambios en una o pocas peticiones
@@ -2580,6 +3192,7 @@
       const portadas = [];
       {
         const d = leerDatosLocal(nubeL.id);
+        if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + nubeL.id);
         const pos = (k) => d.items.findIndex((i) => claveSerieVinculo(i) === k);
         let cambios = 0;
         for (const op of plan.aNube.actualizar) {
@@ -2609,7 +3222,7 @@
       // Lo que falló se reintenta en la próxima sincronización (su base no cambia)
       const nuevaBase = { ...plan.base };
       for (const k of fallos) { if (k in base) nuevaBase[k] = base[k]; else delete nuevaBase[k]; }
-      try { localStorage.setItem(clave, JSON.stringify(nuevaBase)); } catch (e) {}
+      guardarLocal(clave, JSON.stringify(nuevaBase), false);
       return { ...res, fallos: fallos.size };
     });
     if (resultado.omitido) return resultado;
@@ -2630,7 +3243,15 @@
     h.vinculo = { con: n.id };
     n.vinculo = { con: h.id };
     guardarListasArr(listas);
-    try { localStorage.removeItem(claveBaseVinculo(n.id, h.id)); } catch (e) {} // sin base: la primera sincronización las une
+    {
+      const claveBase = claveBaseVinculo(n.id, h.id);
+      const crudo = localStorage.getItem(claveBase);
+      if (crudo) {
+        try { const b = JSON.parse(crudo); if (!esObjetoPlano(b)) throw new Error("BASE_INVALIDA"); }
+        catch (e) { guardarRespaldoCorrupto(`vinculoBaseCorrupta:${n.id}:${h.id}`, crudo); }
+      }
+      borrarLocal(claveBase); // sin base: la primera sincronización las une
+    }
     return {};
   }
 
@@ -2642,16 +3263,94 @@
     delete l.vinculo;
     if (par) delete par.vinculo;
     guardarListasArr(listas);
-    try { localStorage.removeItem(claveBaseVinculo(l.id, par?.id)); localStorage.removeItem(claveBaseVinculo(par?.id, l.id)); } catch (e) {}
+    borrarLocal(claveBaseVinculo(l.id, par?.id)); borrarLocal(claveBaseVinculo(par?.id, l.id));
     return {};
+  }
+
+  // --- Recuperación de datos corruptos ---------------------------------------------------
+  // Nunca se sobrescribe un dato corrupto: se ofrece descargar la copia cruda
+  // y, si hay un respaldo válido guardado, restaurarlo. Solo claves de datos
+  // de listas; jamás sesiones, tokens ni secretos.
+  function claveRespaldoDe(clave) {
+    if (clave === "listas") return "listasCorruptas";
+    if (clave === "config") return "configCorrupta";
+    if (clave === "fuentes") return "fuentesCorruptas";
+    let m = clave.match(/^datosLista:(.+)$/);
+    if (m) return "datosListaCorrupta:" + m[1];
+    m = clave.match(/^vinculoBase2:(.+)$/);
+    if (m) return "vinculoBaseCorrupta:" + m[1];
+    return null;
+  }
+  function claveDestinoDeRespaldo(clave) {
+    if (clave === "listasCorruptas") return "listas";
+    if (clave === "configCorrupta") return "config";
+    if (clave === "fuentesCorruptas") return "fuentes";
+    let m = clave.match(/^datosListaCorrupta:(.+)$/);
+    if (m) return "datosLista:" + m[1];
+    m = clave.match(/^vinculoBaseCorrupta:(.+)$/);
+    if (m) return "vinculoBase2:" + m[1];
+    return null;
+  }
+  function contenidoValidoPara(clave, crudo) {
+    if (typeof crudo !== "string" || !crudo) return false;
+    try {
+      const v = JSON.parse(crudo);
+      if (clave === "listas") return !!validarListasArray(v);
+      if (clave === "config") return esObjetoPlano(v);
+      if (clave === "fuentes") return Array.isArray(v);
+      if (clave.startsWith("datosLista:")) return !!validarDatosLocalObjeto(v);
+      if (clave.startsWith("vinculoBase2:")) return esObjetoPlano(v) && Object.values(v).every((x) => typeof x === "string");
+    } catch (e) {}
+    return false;
+  }
+  function recopilarRecuperacion() {
+    const claves = ["listas", "config", "fuentes"];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith("datosLista:") || k.startsWith("vinculoBase2:"))) claves.push(k);
+      }
+    } catch (e) {}
+    const salida = [];
+    for (const clave of claves) {
+      const crudo = localStorage.getItem(clave);
+      if (!crudo || contenidoValidoPara(clave, crudo)) continue;
+      const respaldoClave = claveRespaldoDe(clave);
+      const respaldo = respaldoClave ? localStorage.getItem(respaldoClave) : null;
+      salida.push({
+        clave, bytes: crudo.length, respaldoClave,
+        respaldoExiste: !!respaldo,
+        respaldoValido: !!respaldo && contenidoValidoPara(clave, respaldo),
+      });
+    }
+    return salida;
+  }
+  function exportarRespaldo(clave) {
+    const permitida = claveDestinoDeRespaldo(clave) || claveRespaldoDe(clave);
+    if (!permitida) throw new Error("RESPALDO_NO_PERMITIDO");
+    const contenido = localStorage.getItem(clave);
+    if (contenido === null) throw new Error("RESPALDO_NO_EXISTE");
+    return { clave, contenido };
+  }
+  function restaurarRespaldo(clave) {
+    const destino = claveDestinoDeRespaldo(clave);
+    if (!destino) throw new Error("RESPALDO_NO_PERMITIDO");
+    const contenido = localStorage.getItem(clave);
+    if (!contenido || !contenidoValidoPara(destino, contenido)) throw new Error("RESPALDO_INVALIDO");
+    const actual = localStorage.getItem(destino);
+    if (actual && contenidoValidoPara(destino, actual)) throw new Error("RESPALDO_NO_NECESARIO");
+    guardarLocal(destino, contenido, false);
+    resetConfig();
+    return { restaurado: true, claveDestino: destino };
   }
 
   async function handle(msg){
     switch(msg.type){
       case "GET_CONFIG": { // se añade el id de la lista activa: el catálogo de géneros es propio de cada lista
         obtenerListasParaUI(); // garantiza que una instalación antigua ya tiene su lista (y su id)
-        const config = JSON.parse(localStorage.getItem("config")||"null");
-        return {ok:true,config:config?{...config,listaId:idListaActiva()}:null};
+        let config = null;
+        config = leerConfigGuardada().config;
+        return {ok:true,config:config?{...config,listaId:idListaActiva()}:null,recuperacion:recopilarRecuperacion()};
       }
       case "LOGIN": {
         // Si ya hay un intento en marcha (renovación con el primer toque), se espera a él.
@@ -2662,19 +3361,32 @@
       case "CAMBIAR_CUENTA": return {ok:true,...await cambiarCuenta()};
       case "GET_CLIENT_ID": return {ok:true,clientId:obtenerClientId()};
       case "SAVE_CONFIG": return {ok:true,...await guardarConfig(msg.url,msg.clientId)};
-      case "GET_LISTAS": return {ok:true,listas:obtenerListasParaUI()};
+      case "GET_LISTAS": return {ok:true,listas:obtenerListasParaUI(),recuperacion:recopilarRecuperacion()};
       case "ADD_LISTA": return {ok:true,...await agregarListaGuardada(msg.name,msg.url)};
       case "ADD_LISTA_LOCAL": return {ok:true,...agregarListaLocal(msg.name,msg.series)};
-      case "ADD_SERIE_LOCAL": return {ok:true,row:await agregarSerieLocal(msg.serie)};
-      case "DELETE_SERIE_LOCAL": await eliminarSerieLocal(msg.row); return {ok:true};
-      case "ADD_SERIE_COMPLETA": return {ok:true,row:await conLista(msg.listaId,()=>agregarSerieCompleta(msg.serie))};
-      case "DELETE_SERIE": await conLista(msg.listaId,()=>eliminarSerie(msg.row,msg.title)); return {ok:true};
+      case "ADD_SERIE_LOCAL": return {ok:true,row:await conLista(msg.listaId,()=>agregarSerieLocal(msg.serie))};
+      case "DELETE_SERIE_LOCAL": await conLista(msg.listaId,()=>eliminarSerieLocal(msg.row,{title:msg.title,url:msg.url})); return {ok:true};
+      case "ADD_SERIE_COMPLETA": {
+        const r = await conLista(msg.listaId,()=>agregarSerieCompleta(msg.serie));
+        return {ok:true,row:(r && typeof r === "object") ? r.row : r,avisos:(r && typeof r === "object") ? (r.avisos || []) : []};
+      }
+      case "DELETE_SERIE": await conLista(msg.listaId,()=>eliminarSerie(msg.row,msg.title,msg.url)); return {ok:true};
       case "EXPORT_LISTA_LOCAL": return {ok:true,datos:exportarListaLocal(msg.id)};
       case "EXPORT_LISTA": return {ok:true,datos:await exportarLista(msg.id)};
-      case "RENAME_LISTA": renombrarLista(msg.id,msg.name); return {ok:true};
-      case "DELETE_LISTA": return {ok:true,...await eliminarListaGuardada(msg.id)};
+      case "RENAME_LISTA": await renombrarLista(msg.id,msg.name); return {ok:true};
+      case "DELETE_LISTA": return {ok:true,...await eliminarListaGuardada(msg.id,{forzarPendientes:!!msg.forzarPendientes})};
       case "SWITCH_LISTA": return {ok:true,...await cambiarListaActiva(msg.id)};
-      case "GET_ANIME_LIST": { const lista = await obtenerListaCompleta({sinSync:!!msg.sinSync}); return {ok:true,lista,nube:estadoNube}; }
+      case "GET_ANIME_LIST": {
+        try {
+          const lista = await obtenerListaCompleta({sinSync:!!msg.sinSync});
+          return {ok:true,lista,nube:estadoNube,recuperacion:recopilarRecuperacion()};
+        } catch (e) {
+          if (String(e?.message || e).startsWith("DATOS_CORRUPTOS")) {
+            return {ok:false,error:String(e.message),recuperacion:recopilarRecuperacion()};
+          }
+          throw e;
+        }
+      }
       case "NUBE_ESTADO": return {ok:true,sesion:window.PWA_NUBE.estado(),clientId:obtenerClientId()};
       case "NUBE_CERRAR_SESION": window.PWA_NUBE.cerrarSesion(); return {ok:true};
       case "NUBE_LISTAR": return {ok:true,listas:await nubeListar()};
@@ -2682,7 +3394,7 @@
       case "NUBE_ANADIR": return {ok:true,...await nubeAnadirLista(msg.id)};
       case "VINCULO_CREAR": return {ok:true,...crearVinculo(msg.hojaId,msg.nubeId)};
       case "VINCULO_QUITAR": return {ok:true,...quitarVinculo(msg.id)};
-      case "VINCULO_SINCRONIZAR": return {ok:true,...await sincronizarVinculo(msg.id,{forzar:!!msg.forzar,interactivo:!!msg.interactivo})};
+      case "VINCULO_SINCRONIZAR": return {ok:true,...await sincronizarVinculo(msg.id,{forzar:!!msg.forzar,interactivo:!!msg.interactivo,forzarBorrados:!!msg.forzarBorrados})};
       case "NUBE_SUBIR": return {ok:true,...await nubeSubirCopia(msg.id,msg.name)};
       case "NUBE_MIEMBROS": return {ok:true,miembros:await nubeMiembros(msg.id)};
       case "NUBE_COMPARTIR": return {ok:true,...await nubeCompartir(msg.id,msg.email,msg.rol)};
@@ -2707,17 +3419,21 @@
         catch (e) { if (!/NUBE_LISTA_NO_EXISTE/.test(String(e?.message || e))) throw e; }
         return {ok:true};
       }
-      case "UPDATE_ANIME": await actualizarCampo(msg.row,msg.campo,msg.valor); return {ok:true};
-      case "UPDATE_GENRES_BULK": await actualizarGenerosLote(msg.cambios); return {ok:true};
-      case "UPDATE_TITLE_URL": await actualizarTituloUrl(msg.row,msg.title,msg.url); return {ok:true};
-      case "CREATE_GROUP": return {ok:true,grupo:await crearGrupo(msg.name,msg.rows,msg)};
-      case "UPDATE_GROUP": await actualizarGrupo(msg.row,msg.cambios || {}); return {ok:true};
-      case "SET_GROUP_MEMBERS": await establecerMiembrosGrupo(msg.row,msg.filas || []); return {ok:true};
-      case "UNGROUP": await desagruparGrupo(msg.row); return {ok:true};
-      case "FILL_COVERS": return {ok:true,...await rellenarPortadas()};
-      case "MIGRATE_ANIMEFLV": return {ok:true,...await migrarAnimeFlv()};
+      case "UPDATE_ANIME": await conLista(msg.listaId,()=>actualizarCampo(msg.row,msg.campo,msg.valor,msg.esperado)); return {ok:true};
+      case "UPDATE_GENRES_BULK": await conLista(msg.listaId,()=>actualizarGenerosLote(msg.cambios,msg.esperados)); return {ok:true};
+      case "UPDATE_TITLE_URL": await conLista(msg.listaId,()=>actualizarTituloUrl(msg.row,msg.title,msg.url,msg.esperado)); return {ok:true};
+      case "CREATE_GROUP": return {ok:true,grupo:await conLista(msg.listaId,()=>crearGrupo(msg.name,msg.rows,msg))};
+      case "UPDATE_GROUP": await conLista(msg.listaId,()=>actualizarGrupo(msg.row,msg.cambios || {})); return {ok:true};
+      case "SET_GROUP_MEMBERS": await conLista(msg.listaId,()=>establecerMiembrosGrupo(msg.row,msg.filas || [])); return {ok:true};
+      case "UNGROUP": await conLista(msg.listaId,()=>desagruparGrupo(msg.row)); return {ok:true};
+      case "FILL_COVERS": return {ok:true,...await conLista(msg.listaId,()=>rellenarPortadas())};
+      case "MIGRATE_ANIMEFLV": return {ok:true,...await conLista(msg.listaId,()=>migrarAnimeFlv())};
+      case "GET_RECUPERACION": return {ok:true,recuperacion:recopilarRecuperacion()};
+      case "EXPORTAR_RESPALDO": return {ok:true,...exportarRespaldo(msg.clave)};
+      case "RESTAURAR_RESPALDO": return {ok:true,...restaurarRespaldo(msg.clave)};
+      case "GET_CONFLICTOS_NUBE": return {ok:true,...conflictosNube(msg.id)};
       case "GET_CAPITULOS": { const i=await infoCapitulos(msg.slug); return {ok:true,max:i?.max??null,emision:i?.emision??null}; }
-      case "REGISTER_ANIME": return {ok:true,...await registrarAnime(msg.url)};
+      case "REGISTER_ANIME": return {ok:true,...await conLista(msg.listaId,()=>registrarAnime(msg.url))};
       case "RESOLVER_SECUELA": return {ok:true,...await conLista(msg.listaId,()=>resolverSecuela(msg))};
       case "CAP_EXISTE": return {ok:true,existe:await capituloSiguienteExiste(msg)};
       case "GET_FUENTES": return {ok:true,fuentes:leerFuentesConDiagnostico()};
@@ -2737,7 +3453,7 @@
   // Nunca durante una pausa de vínculo (ahí el cambio es intencionado).
   let arranqueReconciliado = false;
   function reconciliarConfigArranque() {
-    if (arranqueReconciliado || pausaApi) return;
+    if (arranqueReconciliado) return;
     arranqueReconciliado = true;
     try {
       const activaId = idListaActiva();
@@ -2755,5 +3471,16 @@
       }
     } catch (e) { console.error("[AnimeAV1 Tracker] No se pudo reconciliar la lista activa al arrancar:", e); }
   }
-  window.enviarMensajePWA = async msg => { try{ if (!/^VINCULO_/.test(String(msg?.type))) reconciliarConfigArranque(); while (pausaApi && !/^VINCULO_/.test(String(msg?.type))) await pausaApi; return await handle(msg);}catch(e){return {ok:false,error:String(e?.message||e).replace(/^Error:\s*/,"")};} };
+  window.enviarMensajePWA = async msg => {
+    try {
+      if (!/^VINCULO_/.test(String(msg?.type))) reconciliarConfigArranque();
+      // Cola exclusiva: ninguna operación pisa la configuración temporal de
+      // otra (conLista) ni dos escrituras locales/nube se cruzan. Las
+      // lecturas puras van fuera para no bloquear la pantalla.
+      if (MENSAJES_FUERA_DE_COLA.has(String(msg?.type))) return await handle(msg);
+      return await enColaGlobal(() => handle(msg));
+    } catch (e) {
+      return {ok:false,error:String(e?.message||e).replace(/^Error:\s*/,"")};
+    }
+  };
 })();

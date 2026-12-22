@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Biblioteca Drive</title>
+<meta name="description" content="Lector de PDFs (novelas, mangas y manhwas) conectado a Google Drive, con progreso sincronizado y lectura sin conexión.">
+<meta name="theme-color" content="#0a0e1a">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob: https://cdn.jsdelivr.net; img-src 'self' data: blob: https:; connect-src 'self' blob: data: https://www.googleapis.com https://*.googleusercontent.com https://frosty-mode-79db.unaxmenendez.workers.dev https://graphql.anilist.co https://api.jikan.moe https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; form-action 'self'">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="icon-192.png" sizes="192x192" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://s4.anilist.co">
+<link rel="preconnect" href="https://cdn.myanimelist.net">
+<link rel="preconnect" href="https://lh3.googleusercontent.com">
+<link rel="stylesheet" href="biblioteca.css">
+</head>
+<body>
+<header>
+  <img class="logo" src="icon-192.png" alt=""><h1>Biblioteca</h1>
+  <input id="q" data-qa="buscar" type="search" placeholder="Buscar obra o volumen" aria-label="Buscar obra o volumen" autocomplete="off">
+  <button class="ib" id="sy" data-qa="sincronizar" title="Sincronizar con Drive" aria-label="Sincronizar con Drive">⟳</button>
+  <button class="ib" id="loFiles" data-qa="anadir-archivos" title="Añadir PDFs del dispositivo" aria-label="Añadir PDFs del dispositivo">＋</button>
+  <button class="ib" id="loFolder" data-qa="anadir-carpeta" title="Añadir una carpeta de PDFs" aria-label="Añadir una carpeta de PDFs">▣</button>
+  <button class="ib" id="qaFav" data-qa="favoritos" title="Solo favoritos" aria-label="Solo favoritos" aria-pressed="false" hidden>♥</button>
+  <button class="ib" id="qaView" data-qa="vista" title="Alternar rejilla/lista" aria-label="Alternar rejilla/lista" hidden>☰</button>
+  <button class="ib" id="pz" data-qa="personalizar" title="Personalizar app" aria-label="Personalizar app">🎨</button>
+  <button class="ib" id="st" data-qa="ajustes" title="Ajustes" aria-label="Ajustes">⚙</button>
+</header>
+<span id="ss" role="status" aria-live="polite"></span>
+<nav id="filters" aria-label="Filtros de la biblioteca"></nav>
+<main id="main"><div class="empty"><h2>Cargando biblioteca…</h2></div></main>
+<div id="ctxMenu" role="menu" aria-label="Acciones" popover="manual" hidden></div>
+
+<dialog id="sheetDlg" aria-label="Ficha de la obra"></dialog>
+
+<input type="file" id="cvIn" accept="image/*" hidden>
+<input type="file" id="filesIn" accept="application/pdf,.pdf" multiple hidden>
+<input type="file" id="folderIn" accept="application/pdf,.pdf" multiple webkitdirectory directory hidden>
+<input type="file" id="backupIn" accept="application/json,.json" hidden>
+<div id="dropHint" hidden>Suelta los PDFs para añadirlos</div>
+
+<div id="reader" hidden>
+  <aside id="side" aria-label="Panel del lector">
+    <div class="sideTabs" role="tablist" aria-label="Secciones del panel">
+      <button role="tab" data-tab="thumbs" aria-selected="true">Páginas</button>
+      <button role="tab" data-tab="outline" aria-selected="false">Índice</button>
+      <button role="tab" data-tab="search" aria-selected="false">Buscar</button>
+      <button role="tab" data-tab="marks" aria-selected="false">Marcas</button>
+    </div>
+    <section id="tab-thumbs" class="sidePane"></section>
+    <section id="tab-outline" class="sidePane" hidden></section>
+    <section id="tab-search" class="sidePane" hidden>
+      <form id="searchForm">
+        <input id="searchQ" type="search" placeholder="Texto en el PDF" aria-label="Texto a buscar en el PDF" autocomplete="off">
+        <button class="chip" type="submit">Buscar</button>
+      </form>
+      <p id="searchInfo" class="sideInfo"></p>
+      <div id="searchResults"></div>
+      <button class="chip" id="pageTextBtn" type="button">Ver texto de esta página</button>
+      <pre id="pageText" hidden></pre>
+    </section>
+    <section id="tab-marks" class="sidePane" hidden></section>
+  </aside>
+  <div id="stage"><div id="pageBox"></div></div>
+  <div class="bar top" id="tb">
+    <button data-r="close" aria-label="Cerrar">←</button>
+    <button data-r="side" aria-label="Panel de páginas, índice y búsqueda" title="Panel">▤</button>
+    <button data-r="list" aria-label="Volúmenes" title="Volúmenes">Vols</button>
+    <button data-r="mark" id="markBtn" aria-label="Marcar esta página" title="Marcar página (B)">☆</button>
+    <span id="rt"></span>
+    <span class="grp"><input id="pn" type="number" min="1" inputmode="numeric" aria-label="Número de página"><span class="pt" id="pt"></span></span>
+    <span class="grp">
+      <button data-r="zout" aria-label="Alejar">−</button>
+      <span class="zl" id="zl"></span>
+      <button data-r="zin" aria-label="Acercar">+</button>
+      <button data-r="zfit" aria-label="Ajustar al ancho" title="Ajustar al ancho">↔</button>
+    </span>
+    <button data-r="prevvol" id="pv" hidden>← Vol. anterior</button>
+    <button data-r="nextvol" id="nx" hidden>Siguiente vol. →</button>
+  </div>
+  <div class="bar bot" id="bb">
+    <div class="tools">
+      <button data-r="mode"></button>
+      <button data-r="dir"></button>
+      <button data-r="fit"></button>
+      <button data-r="theme"></button>
+      <button data-r="img"></button>
+      <button data-r="fs" aria-label="Pantalla completa">⛶</button>
+    </div>
+  </div>
+</div>
+
+<dialog id="cfgd">
+  <h2>Ajustes</h2>
+
+  <h4>Google Drive</h4>
+  <p id="connInfo">Comprobando conexión…</p>
+  <div class="rw">
+    <button class="chip" id="syncNow" type="button">Sincronizar ahora</button>
+  </div>
+  <h4>Rutas de Drive</h4>
+  <div id="roots"></div>
+  <button class="chip" id="addRoot" type="button" style="margin-top:8px">+ Añadir ruta</button>
+  <p>Cada ruta es una carpeta de Drive (enlace o ID). Sus subcarpetas son obras y los PDFs de dentro, volúmenes; también se leen subcarpetas dentro de cada obra (hasta 4 niveles). La categoría de la ruta se aplica a todas sus obras y puedes cambiarla obra a obra. Quitar todas las rutas vacía la biblioteca de Drive en este dispositivo, sin borrar progreso ni PDFs locales.</p>
+  <p>Si usas la app combinada y hay que iniciar sesión en Google, el login se abre en la ventana principal (Google no lo permite dentro del panel) y al volver podrás sincronizar.</p>
+
+  <h4>Lectura</h4>
+  <label class="tg">Páginas<select id="s_mode"><option value="auto">Auto</option><option value="single">1 página</option><option value="double">2 páginas</option><option value="scroll">Scroll vertical</option></select></label>
+  <label class="tg">Ajuste<select id="s_fit"><option value="page">Página entera</option><option value="width">Ancho</option></select></label>
+  <label class="tg">Fondo del lector<select id="s_theme"><option value="0">Noche</option><option value="1">Negro</option><option value="2">Papel</option></select></label>
+  <label class="tg">Imagen<select id="s_img"><option value="normal">Normal</option><option value="invert">Invertida</option><option value="sepia">Sepia</option><option value="soft">Suave</option><option value="contrast">Más contraste</option></select></label>
+  <label class="tg">Manga de derecha a izquierda<input type="checkbox" id="s_rtl"></label>
+  <label class="tg">Portada sola en doble página<input type="checkbox" id="s_cov"></label>
+  <label class="tg">Invertir toques laterales<input type="checkbox" id="s_tap"></label>
+  <label class="tg">Mantener pantalla encendida<input type="checkbox" id="s_wake"></label>
+  <label class="tg">Abrir desde Drive sin descargar todo (experimental)<input type="checkbox" id="s_stream"></label>
+  <label class="tg">Marcar leído al llegar a la última página<input type="checkbox" id="s_auto"></label>
+  <label class="tg">Al marcar un volumen, marcar también los anteriores<input type="checkbox" id="s_casc"></label>
+  <label class="tg">Al terminar, pasar solo al siguiente volumen<input type="checkbox" id="s_autonext"></label>
+
+  <h4>Apariencia</h4>
+  <div class="rw"><button class="chip" id="pzCfg" type="button">Personalizar app</button></div>
+  <p id="prefsNote" hidden>Tema, acento y tamaño de portadas los manda «Personalizar app» (compartido con el resto de la app); el fondo del lector se sigue eligiendo aquí, en Lectura.</p>
+  <label class="tg">Tema<select id="s_app"><option value="dark">Oscuro</option><option value="black">Negro</option><option value="light">Claro</option></select></label>
+  <label class="tg">Color de acento<input type="color" id="s_ac"></label>
+  <label class="tg">Tamaño de portadas<select id="s_cw"><option value="92">Pequeñas</option><option value="110">Medianas</option><option value="140">Grandes</option></select></label>
+  <label class="tg">Orden por defecto<select id="s_sort"><option value="recent">Recientes</option><option value="name">A–Z</option><option value="progress">Progreso</option></select></label>
+  <label class="tg">Mostrar «Continuar leyendo»<input type="checkbox" id="s_cont"></label>
+  <label class="tg">Buscar portadas online automáticamente<input type="checkbox" id="s_coverauto"></label>
+
+  <h4>Datos y almacenamiento</h4>
+  <p id="stinfo">Calculando…</p>
+  <div class="rw">
+    <button class="chip" id="exportBtn" type="button">Exportar copia (JSON)</button>
+    <button class="chip" id="importBtn" type="button">Importar copia</button>
+    <button class="chip" id="clearCacheBtn" type="button">Borrar caché automática</button>
+  </div>
+  <p>La copia incluye progreso, favoritos, tipos, marcadores, ajustes y el manifiesto de PDFs locales (rutas, tamaños y hash) para re-enlazar el progreso al reimportarlos en otro dispositivo. Las portadas manuales y los PDFs se quedan en este dispositivo. Al importar puedes fusionar o reemplazar; antes se descarga una copia automática de tus datos actuales.</p>
+  <button class="chip" id="inst" type="button" style="display:none;margin-bottom:8px">Instalar app</button>
+  <p id="verInfo" style="opacity:.7"></p>
+  <div class="acts"><button class="btn" id="save" type="button">Guardar</button><button class="chip" id="cx" type="button">Cancelar</button></div>
+</dialog>
+
+<dialog id="importDlg" aria-label="Importar copia">
+  <h2>Importar copia</h2>
+  <p id="importSummary"></p>
+  <label class="tg" id="importCfgRow">Aplicar también ajustes y rutas de Drive de la copia<input type="checkbox" id="importCfg"></label>
+  <div class="acts">
+    <button class="btn" id="importMerge" type="button">Fusionar</button>
+    <button class="chip dg" id="importReplace" type="button">Reemplazar</button>
+    <button class="chip" id="importCancel" type="button">Cancelar</button>
+  </div>
+</dialog>
+
+<script src="panel-bridge.js"></script>
+<script type="module" src="biblioteca.js"></script>
+</body>
+</html>

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="es" data-tema="auto">
+<head>
+<meta charset="UTF-8" />
+<meta name="color-scheme" content="light dark" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: https://s4.anilist.co; connect-src 'self' https://graphql.anilist.co; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'" />
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f2fa" />
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0e1a" />
+<title>Descubrir y calendario</title>
+<script src="theme.js"></script>
+<link rel="stylesheet" href="descubrir.css" />
+</head>
+<body>
+<header class="cabecera">
+  <h1>Descubrir</h1>
+  <input id="buscador" type="search" placeholder="Buscar anime o manga…" aria-label="Buscar anime o manga" autocomplete="off" enterkeyhint="search" />
+  <div id="accionesRapidas">
+    <button type="button" id="btnActualizar" class="icon-btn" data-accion="actualizar" aria-label="Actualizar datos">⟳</button>
+    <button type="button" id="btnPersonalizarDesc" class="icon-btn" data-accion="personalizar" aria-label="Personalizar la app">⚙</button>
+    <button type="button" id="btnIrAnime" class="icon-btn" data-accion="anime" aria-label="Ir a mi lista de Anime" hidden>☰</button>
+    <button type="button" id="btnIrBiblioteca" class="icon-btn" data-accion="biblioteca" aria-label="Ir a Biblioteca" hidden>▣</button>
+  </div>
+</header>
+<nav id="filtros" aria-label="Filtros">
+  <button type="button" class="chip activo" data-tipo="TODO" aria-pressed="true">Todo</button>
+  <button type="button" class="chip" data-tipo="ANIME" aria-pressed="false">Anime</button>
+  <button type="button" class="chip" data-tipo="MANGA" aria-pressed="false">Manga</button>
+  <label class="genero-label" for="genero">Género</label>
+  <select id="genero"><option value="">Todos</option></select>
+</nav>
+<p id="estado" role="status" aria-live="polite"></p>
+<main id="contenido">
+  <section id="sec-calendario" data-sec="calendario" aria-labelledby="titCalendario">
+    <h2 id="titCalendario">Próximos capítulos</h2>
+    <p id="calendarioNota" class="nota-seccion" hidden></p>
+    <div id="calendario" class="calendario"><p class="vacio">Cargando tu calendario…</p></div>
+  </section>
+  <section id="sec-para-ti" data-sec="paraTi" aria-labelledby="titParaTi" hidden>
+    <h2 id="titParaTi">Para ti</h2>
+    <div id="paraTi" class="rejilla"></div>
+  </section>
+  <section id="sec-busqueda" aria-labelledby="titBusqueda" hidden>
+    <h2 id="titBusqueda">Resultados</h2>
+    <div id="busqueda" class="rejilla"></div>
+  </section>
+  <section data-sec="temporada" aria-labelledby="titTemporada"><h2 id="titTemporada">Temporada actual</h2><div id="temporada" class="rejilla"></div></section>
+  <section data-sec="proxima" aria-labelledby="titProxima"><h2 id="titProxima">Próxima temporada</h2><div id="proxima" class="rejilla"></div></section>
+  <section data-sec="tendenciasAnime" aria-labelledby="titTendAnime"><h2 id="titTendAnime">Tendencias de anime</h2><div id="tendenciasAnime" class="rejilla"></div></section>
+  <section data-sec="tendenciasManga" aria-labelledby="titTendManga"><h2 id="titTendManga">Manga y manhwa en tendencia</h2><div id="tendenciasManga" class="rejilla"></div></section>
+  <p class="creditos">Datos de AniList. Sin cuenta ni claves; solo se envían los títulos de tu lista para buscar su próximo capítulo.</p>
+</main>
+<div id="menuTarjeta" role="menu" aria-label="Acciones de la tarjeta" hidden></div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<script src="panel-bridge.js"></script>
+<script src="descubrir.js"></script>
+</body>
+</html>

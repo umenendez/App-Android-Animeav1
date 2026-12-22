@@ -787,16 +787,60 @@ async function apiSeriesPost(request, env, usuario, id) {
   if (!Array.isArray(cambios)) throw new ErrorApi(400, "Falta la lista «cambios»");
   if (cambios.length > MAX_CAMBIOS) throw new ErrorApi(413, `Máximo ${MAX_CAMBIOS} cambios por petición`);
   const ahora = Date.now();
+  // Validación completa ANTES de escribir nada: un campo que no cabe o una
+  // URL no http/https rechaza el lote entero (CAMPO_NO_REPRESENTABLE:<campo>)
+  // en vez de truncarse/descartarse en silencio y perder el dato.
+  const LIMITES = { titulo: 300, url: 2000, estado: 40, genero: 300, portada: 2000, ultimo_cap_url: 2000 };
+  const urlValida = (v) => {
+    const t = String(v ?? "").trim();
+    if (!t) return "";
+    try {
+      const d = new URL(t);
+      if ((d.protocol === "https:" || d.protocol === "http:") && !d.username && !d.password) return t;
+    } catch (_) {}
+    return null;
+  };
+  const validados = cambios.map((c) => {
+    if (!c || typeof c !== "object" || !ID_VALIDO.test(String(c.id))) throw new ErrorApi(400, "Serie con id inválido (6-64 caracteres: letras, números, - y _)");
+    const extraObj = c.extra && typeof c.extra === "object" && !Array.isArray(c.extra) ? c.extra : {};
+    if (c.borrada) return { c, extra: JSON.stringify(extraObj), nota: null, url: "", portada: "", ultimo: "" };
+    for (const [campo, max] of Object.entries(LIMITES)) {
+      const v = c[campo];
+      if (v !== undefined && v !== null && typeof v !== "string") throw new ErrorApi(400, `CAMPO_NO_REPRESENTABLE:${campo}`);
+      if (String(v ?? "").length > max) throw new ErrorApi(400, `CAMPO_NO_REPRESENTABLE:${campo}`);
+    }
+    if (!String(c.titulo ?? "").trim()) throw new ErrorApi(400, "CAMPO_NO_REPRESENTABLE:titulo");
+    const notaCruda = c.nota === null || c.nota === undefined || c.nota === "" ? null : Number(c.nota);
+    if (notaCruda !== null && (!Number.isFinite(notaCruda) || notaCruda < 0 || notaCruda > 10)) {
+      throw new ErrorApi(400, "CAMPO_NO_REPRESENTABLE:nota");
+    }
+    let url = urlValida(c.url);
+    if (url === null) {
+      // La URL interna de un grupo («group:<id>») sí se conserva tal cual.
+      if (extraObj.isGroup && /^group:[A-Za-z0-9_-]{1,100}$/.test(String(c.url).trim())) url = String(c.url).trim();
+      else throw new ErrorApi(400, "CAMPO_NO_REPRESENTABLE:url");
+    }
+    const portada = urlValida(c.portada);
+    if (portada === null) throw new ErrorApi(400, "CAMPO_NO_REPRESENTABLE:portada");
+    const ultimo = urlValida(c.ultimo_cap_url);
+    if (ultimo === null) throw new ErrorApi(400, "CAMPO_NO_REPRESENTABLE:ultimo_cap_url");
+    if (extraObj.group !== undefined && (typeof extraObj.group !== "string" || extraObj.group.length > 300)) {
+      throw new ErrorApi(400, "CAMPO_NO_REPRESENTABLE:grupo");
+    }
+    if (extraObj.anilistId !== undefined && !(Number.isInteger(extraObj.anilistId) && extraObj.anilistId > 0)) {
+      throw new ErrorApi(400, "CAMPO_NO_REPRESENTABLE:anilistId");
+    }
+    if (extraObj.groupId !== undefined && (typeof extraObj.groupId !== "string" || extraObj.groupId.length > 100)) {
+      throw new ErrorApi(400, "CAMPO_NO_REPRESENTABLE:groupId");
+    }
+    const extra = JSON.stringify(extraObj);
+    if (extra.length > 4000) throw new ErrorApi(413, "El campo extra de una serie es demasiado grande");
+    return { c, extra, nota: notaCruda, url, portada, ultimo };
+  });
   const sentencias = [];
-  for (const c of cambios) {
-    if (!c || !ID_VALIDO.test(String(c.id))) throw new ErrorApi(400, "Serie con id inválido (6-64 caracteres: letras, números, - y _)");
+  for (const { c, extra, nota, url, portada, ultimo } of validados) {
     // No se aceptan horas del futuro (un reloj mal puesto ganaría para siempre a los demás)
     const act = Math.min(Number(c.actualizado) || ahora, ahora + 60e3);
-    // Nota: null si no hay o no es un número; si lo es, se acota a 0..10
-    const notaCruda = c.nota === null || c.nota === undefined || c.nota === "" ? null : Number(c.nota);
-    const nota = notaCruda === null || !Number.isFinite(notaCruda) ? null : Math.min(10, Math.max(0, notaCruda));
-    const extra = JSON.stringify(c.extra && typeof c.extra === "object" ? c.extra : {});
-    if (extra.length > 4000) throw new ErrorApi(413, "El campo extra de una serie es demasiado grande");
     sentencias.push(env.DB.prepare(
       "INSERT INTO series (lista_id, id, titulo, url, nota, estado, genero, portada, ultimo_cap_url, extra, actualizado, servidor, borrada) " +
       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
@@ -805,8 +849,8 @@ async function apiSeriesPost(request, env, usuario, id) {
       "extra = excluded.extra, actualizado = excluded.actualizado, servidor = excluded.servidor, borrada = excluded.borrada " +
       "WHERE excluded.actualizado >= series.actualizado"
     ).bind(
-      id, String(c.id), texto(c.titulo, 300), urlHttpSegura(c.url), nota, texto(c.estado, 40), texto(c.genero, 300),
-      urlHttpSegura(c.portada), urlHttpSegura(c.ultimo_cap_url), extra, act, ahora, c.borrada ? 1 : 0
+      id, String(c.id), String(c.titulo ?? ""), url, nota, String(c.estado ?? ""), String(c.genero ?? ""),
+      portada, ultimo, extra, act, ahora, c.borrada ? 1 : 0
     ));
   }
   // Ack real por cambio: D1 devuelve meta.changes por sentencia, en orden.
@@ -1032,7 +1076,8 @@ function guionPublico() {
   aplicar();
 }
 
-function htmlListaPublica(nombre, series, origen, nonce, enlaceComparar) {
+function htmlListaPublica(nombre, seriesTodas, origen, nonce, enlaceComparar) {
+  const series = seriesTodas.filter((f) => !safeJson(f.extra).isGroup); // los grupos no son series
   const cuentas = {}, todosGeneros = new Set(), coloresNota = new Map();
   const tarjetas = series.map((f, i) => {
     cuentas[f.estado || ""] = (cuentas[f.estado || ""] || 0) + 1;
@@ -1092,7 +1137,7 @@ async function leerListaPublica(env, token) {
   ).bind(token).first();
   if (!lista) return null;
   const { results } = await env.DB.prepare(
-    "SELECT titulo, url, nota, estado, genero, portada, servidor FROM series WHERE lista_id = ? AND borrada = 0 ORDER BY titulo COLLATE NOCASE"
+    "SELECT titulo, url, nota, estado, genero, portada, extra, servidor FROM series WHERE lista_id = ? AND borrada = 0 ORDER BY titulo COLLATE NOCASE"
   ).bind(lista.id).all();
   return { nombre: lista.nombre, series: results };
 }
@@ -1119,6 +1164,7 @@ async function datosPublicos(request, env, token) {
       series: datos.series.map((f) => {
         const nota = f.nota === null || f.nota === undefined ? NaN : Number(f.nota);
         const portada = enlaceHttp(f.portada);
+        const extra = safeJson(f.extra);
         return {
           titulo: String(f.titulo || ""),
           url: enlaceHttp(f.url),
@@ -1126,6 +1172,8 @@ async function datosPublicos(request, env, token) {
           estado: String(f.estado || ""),
           generos: String(f.genero || ""),
           portada: portada.startsWith("https:") ? portada : "",
+          grupo: String(extra.group || ""),
+          esGrupo: !!extra.isGroup,
         };
       }),
     }, 200);
@@ -1138,10 +1186,13 @@ async function datosPublicos(request, env, token) {
 // Enlace para abrir la PWA y comparar: <PWA>?comparar=<enlace público>. "" si la dirección de la PWA no es https.
 const PWA_URL_POR_DEFECTO = "https://umenendez.github.io/App-Android-Animeav1/";
 function urlComparar(env, enlace) {
-  let base = String(env.PWA_URL || PWA_URL_POR_DEFECTO).trim();
-  if (!/^https:\/\//i.test(base)) return "";
-  if (!base.includes("?") && !base.endsWith("/")) base += "/";
-  return base + (base.includes("?") ? "&" : "?") + "comparar=" + encodeURIComponent(enlace);
+  try {
+    const base = new URL(String(env.PWA_URL || PWA_URL_POR_DEFECTO).trim());
+    if (base.protocol !== "https:") return "";
+    if (!base.pathname.endsWith("/")) base.pathname += "/";
+    base.searchParams.set("comparar", enlace);
+    return base.href;
+  } catch (_) { return ""; }
 }
 
 async function paginaPublica(request, env, token, url) {
@@ -1416,34 +1467,46 @@ async function pushSuscribir(request, env, url) {
   const ahora = Date.now();
   const secretoHash = await hashSecretoDispositivo(cuerpo);
   const ipHash = await hashIp(request, env);
-  const previa = await env.DB.prepare("SELECT series, secreto_hash FROM push_subs WHERE endpoint = ?").bind(sub.endpoint).first();
-  // Si ya tiene secreto, solo su dueño puede actualizarla. Si es legacy (sin
-  // secreto) y viene uno, se reclama guardando el hash en el INSERT de abajo.
-  exigirSecretoPush(previa, secretoHash);
-  if (!previa) {
-    const topeGlobal = Number(env.PUSH_MAX_SUSCRIPCIONES) > 0 ? Number(env.PUSH_MAX_SUSCRIPCIONES) : 500;
-    const topeIp = Number(env.PUSH_MAX_POR_IP) > 0 ? Number(env.PUSH_MAX_POR_IP) : 20;
-    const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM push_subs").first();
-    if (n >= topeGlobal) throw new ErrorApi(429, "Hay demasiados dispositivos con notificaciones en este Worker");
-    const { n: nIp } = await env.DB.prepare("SELECT COUNT(*) AS n FROM push_subs WHERE ip_hash = ?").bind(ipHash).first();
-    if (nIp >= topeIp) throw new ErrorApi(429, "Hay demasiados dispositivos con notificaciones desde esta red");
+  // CAS con reintento: si el cron actualizó «series» (último avisado) entre
+  // la lectura y la escritura, se relee y se recalcula en vez de pisarlo
+  // (pisarlo duplicaría avisos).
+  let previa = null, lista = [];
+  for (let intento = 0; intento < 4; intento++) {
+    previa = await env.DB.prepare("SELECT series, secreto_hash FROM push_subs WHERE endpoint = ?").bind(sub.endpoint).first();
+    // Si ya tiene secreto, solo su dueño puede actualizarla. Si es legacy (sin
+    // secreto) y viene uno, se reclama guardando el hash en la escritura.
+    exigirSecretoPush(previa, secretoHash);
+    if (!previa && intento === 0) {
+      const topeGlobal = Number(env.PUSH_MAX_SUSCRIPCIONES) > 0 ? Number(env.PUSH_MAX_SUSCRIPCIONES) : 500;
+      const topeIp = Number(env.PUSH_MAX_POR_IP) > 0 ? Number(env.PUSH_MAX_POR_IP) : 20;
+      const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM push_subs").first();
+      if (n >= topeGlobal) throw new ErrorApi(429, "Hay demasiados dispositivos con notificaciones en este Worker");
+      const { n: nIp } = await env.DB.prepare("SELECT COUNT(*) AS n FROM push_subs WHERE ip_hash = ?").bind(ipHash).first();
+      if (nIp >= topeIp) throw new ErrorApi(429, "Hay demasiados dispositivos con notificaciones desde esta red");
+    }
+    const antes = new Map(previa ? leerSeriesPush(previa.series).map((x) => [x.s, x]) : []);
+    // Las series nuevas parten del último capítulo que ya conocemos (si lo conocemos): no se avisa de lo ya publicado
+    let caps = new Map();
+    if (series.some((s) => !antes.has(s.slug))) {
+      const { results } = await env.DB.prepare("SELECT slug, maximo FROM push_caps").all();
+      caps = new Map(results.map((f) => [f.slug, f.maximo]));
+    }
+    lista = series.map((s) => ({ s: s.slug, t: s.titulo, v: s.visto, a: antes.has(s.slug) ? antes.get(s.slug).a ?? null : caps.get(s.slug) ?? null }));
+    let r;
+    if (previa) {
+      r = await env.DB.prepare(
+        "UPDATE push_subs SET p256dh = ?, auth = ?, series = ?, sincronizado = ?, fallos = 0, " +
+        "secreto_hash = COALESCE(secreto_hash, ?), ip_hash = ?, actualizado = ? WHERE endpoint = ? AND series = ?"
+      ).bind(sub.p256dh, sub.auth, JSON.stringify(lista), ahora, secretoHash, ipHash, ahora, sub.endpoint, previa.series).run();
+    } else {
+      r = await env.DB.prepare(
+        "INSERT OR IGNORE INTO push_subs (endpoint, p256dh, auth, series, creado, sincronizado, fallos, secreto_hash, ip_hash, actualizado) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)"
+      ).bind(sub.endpoint, sub.p256dh, sub.auth, JSON.stringify(lista), ahora, ahora, secretoHash, ipHash, ahora).run();
+    }
+    if (Number(r && r.meta && r.meta.changes) > 0) break;
+    if (intento === 3) throw new ErrorApi(409, "La suscripción cambió a la vez: inténtalo de nuevo");
   }
-  const antes = new Map(previa ? leerSeriesPush(previa.series).map((x) => [x.s, x]) : []);
-  // Las series nuevas parten del último capítulo que ya conocemos (si lo conocemos): no se avisa de lo ya publicado
-  let caps = new Map();
-  if (series.some((s) => !antes.has(s.slug))) {
-    const { results } = await env.DB.prepare("SELECT slug, maximo FROM push_caps").all();
-    caps = new Map(results.map((f) => [f.slug, f.maximo]));
-  }
-  const lista = series.map((s) => ({ s: s.slug, t: s.titulo, v: s.visto, a: antes.has(s.slug) ? antes.get(s.slug).a ?? null : caps.get(s.slug) ?? null }));
-  await env.DB.batch([
-    env.DB.prepare(
-      "INSERT INTO push_subs (endpoint, p256dh, auth, series, creado, sincronizado, fallos, secreto_hash, ip_hash, actualizado) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?) " +
-      "ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, series = excluded.series, sincronizado = excluded.sincronizado, fallos = 0, " +
-      "secreto_hash = COALESCE(push_subs.secreto_hash, excluded.secreto_hash), ip_hash = excluded.ip_hash, actualizado = excluded.actualizado"
-    ).bind(sub.endpoint, sub.p256dh, sub.auth, JSON.stringify(lista), ahora, ahora, secretoHash, ipHash, ahora),
-    env.DB.prepare("INSERT OR IGNORE INTO push_config (k, v) VALUES ('origen', ?)").bind(url.origin),
-  ]);
+  await env.DB.prepare("INSERT OR IGNORE INTO push_config (k, v) VALUES ('origen', ?)").bind(url.origin).run();
   return resp(request, env, { ok: true, series: lista.length, protegido: !!(secretoHash || (previa && previa.secreto_hash)) });
 }
 
@@ -1532,7 +1595,7 @@ async function revisarCapitulosNuevos(env) {
   const ahora = Date.now();
   const maxComprobar = Number(env.PUSH_MAX_COMPROBACIONES) > 0 ? Number(env.PUSH_MAX_COMPROBACIONES) : 30;
   await env.DB.prepare("DELETE FROM push_subs WHERE sincronizado < ?").bind(ahora - 90 * 86400000).run(); // dispositivos que ya no abren la app
-  const { results: filas } = await env.DB.prepare("SELECT endpoint, p256dh, auth, series, fallos FROM push_subs").all();
+  const { results: filas } = await env.DB.prepare("SELECT endpoint, p256dh, auth, series, fallos, sincronizado FROM push_subs").all();
   const subs = filas.map((f) => ({ ...f, lista: leerSeriesPush(f.series) })).filter((s) => s.lista.length);
   if (!subs.length) return { suscripciones: 0, revisadas: 0, avisos: 0 };
 
@@ -1589,10 +1652,13 @@ async function revisarCapitulosNuevos(env) {
         if (fallos >= 10) borrar = true;
       }
     }
-    if (borrar) cambios.push(env.DB.prepare("DELETE FROM push_subs WHERE endpoint = ?").bind(s.endpoint));
+    // CAS: solo si la fila sigue como se leyó; si el dispositivo se
+    // resuscribió entre medias, no se pisa su lista nueva (la próxima
+    // pasada del cron la revisará).
+    if (borrar) cambios.push(env.DB.prepare("DELETE FROM push_subs WHERE endpoint = ? AND series = ? AND sincronizado = ?").bind(s.endpoint, s.series, s.sincronizado));
     else if (cambio) {
-      cambios.push(env.DB.prepare("UPDATE push_subs SET series = ?, fallos = ?, ultimo_aviso = COALESCE(?, ultimo_aviso), actualizado = ? WHERE endpoint = ?")
-        .bind(JSON.stringify(s.lista), fallos, ultimoAviso, ahora, s.endpoint));
+      cambios.push(env.DB.prepare("UPDATE push_subs SET series = ?, fallos = ?, ultimo_aviso = COALESCE(?, ultimo_aviso), actualizado = ? WHERE endpoint = ? AND series = ? AND sincronizado = ?")
+        .bind(JSON.stringify(s.lista), fallos, ultimoAviso, ahora, s.endpoint, s.series, s.sincronizado));
     }
   }
   if (cambios.length) await env.DB.batch(cambios);

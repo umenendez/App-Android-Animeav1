@@ -105,6 +105,9 @@ const dlgEditarEl = $("dlgEditar");
 // true mientras se muestra la lista guardada y se espera la de la hoja: las filas podrían
 // haber cambiado, así que las escrituras por fila esperan a la lista actualizada.
 let refrescandoLista = false;
+let listaCargadaId = null; // lista cuyos datos hay ahora en todosLosAnimes (null = ninguna cargada)
+let cargaSeq = 0;          // generación de carga: descarta respuestas viejas
+let recargaExternaPendiente = false;
 
 // --- Indicador de sincronización ---------------------------------------------
 // Punto en la cabecera: verde = sincronizado, ámbar pulsante = hay escrituras
@@ -155,8 +158,16 @@ function pintarEstadoSync() {
 window.addEventListener("offline", () => { sinConexionSync = true; pintarEstadoSync(); });
 window.addEventListener("online", () => { sinConexionSync = false; pintarEstadoSync(); });
 
+const MENSAJES_LECTURA = new Set([
+  "GET_CONFIG", "GET_LISTAS", "GET_ANIME_LIST", "GET_CLIENT_ID", "GET_CAPITULOS",
+  "GET_FUENTES", "GET_RECUPERACION", "GET_CONFLICTOS_NUBE", "EXPORT_LISTA",
+  "EXPORT_LISTA_LOCAL", "EXPORTAR_RESPALDO", "CAP_EXISTE", "LOGIN",
+  "NUBE_ESTADO", "NUBE_LISTAR", "NUBE_MIEMBROS", "NUBE_ENLACE", "NUBE_ESPERAR_SYNC",
+  "PUSH_ESTADO", "PUSH_SINCRONIZAR", "PUSH_PRUEBA",
+]);
 async function enviarMensaje(msg) {
-  if (refrescandoLista && /^UPDATE_/.test(msg?.type || "")) return { ok: false, error: "SINCRONIZANDO" };
+  // Mientras se refresca la caché, ninguna mutación: las filas pueden cambiar.
+  if (refrescandoLista && !MENSAJES_LECTURA.has(String(msg?.type || ""))) return { ok: false, error: "SINCRONIZANDO" };
   const delegar = () => (typeof window.enviarMensajePWA === "function"
     ? window.enviarMensajePWA(msg)
     : Promise.resolve({ ok: false, error: "SIN_RESPUESTA" }));
@@ -165,7 +176,11 @@ async function enviarMensaje(msg) {
   pintarEstadoSync();
   try {
     const res = await delegar();
-    if (res?.ok) errorSyncPendiente = false;
+    if (res?.ok) {
+      errorSyncPendiente = false;
+      // Push al día tras cualquier cambio (con debounce y revalidación).
+      if (!/^PUSH_/.test(String(msg?.type || ""))) { try { sincronizarPush(); } catch (e) {} }
+    }
     else if (!/YA_EXISTE|SINCRONIZANDO/.test(String(res?.error || ""))) errorSyncPendiente = true;
     return res;
   } catch (e) {
@@ -177,6 +192,85 @@ async function enviarMensaje(msg) {
   }
 }
 pintarEstadoSync();
+
+// --- Cambios de otra pestaña y recarga suave -----------------------------------
+// pwa-api.js avisa con «anime:datos-externos» (BroadcastChannel/storage) y
+// Descubrir/panel-bridge puede pedir «anime:recargar-suave» tras añadir una
+// serie, en vez de recargar la página. Nunca se pisa una edición en curso:
+// la recarga queda pendiente hasta cerrar el diálogo o soltar el campo.
+let tmrRecargaExterna = null;
+function edicionEnCurso() {
+  try {
+    if (document.querySelector("dialog[open]")) return true;
+    const a = document.activeElement;
+    if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName)) return true;
+    if (typeof seleccionMover !== "undefined" && seleccionMover.size) return true;
+    if (seleccionAgrupar.size) return true;
+    if (typeof importandoEnActiva !== "undefined" && importandoEnActiva) return true;
+    if (typeof moviendoSerie !== "undefined" && moviendoSerie) return true;
+  } catch (e) {}
+  return false;
+}
+function programarRecargaSuave(motivo) {
+  clearTimeout(tmrRecargaExterna);
+  tmrRecargaExterna = setTimeout(() => {
+    if (edicionEnCurso()) {
+      if (!recargaExternaPendiente) toast("La lista cambió en otra pestaña: se recargará al terminar lo que estás haciendo.", 3500);
+      recargaExternaPendiente = true;
+      return;
+    }
+    recargaExternaPendiente = false;
+    cargar({ sinSync: true });
+  }, 400);
+}
+window.addEventListener("anime:datos-externos", () => programarRecargaSuave("externo"));
+window.addEventListener("anime:recargar-suave", () => programarRecargaSuave("suave"));
+document.addEventListener("focusout", () => { if (recargaExternaPendiente) programarRecargaSuave("pendiente"); });
+document.addEventListener("close", () => { if (recargaExternaPendiente) programarRecargaSuave("pendiente"); }, true);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && recargaExternaPendiente) programarRecargaSuave("pendiente");
+});
+
+// --- Recuperación de datos corruptos -------------------------------------------
+// Si pwa-api.js detecta datos corruptos no los sobrescribe: aquí se ofrece
+// descargar la copia cruda y restaurar el respaldo si es válido.
+function descargarTexto(nombreArchivo, texto) {
+  const blob = new Blob([texto], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = el("a", { href: url, download: nombreArchivo });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+function mostrarRecuperacion(recuperacion) {
+  const rec = Array.isArray(recuperacion) ? recuperacion : [];
+  if (!rec.length || typeof syncEl === "undefined" || !syncEl) return false;
+  syncEl.innerHTML = "";
+  syncEl.append(el("span", { textContent: "Hay datos dañados en este dispositivo y están en modo solo lectura (no se han sobrescrito). Descarga la copia cruda o restaura el respaldo si es válido." }));
+  for (const item of rec) {
+    const descargar = el("button", { className: "btn-mini", type: "button", textContent: `Descargar copia (${item.clave})` });
+    descargar.addEventListener("click", async () => {
+      const r = await enviarMensaje({ type: "EXPORTAR_RESPALDO", clave: item.clave });
+      if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); return; }
+      descargarTexto("respaldo-" + String(item.clave).replace(/[^a-z0-9_-]+/gi, "_") + ".json", r.contenido);
+    });
+    syncEl.append(descargar);
+    if (item.respaldoValido && item.respaldoClave) {
+      const restaurar = el("button", { className: "btn-mini", type: "button", textContent: "Restaurar respaldo válido" });
+      restaurar.addEventListener("click", async () => {
+        if (!confirm("Se sustituirá el dato dañado por el respaldo válido guardado. ¿Continuar?")) return;
+        const r = await enviarMensaje({ type: "RESTAURAR_RESPALDO", clave: item.respaldoClave });
+        if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); return; }
+        toast("Respaldo restaurado");
+        cargar();
+      });
+      syncEl.append(restaurar);
+    }
+  }
+  syncEl.hidden = false;
+  return true;
+}
 
 function el(tag, props = {}, ...hijos) {
   const n = document.createElement(tag);
@@ -303,6 +397,711 @@ function aplicarTema(modo) {
 }
 aplicarTema(document.documentElement.dataset.tema || "auto");
 
+// --- Personalización compartida de la app (carcasa) ---------------------------
+// Preferencias comunes a los tres paneles, guardadas por la carcasa en
+// localStorage["animeBibliotecaPrefsV1"] y empujadas en vivo por postMessage
+// {source:"anime-biblioteca", type:"personalizacion", prefs}, por el evento
+// "storage" y por BroadcastChannel. Este panel solo LEE: nunca escribe esa
+// clave ni toca datos/sync. Si no existe o está corrupta se usan los valores
+// AnimeAV1 de siempre (Aurora compacta, acento carmesí, rejilla).
+// El lector es tolerante con el esquema: acepta alias razonables de claves y
+// valores (tema/theme, vista/layout, portadas.anime/tamanoPortadas.anime,
+// accionesRapidas.anime como array de ids o de {id,visible}, menus.anime como
+// mapa de interruptores o array de ids activos, atajos como mapa
+// acción -> "ctrl+shift+p") y descarta lo que no entiende sin romper nada.
+// Solo los campos presentes en prefs pisan los ajustes locales de Opciones;
+// lo no definido sigue mandando el ajuste local de este panel.
+
+/*__PREFS_PURE_START__*/
+const PREFS_CLAVE = "animeBibliotecaPrefsV1";
+const ACCIONES_RAPIDAS_DEFECTO = ["agregar", "listas", "edicion", "posicionar", "agrupar", "estadisticas", "opciones"];
+const ACCIONES_RAPIDAS_CONOCIDAS = [...ACCIONES_RAPIDAS_DEFECTO, "personalizar"];
+const MENU_SERIE_IDS = ["abrir", "siguiente", "ultimo", "editar", "generos", "estado", "mover", "agrupar", "copiar-enlace", "eliminar"];
+const MENU_COLECCION_IDS = ["abrir", "editar-contenido", "copiar-nombre", "desagrupar"];
+const ATAJOS_DEFECTO = {
+  anterior: "ctrl+arrowleft", siguiente: "ctrl+arrowright", personalizacion: "ctrl+,",
+  buscar: null, agregar: null, listas: null, edicion: null, agrupar: null,
+  posicionar: null, estadisticas: null, opciones: null, pendientes: null, vista: null,
+};
+const prefsEsObjeto = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const prefsTexto = (v) => String(v ?? "").normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase().trim();
+const prefsClave = (v) => prefsTexto(v).replace(/[^a-z0-9]+/g, "");
+// Busca una clave sin importar mayúsculas, acentos ni guiones/guiones bajos.
+function prefsValor(obj, ...nombres) {
+  if (!prefsEsObjeto(obj)) return undefined;
+  const buscadas = new Set(nombres.map(prefsClave));
+  for (const k of Object.keys(obj)) if (buscadas.has(prefsClave(k))) return obj[k];
+  return undefined;
+}
+function prefsSeccion(obj, ...nombres) {
+  const v = prefsValor(obj, ...nombres);
+  return prefsEsObjeto(v) ? v : undefined;
+}
+// Un valor puede venir global o por panel ({anime: …, biblioteca: …}):
+// para este panel manda la rama "anime" si existe.
+function prefsValorPanel(v) {
+  if (!prefsEsObjeto(v)) return v;
+  const anime = prefsValor(v, "anime");
+  return anime !== undefined ? anime : v;
+}
+const prefsPrimero = (...vals) => vals.find((v) => v !== undefined && v !== null && v !== "");
+const prefsNumero = (v, min, max) => {
+  const n = typeof v === "string" ? parseFloat(v.replace(",", ".")) : Number(v);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : null;
+};
+
+// Nombres del esquema compartido (theme.js ACENTOS, con variante clara y
+// oscura verificada) más alias tolerados. "rojo" es la identidad AnimeAV1:
+// en este panel conserva el degradado Aurora en vez de un rojo plano.
+const PREFS_ACENTOS_ESQUEMA = {
+  rojo: { claro: "#b91c1c", oscuro: "#ff8a8a", relleno: "#b91c1c" },
+  azul: { claro: "#1d4ed8", oscuro: "#93c5fd", relleno: "#1d4ed8" },
+  verde: { claro: "#15803d", oscuro: "#6ee7a0", relleno: "#15803d" },
+  morado: { claro: "#7e22ce", oscuro: "#d8b4fe", relleno: "#7e22ce" },
+  naranja: { claro: "#c2410c", oscuro: "#fdba74", relleno: "#c2410c" },
+};
+const PREFS_COLORES = {
+  rojo: "#b91c1c", carmesi: "#be123c", rosa: "#db2777", violeta: "#7c3aed", morado: "#7e22ce",
+  azul: "#1d4ed8", turquesa: "#0d9488", verde: "#15803d", naranja: "#c2410c",
+  dorado: "#d97706", amarillo: "#d97706", gris: "#64748b",
+};
+function normalizarColorPrefs(v) {
+  if (typeof v !== "string") return null;
+  const s = v.trim().toLowerCase();
+  if (PREFS_COLORES[prefsTexto(s)]) return PREFS_COLORES[prefsTexto(s)];
+  const hex = s.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/);
+  if (hex) {
+    const h = hex[1];
+    return "#" + (h.length === 3 ? [...h].map((c) => c + c).join("") : h);
+  }
+  const rgb = s.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/);
+  if (rgb) return "#" + rgb.slice(1).map((n) => Math.min(255, Number(n)).toString(16).padStart(2, "0")).join("");
+  return null;
+}
+// Deriva acento/acento-2/acento-3 y el degradado desde un solo color,
+// girando el tono como hace Aurora (carmesí -> rosa -> violeta) y acotando
+// la luminosidad para que el acento se lea como texto y el blanco sobre el
+// degradado contraste también con acentos claros.
+function derivarAcentosPrefs(hex) {
+  const base = normalizarColorPrefs(hex);
+  if (!base) return null;
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(base.slice(i, i + 2), 16) / 255);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+  let h = 0;
+  if (d) {
+    if (max === r) h = ((g - b) / d) % 6;
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    h = (h * 60 + 360) % 360;
+  }
+  const l = (max + min) / 2;
+  const s = d === 0 ? 0 : d / (1 - Math.abs(2 * l - 1));
+  const aHex = (hh, ss, ll) => {
+    const c = (1 - Math.abs(2 * ll - 1)) * ss, x = c * (1 - Math.abs(((hh / 60) % 2) - 1)), m = ll - c / 2;
+    const rgb = hh < 60 ? [c, x, 0] : hh < 120 ? [x, c, 0] : hh < 180 ? [0, c, x]
+      : hh < 240 ? [0, x, c] : hh < 300 ? [x, 0, c] : [c, 0, x];
+    return "#" + rgb.map((v) => Math.round((v + m) * 255).toString(16).padStart(2, "0")).join("");
+  };
+  const acotar = (ll, lo, hi) => Math.min(hi, Math.max(lo, ll));
+  return {
+    acento: aHex(h, s, acotar(l, 0.34, 0.6)),
+    acento2: aHex((h + 30) % 360, s, acotar(l + 0.04, 0.38, 0.62)),
+    acento3: aHex((h + 62) % 360, s, acotar(l + 0.08, 0.4, 0.64)),
+    grad: [aHex(h, s, acotar(l * 0.78, 0.22, 0.42)), aHex((h + 30) % 360, s, acotar(l * 0.85, 0.24, 0.44)),
+      aHex((h + 62) % 360, s, acotar(l * 0.9, 0.26, 0.46))],
+  };
+}
+
+const PREFS_ALIAS_ACCION = {
+  anadir: "agregar", add: "agregar", nuevo: "agregar", "agregar-anime": "agregar",
+  "mis-listas": "listas", lista: "listas", editar: "edicion", "modo-edicion": "edicion",
+  posicionador: "posicionar", ranking: "posicionar", grupos: "agrupar", "crear-grupos": "agrupar",
+  stats: "estadisticas", ajustes: "opciones", herramientas: "opciones", configuracion: "opciones",
+  personalizacion: "personalizar", "personalizar-app": "personalizar", apariencia: "personalizar",
+};
+const prefsId = (v) => prefsTexto(v).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+function normalizarAccionesRapidas(bruto) {
+  const entrada = prefsValorPanel(bruto);
+  if (entrada === undefined || entrada === null) return { ids: [...ACCIONES_RAPIDAS_DEFECTO], explicitas: false };
+  let lista = null;
+  if (Array.isArray(entrada)) {
+    lista = [];
+    for (const item of entrada) {
+      if (typeof item === "string") lista.push(item);
+      else if (prefsEsObjeto(item)) {
+        const visible = prefsPrimero(prefsValor(item, "visible", "activa", "activo", "mostrar", "enabled"));
+        if (visible === false) continue;
+        const id = prefsPrimero(prefsValor(item, "id", "accion", "action", "nombre"));
+        if (typeof id === "string") lista.push(id);
+      }
+    }
+  } else if (prefsEsObjeto(entrada)) {
+    // Mapa de interruptores {agregar:true, listas:false, orden:[…]}
+    const orden = prefsValor(entrada, "orden", "order");
+    const base = Array.isArray(orden) ? orden.filter((x) => typeof x === "string") : [...ACCIONES_RAPIDAS_CONOCIDAS];
+    lista = base.filter((id) => {
+      const canon = PREFS_ALIAS_ACCION[prefsId(id)] || prefsId(id);
+      const v = prefsValor(entrada, id, canon);
+      return v === undefined ? Array.isArray(orden) : !!v && prefsValor(v, "visible", "activo") !== false;
+    });
+    if (!Array.isArray(orden)) lista = lista.filter((id) => ACCIONES_RAPIDAS_DEFECTO.includes(PREFS_ALIAS_ACCION[prefsId(id)] || prefsId(id))
+      || prefsValor(entrada, id) === true);
+  }
+  if (!lista) return { ids: [...ACCIONES_RAPIDAS_DEFECTO], explicitas: false };
+  const ids = [];
+  for (const brutoId of lista) {
+    const id = PREFS_ALIAS_ACCION[prefsId(brutoId)] || prefsId(brutoId);
+    if (ACCIONES_RAPIDAS_CONOCIDAS.includes(id) && !ids.includes(id)) ids.push(id);
+  }
+  // Array presente pero sin ningún id conocido: se trata como corrupto.
+  if (!ids.length && lista.length) return { ids: [...ACCIONES_RAPIDAS_DEFECTO], explicitas: false };
+  // Nunca dejar la cabecera sin salida: Opciones (o Personalizar) siempre
+  // queda visible, aunque prefs pida ocultar todo lo demás.
+  if (!ids.includes("opciones") && !ids.includes("personalizar")) ids.push("opciones");
+  return { ids, explicitas: true };
+}
+
+const PREFS_ALIAS_MENU = {
+  "abrir-ficha": "abrir", ver: "abrir", ficha: "abrir", "siguiente-capitulo": "siguiente",
+  "ultimo-capitulo": "ultimo", "editar-serie": "editar", genero: "generos",
+  "cambiar-estado": "estado", "marcar-visto": "estado", "marcar-viendo": "estado",
+  "mover-a-otra-lista": "mover", "crear-grupo": "agrupar", "agrupar-con-otras": "agrupar",
+  copiar: "copiar-enlace", "anadir-quitar-series": "editar-contenido", contenido: "editar-contenido",
+  miembros: "editar-contenido", "deshacer-grupo": "desagrupar", "eliminar-grupo": "desagrupar",
+};
+function prefsIdMenu(v, tipo) {
+  let id = PREFS_ALIAS_MENU[prefsId(v)] || prefsId(v);
+  if (tipo === "coleccion" && (id === "copiar-enlace" || id === "eliminar")) id = id === "eliminar" ? "desagrupar" : "copiar-nombre";
+  if (tipo === "coleccion" && id === "editar") id = "editar-contenido";
+  return id;
+}
+function normalizarMenus(bruto) {
+  const menus = { activado: true, serie: {}, coleccion: {}, ordenSerie: null, ordenColeccion: null };
+  const entrada = prefsValorPanel(bruto);
+  if (entrada === undefined || entrada === null) return menus;
+  if (entrada === false) { menus.activado = false; return menus; }
+  const aplicarLista = (tipo, lista) => {
+    const conocidos = tipo === "serie" ? MENU_SERIE_IDS : MENU_COLECCION_IDS;
+    const ids = [];
+    for (const x of lista) {
+      const id = prefsIdMenu(typeof x === "string" ? x : prefsValor(x, "id", "accion"), tipo);
+      if (conocidos.includes(id) && !ids.includes(id)) ids.push(id);
+    }
+    if (!ids.length) return;
+    conocidos.forEach((id) => { menus[tipo][id] = ids.includes(id); });
+    menus[tipo === "serie" ? "ordenSerie" : "ordenColeccion"] = ids;
+  };
+  const aplicarMapa = (tipo, mapa) => {
+    if (!prefsEsObjeto(mapa)) return;
+    const conocidos = tipo === "serie" ? MENU_SERIE_IDS : MENU_COLECCION_IDS;
+    for (const k of Object.keys(mapa)) {
+      const id = prefsIdMenu(k, tipo);
+      if (!conocidos.includes(id)) continue;
+      const v = mapa[k];
+      menus[tipo][id] = prefsEsObjeto(v) ? prefsValor(v, "visible", "activo", "mostrar") !== false : !!v;
+    }
+    const orden = prefsValor(mapa, "orden", "order");
+    if (Array.isArray(orden)) {
+      const ids = orden.map((x) => prefsIdMenu(x, tipo)).filter((id) => conocidos.includes(id));
+      if (ids.length) menus[tipo === "serie" ? "ordenSerie" : "ordenColeccion"] = [...new Set(ids)];
+    }
+  };
+  if (Array.isArray(entrada)) { aplicarLista("serie", entrada); aplicarLista("coleccion", entrada); return menus; }
+  if (!prefsEsObjeto(entrada)) return menus;
+  if (prefsValor(entrada, "activado", "habilitado", "enabled") === false) menus.activado = false;
+  // Esquema compartido: menus.contextual apaga el menú entero y
+  // menus.copiar la acción de copiar (enlace en series, nombre en grupos).
+  if (prefsValor(entrada, "contextual") === false) menus.activado = false;
+  if (prefsValor(entrada, "copiar") === false) {
+    menus.serie["copiar-enlace"] = false;
+    menus.coleccion["copiar-nombre"] = false;
+  }
+  const serie = prefsValor(entrada, "serie", "series");
+  const coleccion = prefsValor(entrada, "coleccion", "colecciones", "grupo", "grupos");
+  if (Array.isArray(serie)) aplicarLista("serie", serie); else aplicarMapa("serie", serie);
+  if (Array.isArray(coleccion)) aplicarLista("coleccion", coleccion); else aplicarMapa("coleccion", coleccion);
+  if (serie === undefined && coleccion === undefined) { aplicarMapa("serie", entrada); aplicarMapa("coleccion", entrada); }
+  const ordenRaiz = prefsValor(entrada, "orden", "order");
+  if (Array.isArray(ordenRaiz)) {
+    for (const tipo of ["serie", "coleccion"]) {
+      const clave = tipo === "serie" ? "ordenSerie" : "ordenColeccion";
+      if (menus[clave]) continue;
+      const conocidos = tipo === "serie" ? MENU_SERIE_IDS : MENU_COLECCION_IDS;
+      const ids = [...new Set(ordenRaiz.map((x) => prefsIdMenu(x, tipo)).filter((id) => conocidos.includes(id)))];
+      if (ids.length) menus[clave] = ids;
+    }
+  }
+  return menus;
+}
+// Acciones del menú que se enseñan: las disponibles en ese contexto, menos
+// las desactivadas en prefs, en el orden pedido. Abrir/Editar son críticas
+// y no se pueden quitar del menú (quedan como alternativa siempre).
+function idsMenuVisibles(tipo, menus, disponibles) {
+  const forzadas = tipo === "serie" ? ["abrir", "editar"] : ["abrir"];
+  const orden = (tipo === "serie" ? menus?.ordenSerie : menus?.ordenColeccion) || [];
+  const pos = (id) => { const i = orden.indexOf(id); return i < 0 ? 1e6 : i; };
+  return disponibles
+    .filter((id) => forzadas.includes(id) || menus?.[tipo]?.[id] !== false)
+    .sort((a, b) => pos(a) - pos(b) || disponibles.indexOf(a) - disponibles.indexOf(b));
+}
+
+const PREFS_TECLAS = {
+  izquierda: "arrowleft", left: "arrowleft", "←": "arrowleft", derecha: "arrowright", right: "arrowright", "→": "arrowright",
+  arriba: "arrowup", up: "arrowup", "↑": "arrowup", abajo: "arrowdown", down: "arrowdown", "↓": "arrowdown",
+  esc: "escape", intro: "enter", retorno: "enter", espacio: "space", " ": "space",
+  suprimir: "delete", borrar: "backspace", inicio: "home", fin: "end",
+  "repag": "pageup", "avpag": "pagedown", coma: ",", punto: ".",
+};
+const PREFS_SHIFT_SIMBOLO = { "/": "?", ",": "<", ".": ">", ";": ":", "'": '"', "[": "{", "]": "}", "\\": "|", "-": "_", "=": "+", "`": "~",
+  "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^", "7": "&", "8": "*", "9": "(", "0": ")" };
+// "Ctrl+Shift+P" -> "ctrl+shift+p"; devuelve null si no es un combo válido.
+function normalizarCombo(bruto) {
+  if (prefsEsObjeto(bruto)) bruto = prefsPrimero(prefsValor(bruto, "combo", "tecla", "atajo", "key", "shortcut"));
+  if (typeof bruto !== "string") return null;
+  const partes = bruto.split("+").map((p) => p.trim()).filter(Boolean);
+  if (!partes.length) return null;
+  const mods = new Set();
+  let tecla = null;
+  for (const parte of partes) {
+    const p = prefsTexto(parte);
+    if (["ctrl", "control"].includes(p)) mods.add("ctrl");
+    else if (["alt", "option", "opcion"].includes(p)) mods.add("alt");
+    else if (["shift", "mayus", "mayusculas"].includes(p)) mods.add("shift");
+    else if (["meta", "cmd", "command", "win", "super"].includes(p)) mods.add("meta");
+    else if (p === "mod") mods.add("mod");
+    else if (tecla === null) tecla = PREFS_TECLAS[p] || p;
+    else return null; // dos teclas: no es un combo
+  }
+  if (!tecla || ["ctrl", "alt", "shift", "meta", "mod"].includes(tecla)) return null;
+  if (tecla.length === 1 && !"abcdefghijklmnopqrstuvwxyz0123456789,./;'[]\\-=`?!@#$%^&*()_+{}|:\"<>~".includes(tecla)) return null;
+  if (tecla.length > 1 && !/^(arrow(left|right|up|down)|escape|enter|space|tab|delete|backspace|home|end|pageup|pagedown|f\d{1,2})$/.test(tecla)) return null;
+  if (mods.has("shift") && PREFS_SHIFT_SIMBOLO[tecla]) { tecla = PREFS_SHIFT_SIMBOLO[tecla]; mods.delete("shift"); }
+  if (mods.has("mod")) { mods.delete("ctrl"); mods.delete("meta"); }
+  const orden = ["ctrl", "alt", "shift", "meta", "mod"].filter((m) => mods.has(m));
+  return [...orden, tecla].join("+");
+}
+function comboDeEvento(e) {
+  if (!e || typeof e.key !== "string") return null;
+  let tecla = e.key === " " ? "space" : e.key.toLowerCase();
+  if (["control", "alt", "shift", "meta", "dead"].includes(tecla)) return null;
+  const mods = [];
+  if (e.ctrlKey) mods.push("ctrl");
+  if (e.altKey) mods.push("alt");
+  // En símbolos con shift (?, <, !…) la tecla ya lleva el shift puesto.
+  if (e.shiftKey && !Object.values(PREFS_SHIFT_SIMBOLO).includes(tecla)) mods.push("shift");
+  if (e.metaKey) mods.push("meta");
+  return [...mods, tecla].join("+");
+}
+const PREFS_ALIAS_ATAJO = {
+  prev: "anterior", "panel-anterior": "anterior", next: "siguiente", "panel-siguiente": "siguiente",
+  personalizar: "personalizacion", "personalizar-app": "personalizacion", busqueda: "buscar",
+  anadir: "agregar", "mis-listas": "listas", editar: "edicion", "modo-edicion": "edicion",
+  grupos: "agrupar", posicionador: "posicionar", stats: "estadisticas",
+  ajustes: "opciones", herramientas: "opciones", "alternar-vista": "vista",
+};
+function normalizarAtajos(bruto) {
+  const atajos = { ...ATAJOS_DEFECTO };
+  let entrada = bruto;
+  if (prefsEsObjeto(entrada)) {
+    const global = prefsSeccion(entrada, "global", "general", "todos");
+    const anime = prefsSeccion(entrada, "anime");
+    if (global || anime) entrada = { ...(global || {}), ...(anime || {}) };
+  }
+  const pares = [];
+  if (Array.isArray(entrada)) {
+    for (const item of entrada) {
+      if (!prefsEsObjeto(item)) continue;
+      const accion = prefsPrimero(prefsValor(item, "accion", "action", "id", "nombre"));
+      const combo = prefsPrimero(prefsValor(item, "combo", "tecla", "atajo", "key", "shortcut"));
+      if (typeof accion === "string") pares.push([accion, combo]);
+    }
+  } else if (prefsEsObjeto(entrada)) {
+    for (const k of Object.keys(entrada)) pares.push([k, entrada[k]]);
+  } else return atajos;
+  for (const [nombre, valor] of pares) {
+    const accion = PREFS_ALIAS_ATAJO[prefsId(nombre)] || prefsId(nombre);
+    if (!(accion in ATAJOS_DEFECTO)) continue;
+    const desactivado = valor === false || valor === null || valor === ""
+      || (typeof valor === "string" && ["ninguno", "sin-atajo", "desactivado", "off", "none"].includes(prefsId(valor)));
+    if (desactivado) { atajos[accion] = null; continue; }
+    const combo = normalizarCombo(valor);
+    if (combo) atajos[accion] = combo; // inválido: se conserva el de por defecto
+  }
+  return atajos;
+}
+// Si dos acciones comparten combo gana la primera por prioridad y el resto
+// queda registrado como conflicto (no se ejecutan dos cosas con una tecla).
+function resolverAtajos(atajos) {
+  const prioridad = ["anterior", "siguiente", "personalizacion", "buscar", "agregar", "listas",
+    "edicion", "agrupar", "posicionar", "estadisticas", "opciones", "pendientes", "vista"];
+  const porCombo = {}, conflictos = [];
+  for (const accion of prioridad) {
+    const combo = atajos?.[accion];
+    if (!combo) continue;
+    if (porCombo[combo]) conflictos.push({ combo, accion: porCombo[combo], descartada: accion });
+    else porCombo[combo] = accion;
+    // "mod+x" también responde a ctrl+x y meta+x.
+    if (combo.startsWith("mod+")) {
+      for (const variante of ["ctrl+" + combo.slice(4), "meta+" + combo.slice(4)]) {
+        if (!porCombo[variante]) porCombo[variante] = accion;
+      }
+    }
+  }
+  return { porCombo, conflictos };
+}
+
+function normalizarPrefs(bruto) {
+  const prefs = {
+    tema: null, acento: null, acentoNombre: null, acento2: null, acento3: null,
+    densidad: "compacta", densidadExplicita: false, teclado: true,
+    layout: null, portadas: null, columnas: null, espacio: null,
+    radio: null, sombra: null, borde: null, bordeColor: null,
+    accionesRapidas: [...ACCIONES_RAPIDAS_DEFECTO], accionesExplicitas: false,
+    menus: normalizarMenus(undefined), atajos: { ...ATAJOS_DEFECTO },
+  };
+  let raiz = bruto;
+  if (typeof raiz === "string") { try { raiz = JSON.parse(raiz); } catch (e) { raiz = null; } }
+  if (!prefsEsObjeto(raiz)) return prefs;
+  if (prefsEsObjeto(raiz.prefs)) raiz = { ...raiz, ...raiz.prefs };
+  const apariencia = prefsSeccion(raiz, "apariencia", "appearance", "diseno", "temaVisual") || {};
+  const tarjetas = prefsSeccion(raiz, "tarjetas", "tarjeta", "cards", "card")
+    || prefsSeccion(apariencia, "tarjetas", "cards") || {};
+  // Rama canónica paneles.anime (theme.js) sobre la sección antigua
+  // anime.*: layout/columnas/acciones/menus/atajos salen de ahí.
+  const seccionAnime = { ...(prefsSeccion(raiz, "anime") || {}),
+    ...(prefsSeccion(prefsSeccion(raiz, "paneles") || {}, "anime") || {}) };
+  const buscar = (...nombres) => prefsPrimero(
+    prefsValor(seccionAnime, ...nombres), prefsValor(raiz, ...nombres), prefsValor(apariencia, ...nombres));
+
+  const temaBruto = prefsTexto(prefsValorPanel(buscar("tema", "theme", "modoTema", "modo")));
+  prefs.tema = { auto: "auto", automatico: "auto", sistema: "auto", light: "light", claro: "light",
+    dark: "dark", oscuro: "dark", noche: "dark" }[temaBruto] || null;
+
+  const acentoBruto = prefsValorPanel(buscar("acento", "accent", "colorAcento", "acentoPrincipal", "color"));
+  const acentoValor = prefsEsObjeto(acentoBruto)
+    ? prefsPrimero(prefsValor(acentoBruto, "principal", "primario", "base", "color")) : acentoBruto;
+  if (typeof acentoValor === "string" && PREFS_ACENTOS_ESQUEMA[prefsTexto(acentoValor)]) {
+    prefs.acentoNombre = prefsTexto(acentoValor);
+  }
+  prefs.acento = normalizarColorPrefs(acentoValor);
+  prefs.acento2 = normalizarColorPrefs(prefsPrimero(
+    prefsValor(raiz, "acento2", "acentoSecundario"), prefsEsObjeto(acentoBruto) ? prefsValor(acentoBruto, "secundario", "acento2") : undefined));
+  prefs.acento3 = normalizarColorPrefs(prefsPrimero(
+    prefsValor(raiz, "acento3", "acentoTerciario"), prefsEsObjeto(acentoBruto) ? prefsValor(acentoBruto, "terciario", "acento3") : undefined));
+
+  const densidadBruta = prefsValorPanel(buscar("densidad", "density"));
+  const densidadTxt = prefsTexto(densidadBruta);
+  if (["compacta", "compacto", "compact"].includes(densidadTxt)) { prefs.densidad = "compacta"; prefs.densidadExplicita = true; }
+  else if (["comoda", "comodo", "comfortable", "normal", "amplia", "espaciosa", "relajada"].includes(densidadTxt)) {
+    prefs.densidad = "comoda"; prefs.densidadExplicita = true;
+  } else if (prefsValor(raiz, "compacto") === true) { prefs.densidad = "compacta"; prefs.densidadExplicita = true; }
+
+  const layoutTxt = prefsTexto(prefsValorPanel(prefsPrimero(
+    prefsValor(seccionAnime, "layout", "vista", "diseno"),
+    prefsValor(raiz, "layouts", "layoutAnime", "vistaAnime", "layout", "vista"),
+    prefsValor(apariencia, "layout", "vista"))));
+  if (["rejilla", "cuadricula", "grid", "mosaico"].includes(layoutTxt)) prefs.layout = "rejilla";
+  else if (["lista", "list", "filas"].includes(layoutTxt)) prefs.layout = "lista";
+
+  let portadasBruto = prefsValorPanel(prefsPrimero(
+    prefsValor(seccionAnime, "portadas", "tamanoPortadas", "tamanoPortada", "portada"),
+    prefsValor(raiz, "portadas", "tamanoPortadas", "tamanoPortadaAnime", "portadaAnime"),
+    prefsValor(apariencia, "portadas", "tamanoPortadas")));
+  if (prefsEsObjeto(portadasBruto)) {
+    portadasBruto = prefsPrimero(prefsValor(portadasBruto, "tamano", "ancho", "size", "valor", "px", "anime"));
+  }
+  const portadasTxt = prefsTexto(portadasBruto).replace(/[\s_]+/g, "-");
+  const tamanosPortada = { "muy-pequena": 92, pequena: 112, s: 112, mediana: 155, media: 155, normal: 155, m: 155,
+    grande: 185, l: 185, "muy-grande": 220, xl: 220 };
+  if (tamanosPortada[portadasTxt] !== undefined) {
+    // El tamaño por defecto no pisa el ajuste local de tamaño de cards.
+    prefs.portadas = tamanosPortada[portadasTxt] === 155 ? null : tamanosPortada[portadasTxt];
+  } else {
+    const n = typeof portadasBruto === "string" ? parseFloat(portadasBruto.replace(",", ".")) : Number(portadasBruto);
+    if (Number.isFinite(n) && n > 0 && n <= 2) {
+      // Esquema compartido: portadas.anime es una escala (0.7-1.5, 1 = de
+      // siempre) sobre el ancho base de card, no píxeles.
+      prefs.portadas = n === 1 ? null : Math.round(Math.min(240, Math.max(84, 155 * n)));
+    } else {
+      const px = prefsNumero(portadasBruto, 84, 240);
+      prefs.portadas = px === null || Math.round(px) === 155 ? null : Math.round(px);
+    }
+  }
+
+  const columnasBruto = prefsValorPanel(prefsPrimero(
+    prefsValor(seccionAnime, "columnas", "cols"), prefsValor(raiz, "columnas", "columnasAnime", "cols")));
+  if (["auto", "automatico", "automaticas"].includes(prefsTexto(columnasBruto))) prefs.columnas = 0; // 0 = automático explícito
+  else {
+    const n = prefsNumero(columnasBruto, 1, 8);
+    if (n !== null) prefs.columnas = Math.round(n);
+  }
+  const espacioBruto = prefsValorPanel(prefsPrimero(
+    prefsValor(seccionAnime, "espacio", "separacion", "gap"), prefsValor(raiz, "espacio", "separacion", "gap")));
+  const espacio = prefsNumero(espacioBruto, 0, 32);
+  if (espacio !== null) prefs.espacio = Math.round(espacio);
+
+  const radioBruto = prefsPrimero(prefsValor(tarjetas, "radio", "borderRadius", "esquinas"),
+    prefsValor(raiz, "radioTarjetas", "radio"), prefsValor(apariencia, "radio"));
+  const radioTxt = prefsTexto(radioBruto).replace(/[\s_]+/g, "-");
+  const radios = { ninguno: 0, "sin-radio": 0, cuadrado: 0, pequeno: 8, normal: 13, medio: 13, grande: 20, "muy-grande": 28, redondeado: 28 };
+  prefs.radio = radios[radioTxt] ?? prefsNumero(radioBruto, 0, 32);
+  if (prefs.radio !== null) prefs.radio = Math.round(prefs.radio);
+
+  const sombraBruta = prefsPrimero(prefsValor(tarjetas, "sombra", "shadow"),
+    prefsValor(raiz, "sombraTarjetas", "sombra"), prefsValor(apariencia, "sombra"));
+  if (sombraBruta === false) prefs.sombra = "ninguna";
+  else if (sombraBruta === true) prefs.sombra = "normal";
+  else if (typeof sombraBruta === "number") prefs.sombra = ["ninguna", "suave", "normal", "fuerte"][Math.min(3, Math.max(0, Math.round(sombraBruta)))];
+  else prefs.sombra = { ninguna: "ninguna", "sin-sombra": "ninguna", plana: "ninguna", suave: "suave", ligera: "suave",
+    normal: "normal", media: "normal", fuerte: "fuerte", marcada: "fuerte" }[prefsTexto(sombraBruta).replace(/[\s_]+/g, "-")] || null;
+
+  const bordeBruto = prefsPrimero(prefsValor(tarjetas, "borde", "border"),
+    prefsValor(raiz, "bordeTarjetas", "borde"), prefsValor(apariencia, "borde"));
+  prefs.bordeColor = normalizarColorPrefs(bordeBruto)
+    || normalizarColorPrefs(prefsValor(tarjetas, "bordeColor", "colorBorde"));
+  if (bordeBruto === false) prefs.borde = "ninguno";
+  else if (bordeBruto === true) prefs.borde = "normal";
+  else if (typeof bordeBruto === "number") prefs.borde = bordeBruto <= 0 ? "ninguno" : bordeBruto >= 2 ? "fuerte" : "normal";
+  else if (prefs.bordeColor && typeof bordeBruto === "string") prefs.borde = "normal";
+  else prefs.borde = { ninguno: "ninguno", "sin-borde": "ninguno", suave: "suave", fino: "suave",
+    normal: "normal", medio: "normal", fuerte: "fuerte", grueso: "fuerte" }[prefsTexto(bordeBruto)] || null;
+
+  // Acciones rápidas de ESTE panel: solo si vienen por panel
+  // (accionesRapidas.anime o anime.accionesRapidas) o como lista de ids
+  // propios del panel. La lista global del esquema compartido
+  // (actualizar/personalizar/anime/biblioteca) es de la cabecera de la
+  // carcasa y aquí no debe esconder los botones de Anime.
+  let accionesBruto = prefsValor(seccionAnime, "accionesRapidas", "acciones", "cabecera");
+  if (accionesBruto === undefined) {
+    const global = prefsValor(raiz, "accionesRapidas", "acciones", "cabecera", "quickActions");
+    if (prefsEsObjeto(global) && prefsValor(global, "anime") !== undefined) accionesBruto = global;
+    else if (Array.isArray(global)) {
+      const idsPanel = ["agregar", "listas", "edicion", "posicionar", "agrupar", "estadisticas", "opciones"];
+      const ids = global.map((x) => prefsId(typeof x === "string" ? x : prefsValor(x, "id", "accion")));
+      if (ids.some((id) => idsPanel.includes(PREFS_ALIAS_ACCION[id] || id))) accionesBruto = global;
+    }
+  }
+  const acciones = normalizarAccionesRapidas(accionesBruto);
+  prefs.accionesRapidas = acciones.ids;
+  prefs.accionesExplicitas = acciones.explicitas;
+  let menusBruto = prefsValor(seccionAnime, "menus", "menuContextual", "menu");
+  {
+    const global = prefsValor(raiz, "menus", "menuContextual", "menu");
+    const ramaAnime = prefsEsObjeto(global) ? prefsValor(global, "anime") : undefined;
+    const delPanel = menusBruto !== undefined ? menusBruto
+      : (prefsEsObjeto(ramaAnime) ? ramaAnime : undefined);
+    if (delPanel !== undefined && prefsEsObjeto(delPanel) && prefsEsObjeto(global)) {
+      // Interruptores globales (contextual/copiar de Descubrir) + rama del
+      // panel: contextual apagado en cualquiera de los dos apaga el menú.
+      menusBruto = { ...global, ...delPanel,
+        contextual: prefsValor(global, "contextual") === false
+          || prefsValor(delPanel, "contextual") === false ? false
+          : prefsPrimero(prefsValor(delPanel, "contextual"), prefsValor(global, "contextual")) };
+    } else if (menusBruto === undefined) menusBruto = global;
+  }
+  prefs.menus = normalizarMenus(menusBruto);
+  {
+    const atajosRaiz = prefsValor(raiz, "atajos", "shortcuts", "teclas", "atajosTeclado");
+    const atajosPanel = prefsValor(seccionAnime, "atajos", "shortcuts");
+    // Globales (anterior/siguiente/personalizacion) + extras del panel
+    // (paneles.anime.atajos): el panel manda en sus acciones.
+    prefs.atajos = normalizarAtajos(
+      prefsEsObjeto(atajosRaiz) && prefsEsObjeto(atajosPanel)
+        ? { ...atajosRaiz, ...atajosPanel }
+        : prefsPrimero(atajosPanel, atajosRaiz));
+  }
+  const gestos = prefsSeccion(raiz, "gestos", "gestures");
+  if (gestos && prefsValor(gestos, "teclado", "keyboard") === false) prefs.teclado = false;
+  return prefs;
+}
+/*__PREFS_PURE_END__*/
+
+let prefsAnime = normalizarPrefs(null);
+let prefsFirma = "";
+let ultimoBrutoPrefs = null; // último prefs crudo aplicado (con ramas por panel)
+let personalizacionLista = false; // true tras el primer aplicarAjustes()
+let temaControladoPorPrefs = false;
+const enCarcasaAnime = window.parent !== window;
+
+function leerPrefsGuardadas() {
+  try {
+    const crudo = localStorage.getItem(PREFS_CLAVE);
+    const prefs = crudo ? JSON.parse(crudo) : null;
+    // theme.js adopta el tema de la clave antigua "tema" si difiere de lo
+    // guardado (control de tema de este panel): solo entonces manda su
+    // lectura, para no pisar alias válidos aquí ("dark") con su "auto".
+    if (prefsEsObjeto(prefs) && window.AnimeBibliotecaPrefs?.leer && localStorage.getItem("tema")) {
+      const temaNucleo = window.AnimeBibliotecaPrefs.leer()?.tema;
+      if (temaNucleo) prefs.tema = temaNucleo;
+    }
+    return prefs;
+  } catch (e) { return null; } // corrupta: defaults AnimeAV1, sin sobrescribirla
+}
+
+const SOMBRAS_PREFS = {
+  ninguna: ["0 0 0 transparent", "0 0 0 transparent"],
+  suave: ["0 2px 8px var(--shadow-color)", "0 6px 18px var(--shadow-color)"],
+  normal: ["0 4px 14px var(--shadow-color)", "0 10px 30px var(--shadow-color)"],
+  fuerte: ["0 14px 36px var(--shadow-color)", "0 20px 48px var(--shadow-color)"],
+};
+const BORDES_PREFS = { // [ancho, % de tinte de estado en el color]
+  ninguno: ["0px", "0%"], suave: ["1px", "20%"], normal: ["1px", "38%"], fuerte: ["2px", "65%"],
+};
+
+function aplicarAccionesRapidas() {
+  const contenedor = document.querySelector(".cabecera .acciones");
+  if (!contenedor) return;
+  const botones = new Map([...contenedor.querySelectorAll("[data-accion]")].map((b) => [b.dataset.accion, b]));
+  const focoPrevio = document.activeElement;
+  for (const id of prefsAnime.accionesRapidas) {
+    const boton = botones.get(id);
+    if (boton) { boton.hidden = false; contenedor.append(boton); }
+  }
+  for (const [id, boton] of botones) if (!prefsAnime.accionesRapidas.includes(id)) boton.hidden = true;
+  if (focoPrevio && contenedor.contains(focoPrevio) && focoPrevio.hidden) {
+    contenedor.querySelector("[data-accion]:not([hidden])")?.focus({ preventScroll: true });
+  }
+}
+
+// El núcleo compartido ya persiste la rama paneles; si un emisor antiguo
+// difunde sin ella (o con las formas extendidas viejas), se fusionan las
+// últimas conocidas para no deshacer lo ya aplicado.
+function fusionarConExtendido(bruto) {
+  if (!prefsEsObjeto(bruto) || !prefsEsObjeto(ultimoBrutoPrefs)) return bruto;
+  const fusion = { ...ultimoBrutoPrefs, ...bruto };
+  if (ultimoBrutoPrefs.paneles && !bruto.paneles) fusion.paneles = ultimoBrutoPrefs.paneles;
+  if (ultimoBrutoPrefs.accionesRapidas?.anime) fusion.accionesRapidas = ultimoBrutoPrefs.accionesRapidas;
+  if (ultimoBrutoPrefs.menus?.anime) fusion.menus = { ...(bruto.menus || {}), anime: ultimoBrutoPrefs.menus.anime };
+  for (const clave of ["layout", "layouts", "columnas", "espacio"]) {
+    if (ultimoBrutoPrefs[clave] !== undefined && bruto[clave] === undefined) fusion[clave] = ultimoBrutoPrefs[clave];
+  }
+  if (prefsEsObjeto(ultimoBrutoPrefs.atajos) && prefsEsObjeto(bruto.atajos)) {
+    fusion.atajos = { ...ultimoBrutoPrefs.atajos, ...bruto.atajos };
+  }
+  if (prefsEsObjeto(ultimoBrutoPrefs.tarjetas) && prefsEsObjeto(bruto.tarjetas)) {
+    fusion.tarjetas = { ...ultimoBrutoPrefs.tarjetas, ...bruto.tarjetas };
+  }
+  return fusion;
+}
+
+function aplicarPersonalizacion(bruto, origen = "directo") {
+  if (prefsEsObjeto(bruto)) ultimoBrutoPrefs = bruto;
+  const prefs = normalizarPrefs(bruto);
+  const firma = JSON.stringify(prefs);
+  if (firma === prefsFirma && origen !== "inicial") return false; // storage+BC+postMessage a la vez
+  prefsFirma = firma;
+  prefsAnime = prefs;
+  const raiz = document.documentElement;
+  raiz.dataset.densidad = prefs.densidad;
+  if (prefs.layout) raiz.dataset.layoutAnime = prefs.layout; else delete raiz.dataset.layoutAnime;
+
+  if (prefs.tema) { aplicarTema(prefs.tema); temaControladoPorPrefs = true; }
+  else if (temaControladoPorPrefs) {
+    temaControladoPorPrefs = false;
+    let guardado = "auto";
+    try { guardado = localStorage.getItem("tema") || "auto"; } catch (e) {}
+    aplicarTema(["auto", "light", "dark"].includes(guardado) ? guardado : "auto");
+  }
+
+  // Acento rojo (el de por defecto del esquema) = identidad AnimeAV1: se
+  // conserva el degradado Aurora y no se pisan las variables. El resto de
+  // nombres del esquema usan su variante clara/oscura verificada.
+  const esRojoAnimeAV1 = prefs.acentoNombre === "rojo"
+    || ["#b91c1c", "#be123c", "#dc2626"].includes(prefs.acento);
+  const derivados = prefs.acento && !esRojoAnimeAV1 ? derivarAcentosPrefs(prefs.acento) : null;
+  if (derivados) {
+    const esquema = prefs.acentoNombre ? PREFS_ACENTOS_ESQUEMA[prefs.acentoNombre] : null;
+    raiz.style.setProperty("--accent", esquema
+      ? `light-dark(${esquema.claro}, ${esquema.oscuro})` : derivados.acento);
+    raiz.style.setProperty("--accent-2", prefs.acento2 || derivados.acento2);
+    raiz.style.setProperty("--accent-3", prefs.acento3 || derivados.acento3);
+    const grad = [derivados.grad[0], prefs.acento2 || derivados.grad[1], prefs.acento3 || derivados.grad[2]];
+    raiz.style.setProperty("--grad", `linear-gradient(120deg, ${grad[0]} 0%, ${grad[1]} 52%, ${grad[2]} 100%)`);
+  } else {
+    ["--accent", "--accent-2", "--accent-3", "--grad"].forEach((v) => raiz.style.removeProperty(v));
+  }
+
+  if (prefs.radio !== null) raiz.style.setProperty("--pers-radio", `${prefs.radio}px`);
+  else raiz.style.removeProperty("--pers-radio");
+  if (prefs.sombra) {
+    raiz.style.setProperty("--pers-sombra", SOMBRAS_PREFS[prefs.sombra][0]);
+    raiz.style.setProperty("--pers-sombra-hover", SOMBRAS_PREFS[prefs.sombra][1]);
+  } else {
+    raiz.style.removeProperty("--pers-sombra");
+    raiz.style.removeProperty("--pers-sombra-hover");
+  }
+  if (prefs.borde) {
+    raiz.style.setProperty("--pers-borde-ancho", BORDES_PREFS[prefs.borde][0]);
+    raiz.style.setProperty("--pers-borde-tinte", BORDES_PREFS[prefs.borde][1]);
+  } else {
+    raiz.style.removeProperty("--pers-borde-ancho");
+    raiz.style.removeProperty("--pers-borde-tinte");
+  }
+  if (prefs.bordeColor) raiz.style.setProperty("--pers-borde-color", prefs.bordeColor);
+  else raiz.style.removeProperty("--pers-borde-color");
+
+  aplicarAccionesRapidas();
+  try { cerrarMenuContextual(); } catch (e) { /* aún no existe el menú (arranque) */ }
+  if (personalizacionLista) { aplicarAjustes(); sincronizarControlesAjustes(); }
+  try {
+    window.dispatchEvent(new CustomEvent("anime-biblioteca:personalizacion-aplicada", { detail: { prefs: prefsAnime, origen } }));
+  } catch (e) {}
+  return true;
+}
+
+// Pide a la carcasa que abra su panel de personalización. Fuera de la
+// carcasa (anime.html suelto) no hay panel que abrir: se avisa, sin fingir.
+function pedirPersonalizacion() {
+  if (enCarcasaAnime) {
+    try {
+      parent.postMessage({ source: "anime-biblioteca", type: "abrir-personalizacion", panel: "anime" }, location.origin);
+      return true;
+    } catch (e) { /* carcasa cerrada */ }
+  }
+  toast("La personalización de la app se abre desde la app completa (Descubrir · Anime · Biblioteca).", 3200);
+  return false;
+}
+$("btnPersonalizar")?.addEventListener("click", pedirPersonalizacion);
+$("btnPersonalizarAjustes")?.addEventListener("click", pedirPersonalizacion);
+
+// Aplicación en vivo: storage (otra pestaña/panel), BroadcastChannel y el
+// postMessage de la carcasa. Todo validado (origen + emisor + esquema);
+// ningún mensaje de aquí escribe datos ni dispara sincronización.
+window.addEventListener("storage", (e) => {
+  if (e.key === PREFS_CLAVE || e.key === null) aplicarPersonalizacion(leerPrefsGuardadas(), "storage");
+});
+// El núcleo compartido (theme.js/panel-bridge) difunde cada cambio aplicado
+// con este evento interno; la firma evita reaplicar lo ya aplicado.
+window.addEventListener("anime-biblioteca:personalizacion", (e) => {
+  if (prefsEsObjeto(e.detail?.prefs)) aplicarPersonalizacion(fusionarConExtendido(e.detail.prefs), "evento");
+});
+window.addEventListener("message", (e) => {
+  if (e.origin !== location.origin) return;
+  if (!enCarcasaAnime || e.source !== window.parent) return;
+  const m = e.data;
+  if (!m || typeof m !== "object" || Array.isArray(m)) return;
+  if (m.source !== "anime-biblioteca" || m.type !== "personalizacion") return;
+  if (!prefsEsObjeto(m.prefs)) return;
+  aplicarPersonalizacion(m.prefs, "postMessage");
+});
+for (const nombreCanal of ["anime-biblioteca-prefs", PREFS_CLAVE, "anime-biblioteca-personalizacion"]) {
+  try {
+    const canal = new BroadcastChannel(nombreCanal);
+    canal.addEventListener("message", (e) => {
+      const m = e.data;
+      if (typeof m === "string") { aplicarPersonalizacion(m, "broadcast"); return; }
+      if (!prefsEsObjeto(m)) return;
+      if (m.source !== undefined && m.source !== "anime-biblioteca") return;
+      if (m.type !== undefined && !["personalizacion", "prefs", "preferencias"].includes(m.type)) return;
+      if (prefsEsObjeto(m.prefs)) aplicarPersonalizacion(fusionarConExtendido(m.prefs), "broadcast");
+      else if (m.key === PREFS_CLAVE || m.clave === PREFS_CLAVE) aplicarPersonalizacion(leerPrefsGuardadas(), "broadcast");
+      else if (m.type === "personalizacion") aplicarPersonalizacion(leerPrefsGuardadas(), "broadcast");
+    });
+  } catch (e) { /* sin BroadcastChannel: queda storage/postMessage */ }
+}
+window.__personalizacionAnime = { normalizarPrefs, aplicarPersonalizacion, pedirPersonalizacion, leer: () => prefsAnime };
+aplicarPersonalizacion(leerPrefsGuardadas(), "inicial");
+
 // --- Ajustes de apariencia y comportamiento (se guardan en este dispositivo) -------
 const AJUSTES_BASE = { vista: "cuadricula", columnas: "auto", tamano: 155, espacio: 8, nota: true, estado: true, genero: true, siguienteCap: true, avisosCaps: false, tratarGruposComoUno: true };
 let ajustes = { ...AJUSTES_BASE };
@@ -313,43 +1112,76 @@ try {
 
 function aplicarAjustes() {
   const l = $("lista");
-  const cols = parseInt(ajustes.columnas, 10);
-  const tamano = Math.min(220, Math.max(100, Number(ajustes.tamano) || AJUSTES_BASE.tamano));
-  const espacio = Number.isFinite(Number(ajustes.espacio)) ? Math.min(24, Math.max(0, Number(ajustes.espacio))) : AJUSTES_BASE.espacio;
+  // Valores efectivos: lo que defina la personalización compartida manda;
+  // lo que no defina sigue siendo el ajuste local de Opciones.
+  const vista = prefsAnime.layout ? (prefsAnime.layout === "lista" ? "lista" : "cuadricula") : ajustes.vista;
+  const cols = prefsAnime.columnas !== null ? prefsAnime.columnas : parseInt(ajustes.columnas, 10);
+  const tamanoBase = Math.min(240, Math.max(84, prefsAnime.portadas ?? (Number(ajustes.tamano) || AJUSTES_BASE.tamano)));
+  const comoda = prefsAnime.densidadExplicita && prefsAnime.densidad === "comoda";
+  // La densidad cómoda escala la card (portadas algo mayores, menos
+  // columnas). La compacta es el aspecto AnimeAV1 de siempre: no escala
+  // nada, aunque el esquema la traiga explícita como valor por defecto.
+  const tamano = comoda
+    ? Math.min(240, Math.max(84, Math.round(tamanoBase * 1.1)))
+    : tamanoBase;
+  const espacioLocal = Number.isFinite(Number(ajustes.espacio)) ? Math.min(24, Math.max(0, Number(ajustes.espacio))) : AJUSTES_BASE.espacio;
+  const espacio = prefsAnime.espacio !== null ? prefsAnime.espacio
+    : comoda && espacioLocal === AJUSTES_BASE.espacio ? 12 : espacioLocal;
   // Con los valores por defecto no se toca el CSS original (cada versión tiene su diseño base)
-  if (cols >= 1 && cols <= 6) {
+  if (cols >= 1 && cols <= 8) {
     // Columnas fijas: cada card ocupa su columna entera
     l.style.setProperty("--cols", `repeat(${cols}, minmax(0, 1fr))`);
     l.style.setProperty("--card-w", "100%");
-  } else if (tamano !== AJUSTES_BASE.tamano) {
-    l.style.setProperty("--cols", `repeat(auto-fit, minmax(${Math.round(tamano * 0.78)}px, 1fr))`);
+  } else if (tamano !== AJUSTES_BASE.tamano || prefsAnime.portadas !== null || comoda) {
+    // Columnas adaptativas según el tamaño de portada y la densidad: el
+    // mínimo de pista sale del ancho de card (cómoda pide pistas mayores,
+    // luego menos columnas) y la card se centra con su ancho máximo.
+    const minimo = Math.round(tamano * (comoda ? 0.84 : 0.78));
+    l.style.setProperty("--cols", `repeat(auto-fit, minmax(min(100%, ${minimo}px), 1fr))`);
     l.style.setProperty("--card-w", `${tamano}px`);
   } else {
     l.style.removeProperty("--cols");
     l.style.removeProperty("--card-w");
   }
-  if (espacio !== AJUSTES_BASE.espacio) l.style.setProperty("--gap", `${espacio}px`);
+  if (espacio !== AJUSTES_BASE.espacio || prefsAnime.espacio !== null) l.style.setProperty("--gap", `${espacio}px`);
   else l.style.removeProperty("--gap");
+  // En vista de lista el tamaño de portada manda sobre el ancho de la miniatura.
+  if (prefsAnime.portadas !== null || comoda) {
+    const anchoLista = Math.min(88, Math.max(40, Math.round(tamanoBase * 0.36) + (comoda ? 8 : 0)));
+    l.style.setProperty("--pers-portada-lista", `${anchoLista}px`);
+  } else l.style.removeProperty("--pers-portada-lista");
   l.classList.toggle("sin-nota", !ajustes.nota);
   l.classList.toggle("sin-estado", !ajustes.estado);
   l.classList.toggle("sin-genero", !ajustes.genero);
   l.classList.toggle("sin-siguiente", !ajustes.siguienteCap);
-  l.classList.toggle("vista-lista", ajustes.vista === "lista");
+  l.classList.toggle("vista-lista", vista === "lista");
 }
 
 function sincronizarControlesAjustes() {
-  const fijas = parseInt(ajustes.columnas, 10) >= 1;
+  // Los controles enseñan el valor efectivo y se bloquean cuando lo manda
+  // la personalización compartida (se cambia desde «Personalizar app»).
+  const vista = prefsAnime.layout ? (prefsAnime.layout === "lista" ? "lista" : "cuadricula") : ajustes.vista;
+  const colsEfectivas = prefsAnime.columnas !== null ? prefsAnime.columnas : parseInt(ajustes.columnas, 10);
+  const fijas = colsEfectivas >= 1;
+  const tamanoEfectivo = prefsAnime.portadas ?? ajustes.tamano;
+  const espacioEfectivo = prefsAnime.espacio ?? ajustes.espacio;
   $("ajTema").value = document.documentElement.dataset.tema || "auto";
-  $("ajColumnas").value = fijas ? String(parseInt(ajustes.columnas, 10)) : "auto";
-  $("ajTamano").value = ajustes.tamano;
-  const enLista = ajustes.vista === "lista"; // en vista de lista no hay columnas ni tamaño de card
+  // El tema se puede seguir cambiando aquí: theme.js lo adopta en las
+  // preferencias compartidas (clave antigua "tema" sincronizada).
+  $("ajColumnas").value = fijas ? String(Math.min(6, colsEfectivas)) : "auto";
+  $("ajTamano").value = Math.min(220, Math.max(100, tamanoEfectivo));
+  const enLista = vista === "lista"; // en vista de lista no hay columnas ni tamaño de card
   $("ajVista").value = enLista ? "lista" : "cuadricula";
-  $("ajColumnas").disabled = enLista;
-  $("ajTamano").disabled = fijas || enLista;
-  $("ajTamanoAyuda").textContent = fijas ? "Con columnas fijas, la card se adapta al ancho de la columna." : "Ancho máximo de cada card.";
-  $("ajTamanoVal").textContent = `${ajustes.tamano}px`;
-  $("ajEspacio").value = ajustes.espacio;
-  $("ajEspacioVal").textContent = `${ajustes.espacio}px`;
+  $("ajVista").disabled = !!prefsAnime.layout;
+  $("ajColumnas").disabled = enLista || prefsAnime.columnas !== null;
+  $("ajTamano").disabled = fijas || enLista || prefsAnime.portadas !== null;
+  $("ajEspacio").disabled = prefsAnime.espacio !== null;
+  $("ajTamanoAyuda").textContent = prefsAnime.portadas !== null
+    ? "Lo controla «Personalizar app» (tamaño de portadas de Anime)."
+    : fijas ? "Con columnas fijas, la card se adapta al ancho de la columna." : "Ancho máximo de cada card.";
+  $("ajTamanoVal").textContent = `${tamanoEfectivo}px`;
+  $("ajEspacio").value = Math.min(24, espacioEfectivo);
+  $("ajEspacioVal").textContent = `${espacioEfectivo}px`;
   $("ajNota").checked = !!ajustes.nota;
   $("ajEstado").checked = !!ajustes.estado;
   $("ajGenero").checked = !!ajustes.genero;
@@ -364,8 +1196,13 @@ function guardarAjustes() {
 }
 
 $("ajTema").addEventListener("change", (e) => {
-  try { localStorage.setItem("tema", e.target.value); } catch (err) {}
-  aplicarTema(e.target.value);
+  // __aplicarTema de theme.js persiste también en las preferencias
+  // compartidas y difunde el cambio; sin él, la clave antigua de siempre.
+  if (typeof window.__aplicarTema === "function") window.__aplicarTema(e.target.value);
+  else {
+    try { localStorage.setItem("tema", e.target.value); } catch (err) {}
+    aplicarTema(e.target.value);
+  }
 });
 $("ajVista").addEventListener("change", (e) => { ajustes.vista = e.target.value; guardarAjustes(); });
 $("ajColumnas").addEventListener("change", (e) => { ajustes.columnas = e.target.value; guardarAjustes(); });
@@ -378,6 +1215,7 @@ $("ajReset").addEventListener("click", () => { ajustes = { ...AJUSTES_BASE, avis
    guardarAjustes(); toast("Apariencia restablecida"); });
 aplicarAjustes();
 sincronizarControlesAjustes();
+personalizacionLista = true; // desde aquí, aplicarPersonalizacion repinta ajustes
 
 // --- Logo e icono personalizados (se importan desde una imagen) -----------------------
 // El logo de la cabecera se guarda en este dispositivo. En la extensión, además, se cambia el icono de la
@@ -850,18 +1688,35 @@ const dlgCompararEl = document.getElementById("dlgComparar");
 let enlaceCompararPendiente = null;
 try {
   const p = new URLSearchParams(location.search).get("comparar");
-  if (p) { enlaceCompararPendiente = p; history.replaceState(null, "", location.pathname + location.hash); }
+  if (p) {
+    enlaceCompararPendiente = p;
+    try { sessionStorage.setItem("compararPendiente", p); } catch (e) {}
+    history.replaceState(null, "", location.pathname + location.hash);
+  } else {
+    enlaceCompararPendiente = sessionStorage.getItem("compararPendiente") || null;
+  }
 } catch (e) {}
+function olvidarCompararPendiente() {
+  enlaceCompararPendiente = null;
+  try { sessionStorage.removeItem("compararPendiente"); } catch (e) {}
+}
 function lanzarCompararPendiente() {
   if (!enlaceCompararPendiente) return;
   const e = enlaceCompararPendiente;
-  enlaceCompararPendiente = null;
-  if (!todosLosAnimes.length) { toast("Abre primero una lista con series: es la que se comparará."); return; }
+  if (!listaCargadaId || !todosLosAnimes.some((a) => !a.isGroup)) {
+    toast("Abre primero una lista con series: es la que se comparará. El enlace queda guardado.");
+    return; // no se pierde: se reintenta al cargar una lista
+  }
   // Un enlace ?comparar= de un tercero no descarga nada sin confirmación.
-  // (Los parámetros ya se limpiaron de la URL al leerlos, también si cancela.)
   const destino = e.length > 180 ? e.slice(0, 180) + "…" : e;
-  if (!confirm("¿Comparar tu lista con la lista pública de este enlace?\n\n" + destino + "\n\nSe descargará esa lista (solo lectura) y se comparará con la que tienes abierta. No se modifica ninguna de las dos."))
-    { toast("Comparación cancelada: no se ha descargado nada"); return; }
+  if (!confirm("¿Comparar tu lista con la lista pública de este enlace?\n\n" + destino + "\n\nSe descargará esa lista (solo lectura) y se comparará con la que tienes abierta. No se modifica ninguna de las dos.")) {
+    olvidarCompararPendiente();
+    const campo = $("compEnlace");
+    if (campo) campo.value = e; // queda a mano por si quiere lanzarla luego
+    toast("Comparación cancelada: el enlace queda en Opciones > Comparar");
+    return;
+  }
+  olvidarCompararPendiente();
   compararConEnlace(e);
 }
 
@@ -958,9 +1813,12 @@ function seccionComparacion(titulo, ayuda, filas, vacio, max = 6) {
   }
   return sec;
 }
-function renderComparacion(amigo, miNombre) {
-  const mias = todosLosAnimes.map((a) => ({ titulo: a.title, url: a.url, nota: notaNumero(a), estado: a.status, portada: a.cover }));
-  const suyas = amigo.series.map((s) => ({ titulo: s.titulo, url: s.url, nota: Number(s.nota) > 0 ? Number(s.nota) : null, estado: s.estado, portada: s.portada }));
+function renderComparacion(amigo, miNombre, miasSnapshot) {
+  const mias = (miasSnapshot || todosLosAnimes.filter((a) => !a.isGroup)
+    .map((a) => ({ titulo: a.title, url: a.url, nota: notaNumero(a), estado: a.status, portada: a.cover })));
+  const suyas = amigo.series
+    .filter((s) => !(s.esGrupo || s.isGroup))
+    .map((s) => ({ titulo: s.titulo, url: s.url, nota: Number(s.nota) > 0 ? Number(s.nota) : null, estado: s.estado, portada: s.portada }));
   const r = analizarComparacion(mias, suyas);
   dlgCompararEl.innerHTML = "";
   const cab = el("div", { className: "stats-cab" },
@@ -988,7 +1846,13 @@ async function compararConEnlace(texto, estadoEl) {
   const decir = (t) => { if (estadoEl) estadoEl.textContent = t; else if (t) toast(t); };
   const dir = urlDatosAmigo(texto);
   if (!dir) return decir("Pega el enlace público de una lista (tiene la forma https://…/v/…).");
-  if (!todosLosAnimes.length) return decir("Abre primero una lista con series: es la que se comparará.");
+  if (!listaCargadaId || !todosLosAnimes.some((a) => !a.isGroup)) return decir("Abre primero una lista con series: es la que se comparará.");
+  // Foto fijada de mi lista: si cambia la activa durante la descarga, se
+  // compara esta foto, no una mezcla con la lista nueva.
+  const listaIdComparar = listaCargadaId;
+  const miasSnapshot = todosLosAnimes.filter((a) => !a.isGroup)
+    .map((a) => ({ titulo: a.title, url: a.url, nota: notaNumero(a), estado: a.status, portada: a.cover }));
+  const miNombreSnapshot = configActual?.titulo || "";
   decir("Leyendo la lista de tu amigo…");
   const ctl = new AbortController();
   const corte = setTimeout(() => ctl.abort(), 20000);
@@ -1005,7 +1869,8 @@ async function compararConEnlace(texto, estadoEl) {
     try { datos = JSON.parse(texto); } catch (e) { return decir("La respuesta no parece una lista compartida."); }
     if (!datos || !Array.isArray(datos.series)) return decir("La respuesta no parece una lista compartida.");
     if (datos.series.length > MAX_SERIES) return decir("Esa lista tiene demasiadas series para compararla.");
-    renderComparacion(datos, await nombreListaActiva());
+    renderComparacion(datos, miNombreSnapshot, miasSnapshot);
+    if (listaCargadaId !== listaIdComparar) toast("Comparado con la lista que tenías abierta al empezar.");
     decir("");
     dlgCompararEl.showModal();
   } catch (e) {
@@ -1269,19 +2134,30 @@ async function listaActivaInfo() {
   try { const r = await enviarMensaje({ type: "GET_LISTAS" }); const l = r?.listas?.find((x) => x.activa); return l ? { id: l.id, name: l.name || "" } : null; } catch (e) { return null; }
 }
 let tmrPush = null;
+let pushEnCurso = false;
+let pushReprogramar = false;
 function sincronizarPush({ inmediato = false, forzar = false } = {}) {
   const lid = localStorage.getItem("pushListaId");
-  if (!lid || !todosLosAnimes.length) return; // sin seguimiento activado o con la lista aún sin cargar (no se pisa lo ya enviado)
+  if (!lid) return;
+  // Solo si la lista seguida es la que está cargada: una lista cargada vacía
+  // SÍ limpia el seguimiento; una lista aún sin cargar no pisa nada.
+  if (listaCargadaId !== lid) return;
   clearTimeout(tmrPush);
   const ejecutar = async () => {
-    const act = await listaActivaInfo();
-    if (!act || act.id !== lid) return;
+    if (pushEnCurso) { pushReprogramar = true; return; }
+    if (listaCargadaId !== lid || configActual?.listaId !== lid) return; // revalidar justo antes
     const series = seriesParaPush();
     const hash = JSON.stringify(series);
     const reciente = Date.now() - Number(localStorage.getItem("pushSyncTs") || 0) < 5 * 24 * 3600 * 1000;
     if (!forzar && reciente && hash === localStorage.getItem("pushSyncHash")) return;
-    const r = await enviarMensaje({ type: "PUSH_SINCRONIZAR", series }).catch(() => null);
-    if (r?.ok && r.enviado) { localStorage.setItem("pushSyncHash", hash); localStorage.setItem("pushSyncTs", String(Date.now())); }
+    pushEnCurso = true;
+    try {
+      const r = await enviarMensaje({ type: "PUSH_SINCRONIZAR", series }).catch(() => null);
+      if (r?.ok && r.enviado && listaCargadaId === lid) { localStorage.setItem("pushSyncHash", hash); localStorage.setItem("pushSyncTs", String(Date.now())); }
+    } finally {
+      pushEnCurso = false;
+      if (pushReprogramar) { pushReprogramar = false; sincronizarPush(); }
+    }
   };
   if (inmediato) ejecutar(); else tmrPush = setTimeout(ejecutar, 3000);
 }
@@ -1322,7 +2198,7 @@ $("ajPush").addEventListener("change", async (e) => {
   try {
     if (quiere) {
       const act = await listaActivaInfo();
-      if (!act) throw new Error("Abre primero una lista: se avisará de sus series en «Viendo».");
+      if (!act || listaCargadaId !== act.id) throw new Error("Abre primero una lista: se avisará de sus series en «Viendo».");
       const series = seriesParaPush();
       const r = await enviarMensaje({ type: "PUSH_ACTIVAR", series });
       if (!r?.ok) throw new Error(mensajePush(r?.error));
@@ -1608,7 +2484,7 @@ async function crearGrupoDesdeSeleccion() {
   if (filas.length < 2) return;
   const nombre = prompt("Nombre del grupo:", "");
   if (!nombre || !nombre.trim()) return;
-  const res = await enviarMensaje({ type: "CREATE_GROUP", name: nombre.trim(), rows: filas });
+  const res = await enviarMensaje({ type: "CREATE_GROUP", name: nombre.trim(), rows: filas, listaId: listaCargadaId || undefined });
   if (!res?.ok) { toast(mensajeError(res?.error || "No se pudo crear el grupo")); return; }
   seleccionAgrupar.clear();
   modoAgrupar = false;
@@ -1642,9 +2518,11 @@ function renderGrupoItem(grupo) {
       v = Number.isFinite(n) && n > 0 ? String(Math.min(10, n)) : "";
       score.value = v;
     }
+    const previo = grupo.score;
     grupo.score = v;
     aplicarColorNota(score);
-    guardar({ type: "UPDATE_ANIME", row: grupo.row, campo: "score", valor: v }, score);
+    guardar({ type: "UPDATE_ANIME", row: grupo.row, campo: "score", valor: v }, score)
+      .then((ok) => { if (!ok) { grupo.score = previo; score.value = textoNotaVisible(grupo); aplicarColorNota(score); } });
   });
   portada.append(score);
 
@@ -1743,7 +2621,7 @@ function abrirDialogoGrupo(grupo) {
       const x = parseFloat(n);
       n = Number.isFinite(x) && x > 0 ? String(Math.min(10, x)) : "";
     }
-    const r = await enviarMensaje({ type: "UPDATE_GROUP", row: grupo.row, cambios: { title: nombre.value.trim(), score: n, genre: genero.value.trim(), cover: portada.value.trim() } });
+    const r = await enviarMensaje({ type: "UPDATE_GROUP", row: grupo.row, listaId: listaCargadaId || undefined, cambios: { title: nombre.value.trim(), score: n, genre: genero.value.trim(), cover: portada.value.trim() } });
     if (!r?.ok) { toast(mensajeError(r?.error || "No se pudo guardar el grupo")); return; }
     dlgGrupoEl.close();
     await cargar();
@@ -1755,7 +2633,7 @@ function abrirDialogoGrupo(grupo) {
   const desagrupar = el("button", { className: "btn-mini peligro", type: "button", textContent: "Deshacer grupo" });
   desagrupar.addEventListener("click", async () => {
     if (!confirm(`¿Deshacer «${grupo.title}»? Las ${miembros.length} series volverán a aparecer sueltas.`)) return;
-    const r = await enviarMensaje({ type: "UNGROUP", row: grupo.row });
+    const r = await enviarMensaje({ type: "UNGROUP", row: grupo.row, listaId: listaCargadaId || undefined });
     if (!r?.ok) { toast(mensajeError(r?.error || "No se pudo deshacer el grupo")); return; }
     dlgGrupoEl.close();
     await cargar();
@@ -1797,7 +2675,8 @@ function editarMiembrosGrupo(grupo) {
     cb.addEventListener("change", () => { fila.classList.toggle("marcada", cb.checked); actualizarContador(); });
     checks.set(a.row, cb);
     const mini = el("span", { className: "grupo-mini" });
-    if (a.cover) mini.style.backgroundImage = `url("${String(a.cover).replace(/^http:\/\//i, "https://").replace(/"/g, "%22")}")`;
+    const coverSegura = a.cover ? urlSegura(String(a.cover).replace(/^http:\/\//i, "https://")) : "";
+    if (coverSegura) mini.style.backgroundImage = `url("${coverSegura.replace(/\\/g, "%5C").replace(/"/g, "%22")}")`;
     const fila = el("label", { className: "grupo-fila" + (cb.checked ? " marcada" : "") }, cb, mini, el("span", { className: "grupo-fila-titulo", textContent: a.title }));
     filasEl.set(a.row, { fila, texto: normalizar(a.title) });
     lista.append(fila);
@@ -1814,7 +2693,7 @@ function editarMiembrosGrupo(grupo) {
     if (!filas.length) {
       if (!confirm("El grupo quedará vacío y se eliminará. ¿Continuar?")) return;
     }
-    const r = await enviarMensaje({ type: "SET_GROUP_MEMBERS", row: grupo.row, filas });
+    const r = await enviarMensaje({ type: "SET_GROUP_MEMBERS", row: grupo.row, filas, listaId: listaCargadaId || undefined });
     if (!r?.ok) { toast(mensajeError(r?.error || "No se pudo actualizar el grupo")); return; }
     dlgGrupoEl.close();
     await cargar();
@@ -1957,9 +2836,23 @@ function flashGuardado(elemento) {
 }
 
 async function guardar(msg, ...elementos) {
-  const res = await enviarMensaje(msg);
+  // Fija la lista cargada y la identidad esperada de la fila: si la lista
+  // cambió (otra pestaña, refresco), la API rechaza en vez de escribir mal.
+  const m = { ...msg };
+  if (m.listaId === undefined && listaCargadaId) m.listaId = listaCargadaId;
+  if (m.row !== undefined && !m.esperado) {
+    const a = todosLosAnimes.find((x) => x.row === m.row);
+    if (a) m.esperado = { title: a.title, url: a.url };
+  }
+  if (Array.isArray(m.cambios) && !m.esperados) {
+    m.esperados = m.cambios.map((c) => {
+      const a = todosLosAnimes.find((x) => x.row === c.row);
+      return a ? { title: a.title, url: a.url } : null;
+    });
+  }
+  const res = await enviarMensaje(m);
   if (res?.ok) elementos.forEach(flashGuardado);
-  else toast(res?.error === "SINCRONIZANDO" ? "Sincronizando con la hoja… repite el cambio en un momento" : "No se pudo guardar el cambio");
+  else toast(res?.error === "SINCRONIZANDO" ? "Sincronizando con la hoja… repite el cambio en un momento" : "No se pudo guardar el cambio: " + mensajeError(res?.error || "error desconocido"));
   if (res?.ok) guardarListaCache();
   return !!res?.ok;
 }
@@ -2017,9 +2910,11 @@ function renderItem(anime, cargarPortadaInmediata = false, enGrupo = false) {
       valor = n > 0 ? String(Math.min(10, n)) : "";
       inputScore.value = valor;
     }
+    const previo = anime.score;
     anime.score = valor;
     aplicarColorNota(inputScore);
-    guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "score", valor }, inputScore);
+    guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "score", valor }, inputScore)
+      .then((ok) => { if (!ok) { anime.score = previo; inputScore.value = textoNotaVisible(anime); aplicarColorNota(inputScore); } });
   });
 
   const btnUltimoCap = el("a", { className: "btn-ultimo-cap", target: "_blank", title: "Ir al último capítulo visto", ariaLabel: "Último capítulo visto", textContent: "▶" });
@@ -2030,9 +2925,10 @@ function renderItem(anime, cargarPortadaInmediata = false, enGrupo = false) {
     e.preventDefault(); // se abre a mano: así el enlace no cambia mientras se procesa el clic
     if (!sig) return;
     window.open(sig, "_blank", "noopener");
+    const previo = anime.lastEpisodeUrl;
     anime.lastEpisodeUrl = sig;
-    enviarMensaje({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor: sig })
-      .then((r) => { if (!r?.ok) toast(mensajeError(r?.error || "error desconocido")); });
+    guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor: sig })
+      .then((ok) => { if (!ok) { anime.lastEpisodeUrl = previo; actualizarBotonUltimoCap(); } });
     actualizarBotonUltimoCap();
   });
   // Serie terminada y ya vista hasta el último capítulo publicado: sugiere pasarla a «Visto» con un toque
@@ -2094,10 +2990,12 @@ function renderItem(anime, cargarPortadaInmediata = false, enGrupo = false) {
   selectEstado.className = "estado";
   selectEstado.title = selectEstado.ariaLabel = "Estado";
   selectEstado.addEventListener("change", async () => {
+    const previo = anime.status;
     anime.status = selectEstado.value;
     card.dataset.estado = selectEstado.value;
     actualizarBotonUltimoCap();
     if (await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "status", valor: selectEstado.value }, selectEstado)) render();
+    else { anime.status = previo; selectEstado.value = previo; card.dataset.estado = previo; actualizarBotonUltimoCap(); }
   });
 
   const gsAnime = parseGeneros(anime.genre);
@@ -2175,25 +3073,43 @@ function pintarPortadaEditar(anime) {
 
 async function guardarPortadaEditar(anime, valor, elemento) {
   if (valor === String(anime.cover || "")) return;
+  const previo = anime.cover;
   anime.cover = valor;
-  if (elemento) await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "cover", valor }, elemento);
-  else await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "cover", valor });
+  const ok = elemento
+    ? await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "cover", valor }, elemento)
+    : await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "cover", valor });
+  if (!ok) {
+    anime.cover = previo;
+    if (animeEditando === anime) $("edPortadaUrl").value = previo || "";
+  }
   if (animeEditando === anime) pintarPortadaEditar(anime);
 }
 
 async function guardarTituloEnlaceEditar(anime, titulo, enlace, ...elementos) {
   if (titulo === String(anime.title || "") && enlace === String(anime.url || "")) return;
+  const previo = { title: anime.title, url: anime.url };
   anime.title = titulo;
   anime.url = enlace;
-  await guardar({ type: "UPDATE_TITLE_URL", row: anime.row, title: anime.title, url: anime.url }, ...elementos);
+  const ok = await guardar({ type: "UPDATE_TITLE_URL", row: anime.row, title: titulo, url: enlace, esperado: previo }, ...elementos);
+  if (!ok) {
+    anime.title = previo.title;
+    anime.url = previo.url;
+    if (animeEditando === anime) { $("edTitulo").value = previo.title || ""; $("edEnlace").value = previo.url || ""; }
+  }
   if (animeEditando === anime) $("edEncabezado").textContent = `Editar «${anime.title || "(sin título)"}»`;
 }
 
 async function guardarUltimoEditar(anime, valor, elemento) {
   if (valor === String(anime.lastEpisodeUrl || "")) return;
+  const previo = anime.lastEpisodeUrl;
   anime.lastEpisodeUrl = valor;
-  if (elemento) await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor }, elemento);
-  else await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor });
+  const ok = elemento
+    ? await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor }, elemento)
+    : await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor });
+  if (!ok) {
+    anime.lastEpisodeUrl = previo;
+    if (animeEditando === anime) $("edUltimo").value = previo || "";
+  }
 }
 
 // Vuelca los campos de texto que difieran de lo guardado (sin duplicar lo que
@@ -2280,15 +3196,19 @@ $("edNota").addEventListener("change", (e) => {
     valor = n > 0 ? String(Math.min(10, n)) : ""; // un 0 es «sin valorar»
     e.currentTarget.value = valor;
   }
+  const previo = anime.score;
   anime.score = valor;
   aplicarColorNota(e.currentTarget);
-  guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "score", valor }, e.currentTarget);
+  guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "score", valor }, e.currentTarget)
+    .then((ok) => { if (!ok) { anime.score = previo; e.currentTarget.value = textoNotaVisible(anime); aplicarColorNota(e.currentTarget); } });
 });
 $("edEstado").addEventListener("change", async (e) => {
   const anime = animeEditando;
   if (!anime) return;
+  const previo = anime.status;
   anime.status = e.currentTarget.value;
   if (await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "status", valor: e.currentTarget.value }, e.currentTarget)) render();
+  else { anime.status = previo; e.currentTarget.value = previo; }
 });
 $("edGenerosBtn").addEventListener("click", () => {
   const anime = animeEditando;
@@ -2317,8 +3237,8 @@ $("edEliminar").addEventListener("click", async () => {
   const anime = animeEditando;
   if (!anime) return;
   if (!confirm(`¿Eliminar «${anime.title}» de esta lista?`)) return;
-  const serieSnapshot = { title: anime.title, url: anime.url, score: anime.score, status: anime.status, genre: anime.genre, cover: anime.cover, lastEpisodeUrl: anime.lastEpisodeUrl, group: anime.group };
-  const r = await enviarMensaje({ type: "DELETE_SERIE_LOCAL", row: anime.row });
+  const serieSnapshot = { title: anime.title, url: anime.url, score: anime.score, status: anime.status, genre: anime.genre, cover: anime.cover, lastEpisodeUrl: anime.lastEpisodeUrl, group: anime.group, isGroup: anime.isGroup, anilistId: anime.anilistId, groupId: anime.groupId, listaId: listaCargadaId };
+  const r = await enviarMensaje({ type: "DELETE_SERIE_LOCAL", row: anime.row, title: anime.title, url: anime.url, listaId: listaCargadaId || undefined });
   if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); return; }
   todosLosAnimes = todosLosAnimes.filter((a) => a.row !== anime.row);
   seleccionMover.delete(anime.row);
@@ -2339,7 +3259,11 @@ async function cambiarGeneroEnHoja(fn) {
     if (nue.join("|") !== ant.join("|")) cambios.push({ a, valor: nue.join(", ") });
   });
   if (cambios.length) {
-    const res = await enviarMensaje({ type: "UPDATE_GENRES_BULK", cambios: cambios.map((c) => ({ row: c.a.row, valor: c.valor })) });
+    const res = await enviarMensaje({
+      type: "UPDATE_GENRES_BULK", listaId: listaCargadaId || undefined,
+      cambios: cambios.map((c) => ({ row: c.a.row, valor: c.valor })),
+      esperados: cambios.map((c) => ({ title: c.a.title, url: c.a.url })),
+    });
     if (!res?.ok) { toast("No se pudo guardar el cambio"); return false; }
     cambios.forEach((c) => { c.a.genre = c.valor; });
   }
@@ -2864,13 +3788,16 @@ async function finalizarPosicionamiento() {
     + (comparten ? ` Comparte nota con ${comparten} ${comparten === 1 ? "serie" : "series"}; puedes usar «Separar notas iguales» para ordenarlas.` : "");
 
   const aplicar = (volverAElegir) => {
+    const previo = anime.score;
     anime.score = nueva.toFixed(1);
     if (volverAElegir) abrirPosicionador(); else dlgPosicionarEl.close();
     render();
-    toast("Posicionamiento guardado localmente");
     guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "score", valor: anime.score })
-      .then(ok => toast(ok ? "Posicionamiento sincronizado" : "No se pudo sincronizar con Google Sheets"))
-      .catch(() => toast("No se pudo sincronizar el posicionamiento"));
+      .then(ok => {
+        if (ok) toast("Posicionamiento guardado");
+        else { anime.score = previo; render(); toast("No se pudo guardar el posicionamiento: se ha deshecho el cambio"); }
+      })
+      .catch(() => { anime.score = previo; render(); toast("No se pudo guardar el posicionamiento: se ha deshecho el cambio"); });
   };
 
   const guardarBtn = el("button", { className: "btn pos-primary", type: "button", textContent: "Guardar y terminar" });
@@ -3200,13 +4127,17 @@ function finalizarSeparacionEmpate() {
   const filas = cambios.map(c => el("div", { className: "pos-cambio" }, el("span", { className: "pos-cambio-nombre", textContent: posicionTitulo(c.anime) }), el("span", { className: "pos-cambio-notas", textContent: `${c.original.toFixed(1)} → ${c.nueva.toFixed(1)}` })));
   const guardarBtnEmpate = el("button", { className: "btn pos-primary", type: "button", textContent: "Guardar orden" });
   guardarBtnEmpate.addEventListener("click", () => {
-    aCambiar.forEach(c => { c.anime.score = c.nueva.toFixed(1); });
+    aCambiar.forEach(c => { c.previo = c.anime.score; c.anime.score = c.nueva.toFixed(1); });
     dlgPosicionarEl.close();
     render();
-    toast(`${aCambiar.length} series ordenadas por nota`);
     Promise.all(aCambiar.map(c => guardar({ type: "UPDATE_ANIME", row: c.anime.row, campo: "score", valor: c.anime.score })))
-      .then(resultados => { if (resultados.some(ok => !ok)) toast("Algunas notas no pudieron sincronizarse con Google Sheets"); })
-      .catch(() => toast("No se pudo sincronizar alguna nota"));
+      .then(resultados => {
+        let fallos = 0;
+        resultados.forEach((ok, i) => { if (!ok) { aCambiar[i].anime.score = aCambiar[i].previo; fallos++; } });
+        if (fallos) { render(); toast(`${fallos} nota(s) no se pudieron guardar y se han deshecho`); }
+        else toast(`${aCambiar.length} series ordenadas por nota`);
+      })
+      .catch(() => { aCambiar.forEach(c => { c.anime.score = c.previo; }); render(); toast("No se pudieron guardar las notas: se ha deshecho el cambio"); });
   });
   acciones.append(...[guardarBtnEmpate, corregir, cerrar].filter(Boolean));
 
@@ -3372,6 +4303,274 @@ document.addEventListener("keydown", (e) => {
 const btnPosicionarEl = $("btnPosicionar");
 if (btnPosicionarEl) btnPosicionarEl.addEventListener("click", abrirPosicionador);
 
+// --- Menú contextual de series y colecciones (personalizable) -----------------
+// Clic derecho, pulsación larga táctil o Shift+F10 sobre una card. Las
+// acciones que se enseñan y su orden salen de prefs.menus.anime; abrir/editar
+// son críticas y no se pueden quitar del menú, y todo lo demás sigue teniendo
+// su alternativa en la propia card o en el diálogo de edición. Sobre campos
+// de texto/selects manda el menú nativo. Si prefs desactiva los menús
+// (menus.anime: false) no se intercepta nada y vuelve el menú del navegador.
+const menuCtxEl = $("menuContextual");
+let menuCtxAbierto = false;
+let menuCtxFocoPrevio = null;
+let menuCtxSuprimirClick = false;
+
+function cerrarMenuContextual(restaurarFoco = false) {
+  if (!menuCtxEl || menuCtxEl.hidden) { menuCtxAbierto = false; return; }
+  menuCtxEl.hidden = true;
+  menuCtxEl.innerHTML = "";
+  menuCtxAbierto = false;
+  if (menuCtxEl.parentElement !== document.body) document.body.append(menuCtxEl);
+  const foco = menuCtxFocoPrevio;
+  menuCtxFocoPrevio = null;
+  if (restaurarFoco && foco?.isConnected) foco.focus({ preventScroll: true });
+}
+
+function abrirMenuContextual(items, x, y, dialogo) {
+  if (!menuCtxEl || !items.length) return;
+  cerrarMenuContextual();
+  menuCtxFocoPrevio = document.activeElement;
+  menuCtxEl.innerHTML = "";
+  for (const item of items) {
+    const boton = el("button", {
+      className: "menu-ctx-item" + (item.peligro ? " peligro" : ""), type: "button", textContent: item.etiqueta,
+    });
+    boton.setAttribute("role", "menuitem");
+    boton.dataset.accionMenu = item.id;
+    boton.addEventListener("click", () => { cerrarMenuContextual(); item.accion(); });
+    menuCtxEl.append(boton);
+  }
+  // Dentro de un <dialog> modal el menú tiene que vivir en el propio diálogo
+  // (capa superior); si no, queda bajo el backdrop y no se puede tocar.
+  (dialogo || document.body).append(menuCtxEl);
+  menuCtxEl.hidden = false;
+  menuCtxAbierto = true;
+  const ancho = menuCtxEl.offsetWidth, alto = menuCtxEl.offsetHeight;
+  menuCtxEl.style.left = `${Math.max(8, Math.min(x, innerWidth - ancho - 8))}px`;
+  menuCtxEl.style.top = `${Math.max(8, Math.min(y, innerHeight - alto - 8))}px`;
+  menuCtxEl.querySelector(".menu-ctx-item")?.focus({ preventScroll: true });
+}
+
+function copiarTextoMenu(texto, aviso) {
+  if (!navigator.clipboard?.writeText) { toast("No se pudo copiar en este navegador"); return; }
+  navigator.clipboard.writeText(texto).then(() => toast(aviso), () => toast("No se pudo copiar"));
+}
+
+async function eliminarSerieMenu(anime) {
+  if (!confirm(`¿Eliminar «${anime.title}» de esta lista?`)) return;
+  const serieSnapshot = { title: anime.title, url: anime.url, score: anime.score, status: anime.status, genre: anime.genre, cover: anime.cover, lastEpisodeUrl: anime.lastEpisodeUrl, group: anime.group, isGroup: anime.isGroup, anilistId: anime.anilistId, groupId: anime.groupId, listaId: listaCargadaId };
+  const r = await enviarMensaje({ type: "DELETE_SERIE_LOCAL", row: anime.row, title: anime.title, url: anime.url, listaId: listaCargadaId || undefined });
+  if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); return; }
+  todosLosAnimes = todosLosAnimes.filter((a) => a.row !== anime.row);
+  seleccionMover.delete(anime.row);
+  toastAccion("Serie eliminada", "Deshacer", () => deshacerEliminar(serieSnapshot));
+  guardarListaCache();
+  pintarBarraMover();
+  render();
+}
+
+function construirItemsMenu(anime) {
+  if (esGrupo(anime)) {
+    const miembros = miembrosDeGrupo(anime);
+    const definiciones = {
+      "abrir": { etiqueta: "Abrir colección", accion: () => abrirDialogoGrupo(anime) },
+      "editar-contenido": { etiqueta: "Añadir / quitar series…", accion: () => { abrirDialogoGrupo(anime); editarMiembrosGrupo(anime); } },
+      "copiar-nombre": { etiqueta: "Copiar nombre", accion: () => copiarTextoMenu(anime.title || "", "Nombre copiado") },
+      "desagrupar": { etiqueta: "Deshacer grupo", peligro: true, accion: async () => {
+        if (!confirm(`¿Deshacer «${anime.title}»? Las ${miembros.length} series volverán a aparecer sueltas.`)) return;
+        const r = await enviarMensaje({ type: "UNGROUP", row: anime.row, listaId: listaCargadaId || undefined });
+        if (!r?.ok) { toast(mensajeError(r?.error || "No se pudo deshacer el grupo")); return; }
+        if (dlgGrupoEl.open) dlgGrupoEl.close();
+        await cargar();
+        toast("Grupo deshecho");
+      } },
+    };
+    return idsMenuVisibles("coleccion", prefsAnime.menus, MENU_COLECCION_IDS)
+      .map((id) => ({ id, ...definiciones[id] }));
+  }
+  const enlace = urlSegura(anime.url);
+  const siguiente = anime.status === "-" ? urlSegura(siguienteCapitulo(anime.lastEpisodeUrl)) : "";
+  const ultimo = urlSegura(anime.lastEpisodeUrl);
+  const disponibles = [];
+  if (enlace) disponibles.push("abrir");
+  if (siguiente) disponibles.push("siguiente");
+  if (ultimo) disponibles.push("ultimo");
+  disponibles.push("editar", "generos", "estado");
+  if (listasCache.some((l) => !l.activa)) disponibles.push("mover");
+  if (!modoAgrupar) disponibles.push("agrupar");
+  if (enlace) disponibles.push("copiar-enlace");
+  if (esListaSinSheet()) disponibles.push("eliminar");
+  const definiciones = {
+    "abrir": { etiqueta: "Abrir ficha", accion: () => window.open(enlace, "_blank", "noopener") },
+    "siguiente": { etiqueta: "Abrir siguiente capítulo", accion: () => {
+      window.open(siguiente, "_blank", "noopener");
+      const previo = anime.lastEpisodeUrl;
+      anime.lastEpisodeUrl = siguiente;
+      guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "lastEpisodeUrl", valor: siguiente })
+        .then((ok) => { if (!ok) anime.lastEpisodeUrl = previo; render(); });
+    } },
+    "ultimo": { etiqueta: "Ir al último capítulo visto", accion: () => window.open(ultimo, "_blank", "noopener") },
+    "editar": { etiqueta: "Editar serie…", accion: () => abrirDialogoEditar(anime) },
+    "generos": { etiqueta: "Géneros…", accion: () => abrirDialogoGeneros(anime) },
+    "estado": { etiqueta: anime.status === "✔" ? "Marcar como Viendo" : "Marcar como Visto", accion: async () => {
+      const previo = anime.status;
+      anime.status = previo === "✔" ? "-" : "✔";
+      if (await guardar({ type: "UPDATE_ANIME", row: anime.row, campo: "status", valor: anime.status })) render();
+      else anime.status = previo;
+    } },
+    "mover": { etiqueta: "Mover a otra lista…", accion: () => abrirDialogoEditar(anime) },
+    "agrupar": { etiqueta: "Agrupar con otras…", accion: () => {
+      modoAgrupar = true;
+      modoEdicion = false;
+      $("btnAgrupar").setAttribute("aria-pressed", "true");
+      $("btnEdicion").setAttribute("aria-pressed", "false");
+      seleccionAgrupar.add(anime.row);
+      pintarBarraAgrupar();
+      render();
+      toast("Selecciona las series que quieras agrupar");
+    } },
+    "copiar-enlace": { etiqueta: "Copiar enlace", accion: () => copiarTextoMenu(enlace, "Enlace copiado") },
+    "eliminar": { etiqueta: "Eliminar de la lista", peligro: true, accion: () => eliminarSerieMenu(anime) },
+  };
+  return idsMenuVisibles("serie", prefsAnime.menus, disponibles)
+    .map((id) => ({ id, ...definiciones[id] }));
+}
+
+function animeDeCard(card) {
+  return todosLosAnimes.find((a) => String(a.row) === String(card?.dataset.row));
+}
+function abrirMenuDeCard(card, x, y) {
+  const anime = animeDeCard(card);
+  if (!anime) return false;
+  const items = construirItemsMenu(anime);
+  if (!items.length) return false;
+  const dialogo = card.closest("dialog[open]");
+  abrirMenuContextual(items, x, y, dialogo);
+  return true;
+}
+const esControlMenu = (t) => !!t?.closest?.("input, select, textarea, [contenteditable=\"true\"]");
+
+function manejarContextMenu(e) {
+  if (!prefsAnime.menus.activado || esControlMenu(e.target)) return;
+  const card = e.target.closest?.(".card");
+  if (!card) return;
+  if (abrirMenuDeCard(card, e.clientX, e.clientY)) e.preventDefault();
+}
+listaEl.addEventListener("contextmenu", manejarContextMenu);
+dlgGrupoEl.addEventListener("contextmenu", manejarContextMenu);
+
+// Pulsación larga táctil (en móvil no hay clic derecho fiable).
+let pulsacionLarga = null;
+function cancelarPulsacionLarga() {
+  if (pulsacionLarga) clearTimeout(pulsacionLarga.temporizador);
+  pulsacionLarga = null;
+}
+function manejarPulsacionLarga(e) {
+  if (e.pointerType !== "touch" || !prefsAnime.menus.activado || esControlMenu(e.target)) return;
+  const card = e.target.closest?.(".card");
+  if (!card) return;
+  cancelarPulsacionLarga();
+  const { clientX: x, clientY: y, pointerId } = e;
+  pulsacionLarga = { pointerId, x, y, temporizador: setTimeout(() => {
+    pulsacionLarga = null;
+    if (abrirMenuDeCard(card, x, y)) {
+      menuCtxSuprimirClick = true;
+      setTimeout(() => { menuCtxSuprimirClick = false; }, 700);
+      try { navigator.vibrate?.(10); } catch (err) {}
+    }
+  }, 550) };
+}
+for (const zona of [listaEl, dlgGrupoEl]) {
+  zona.addEventListener("pointerdown", manejarPulsacionLarga, { passive: true });
+  zona.addEventListener("pointermove", (e) => {
+    if (pulsacionLarga && e.pointerId === pulsacionLarga.pointerId
+      && Math.hypot(e.clientX - pulsacionLarga.x, e.clientY - pulsacionLarga.y) > 12) cancelarPulsacionLarga();
+  }, { passive: true });
+  zona.addEventListener("pointerup", cancelarPulsacionLarga, { passive: true });
+  zona.addEventListener("pointercancel", cancelarPulsacionLarga, { passive: true });
+  zona.addEventListener("keydown", (e) => {
+    if (!prefsAnime.menus.activado) return;
+    if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+    const card = e.target.closest?.(".card");
+    if (!card) return;
+    const caja = card.getBoundingClientRect();
+    if (abrirMenuDeCard(card, caja.left + 12, caja.top + 12)) e.preventDefault();
+  });
+}
+document.addEventListener("click", (e) => {
+  if (menuCtxSuprimirClick) { e.preventDefault(); e.stopPropagation(); menuCtxSuprimirClick = false; }
+}, true);
+document.addEventListener("pointerdown", (e) => {
+  if (menuCtxAbierto && !menuCtxEl.contains(e.target)) cerrarMenuContextual();
+}, true);
+addEventListener("resize", () => cerrarMenuContextual());
+document.addEventListener("scroll", (e) => {
+  if (menuCtxAbierto && e.target !== menuCtxEl) cerrarMenuContextual();
+}, true);
+menuCtxEl?.addEventListener("keydown", (e) => {
+  const items = [...menuCtxEl.querySelectorAll(".menu-ctx-item")];
+  const i = items.indexOf(document.activeElement);
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cerrarMenuContextual(true); }
+  else if (e.key === "Tab") cerrarMenuContextual();
+  else if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length]?.focus(); }
+  else if (e.key === "ArrowUp") { e.preventDefault(); items[(i - 1 + items.length) % items.length]?.focus(); }
+  else if (e.key === "Home") { e.preventDefault(); items[0]?.focus(); }
+  else if (e.key === "End") { e.preventDefault(); items[items.length - 1]?.focus(); }
+});
+
+// --- Atajos de teclado configurables (prefs.atajos) ----------------------------
+// Por defecto: Ctrl+←/→ panel anterior/siguiente (lo ejecuta panel-bridge,
+// aquí no se duplica) y Ctrl+, personalización. El resto solo actúa si prefs
+// lo define. Nunca interfieren al escribir en inputs/selects/textarea ni con
+// un diálogo abierto; Escape queda reservado para cerrar paneles/diálogos.
+function ejecutarAtajoTeclado(accion) {
+  switch (accion) {
+    case "anterior": case "siguiente":
+      if (enCarcasaAnime) {
+        try {
+          parent.postMessage({ source: "anime-biblioteca", type: "ir-relativo", panel: "anime", delta: accion === "anterior" ? -1 : 1 }, location.origin);
+        } catch (e) {}
+      }
+      break;
+    case "personalizacion": pedirPersonalizacion(); break;
+    case "buscar": busquedaEl.focus(); busquedaEl.select(); break;
+    case "agregar": setAgregarPanel(agregarPanelEl.hidden); break;
+    case "listas": setListasPanel(listasPanelEl.hidden); break;
+    case "edicion": $("btnEdicion").click(); break;
+    case "agrupar": $("btnAgrupar").click(); break;
+    case "posicionar": abrirPosicionador(); break;
+    case "estadisticas": renderEstadisticas(); if (!dlgStatsEl.open) dlgStatsEl.showModal(); break;
+    case "opciones": setHerramientas($("herramientas").hidden); break;
+    case "pendientes": filtroPendientesEl.click(); break;
+    case "vista":
+      if (prefsAnime.layout) toast("La vista la controla «Personalizar app».");
+      else {
+        ajustes.vista = ajustes.vista === "lista" ? "cuadricula" : "lista";
+        guardarAjustes();
+        toast(ajustes.vista === "lista" ? "Vista en lista" : "Vista en cuadrícula");
+      }
+      break;
+  }
+}
+window.addEventListener("keydown", (e) => {
+  if (e.defaultPrevented || e.repeat || e.isComposing || menuCtxAbierto) return;
+  if (!prefsAnime.teclado) return; // gestos.teclado desactivado en prefs
+  const combo = comboDeEvento(e);
+  if (!combo || combo === "escape") return;
+  const accion = resolverAtajos(prefsAnime.atajos).porCombo[combo];
+  if (!accion) return;
+  // Anterior/siguiente/personalización los ejecuta panel-bridge dentro de
+  // la carcasa (con el combo que diga prefs, respetando gestos.teclado y
+  // el atajo quitado): aquí no se duplican. Fuera de la carcasa sí, para
+  // que Ctrl+, al menos avise de dónde vive la personalización.
+  if (enCarcasaAnime && ["anterior", "siguiente", "personalizacion"].includes(accion)) return;
+  if (esControlMenu(e.target)) return; // escribiendo: el atajo no roba teclas
+  if (document.querySelector("dialog[open]")) return;
+  if ((combo === "space" || combo === "enter") && e.target.closest?.("button, a")) return;
+  e.preventDefault();
+  ejecutarAtajoTeclado(accion);
+});
+
 
 // --- Añadir anime por enlace ---------------------------------------------------
 
@@ -3405,7 +4604,7 @@ async function agregarManual() {
     return;
   }
   $("manualBtn").disabled = true;
-  const res = await enviarMensaje({ type: "ADD_SERIE_LOCAL", serie });
+  const res = await enviarMensaje({ type: "ADD_SERIE_LOCAL", serie, listaId: listaCargadaId || undefined });
   $("manualBtn").disabled = false;
   if (!res?.ok) { agregarStatusEl.textContent = mensajeError(res?.error || "error desconocido"); return; }
   ["manualTitulo", "manualUrl", "manualGenero", "manualNota", "manualPortada"].forEach((id) => { $(id).value = ""; });
@@ -3465,9 +4664,10 @@ async function agregarAnime() {
     agregarStatusEl.textContent = `No se ha añadido nada: ya tienes «${duplicado.anime.title}» en esta lista.`;
     return;
   }
+  const listaIdDestino = listaCargadaId || configActual?.listaId || undefined;
   agregarBtnEl.disabled = true;
   agregarStatusEl.textContent = "Buscando título y portada…";
-  let res = await enviarMensaje({ type: "REGISTER_ANIME", url });
+  let res = await enviarMensaje({ type: "REGISTER_ANIME", url, listaId: listaIdDestino });
 
   if (res?.ok && res.pregunta) {
     agregarStatusEl.textContent = "Esperando tu respuesta…";
@@ -3484,7 +4684,7 @@ async function agregarAnime() {
       existingUrl: r.candidato?.url || "",
       existingTitle: r.candidato?.title || "",
       nuevaFila: res.pregunta.nuevaFila,
-      listaId: res.pregunta.listaId || undefined
+      listaId: res.pregunta.listaId || listaIdDestino
     });
   }
 
@@ -3504,25 +4704,38 @@ async function procesarCompartido() {
   let p;
   try { p = new URL(location.href).searchParams; } catch (e) { return; }
   const textos = ["url", "text", "title"].map((k) => p.get(k) || "");
-  if (!textos.some(Boolean)) return;
+  let guardado = "";
+  try { guardado = sessionStorage.getItem("compartidoPendiente") || ""; } catch (e) {}
+  if (!textos.some(Boolean) && !guardado) return;
   try { history.replaceState(null, "", location.pathname); } catch (e) {} // recargar no debe volver a registrarlo
-  const todo = textos.join(" ");
+  const todo = textos.some(Boolean) ? textos.join(" ") : guardado;
   let enlace = todo.match(/https?:\/\/(?:www\.)?animeav1\.com\/media\/[^\s"'<>]+/i)?.[0];
   if (!enlace) { // enlace de una página fuente añadida en Opciones (beta)
     const fuentes = (await enviarMensaje({ type: "GET_FUENTES" }))?.fuentes || [];
     enlace = (todo.match(/https?:\/\/[^\s"'<>]+/gi) || []).find((u) => fuentes.some((f) => f.activa !== false && u.startsWith(f.origen + "/")));
   }
   if (!enlace) { toast("Ese enlace no es de animeav1.com ni de una página fuente añadida"); return; }
-  if (!configActual) { toast("Primero conecta una hoja o crea una lista local"); return; }
+  if (!configActual) {
+    try { sessionStorage.setItem("compartidoPendiente", enlace); } catch (e) {}
+    toast("Primero conecta una hoja o crea una lista local: el enlace queda guardado y se registrará al abrir una lista.");
+    return;
+  }
   // Nada se registra sin confirmación: un enlace compartido por un tercero no
   // debe añadir una serie ni sobrescribir el último capítulo por su cuenta.
   // (Los parámetros ya se limpiaron de la URL, también si se cancela.)
   const destino = configActual.titulo || "tu lista actual";
-  if (!confirm("¿Registrar este enlace en «" + destino + "»?\n\n" + enlace + "\n\nSe añadirá como serie nueva o, si ya estaba, se marcará como «Viendo» con ese capítulo."))
-    { toast("No se ha registrado nada"); return; }
+  if (!confirm("¿Registrar este enlace en «" + destino + "»?\n\n" + enlace + "\n\nSe añadirá como serie nueva o, si ya estaba, se marcará como «Viendo» con ese capítulo.")) {
+    try { sessionStorage.removeItem("compartidoPendiente"); } catch (e) {}
+    setAgregarPanel(true);
+    agregarUrlEl.value = enlace; // no se pierde: queda listo en «Añadir»
+    toast("No se ha registrado nada: el enlace queda en Añadir");
+    return;
+  }
   setAgregarPanel(true);
   agregarUrlEl.value = enlace;
   await agregarAnime();
+  if (!agregarUrlEl.value) { try { sessionStorage.removeItem("compartidoPendiente"); } catch (e) {} }
+  else { try { sessionStorage.setItem("compartidoPendiente", enlace); } catch (e) {} }
 }
 
 // Atajos de la PWA instalada (manifest shortcuts): ?atajo=pendientes | ?atajo=anadir
@@ -3654,6 +4867,7 @@ function pintarBarraMover() {
 // (de abajo arriba: en una hoja, al borrar una fila las de debajo cambian de número).
 async function moverVarias(animes, dest, selectEl) {
   if (moviendoSerie || !animes.length) return;
+  const origenId = listaCargadaId;
   if (!confirm(`¿Mover ${animes.length} serie${animes.length > 1 ? "s" : ""} a «${dest.name}»? Se quitarán de esta lista.`)) return;
   moviendoSerie = true;
   if (selectEl) selectEl.disabled = true;
@@ -3663,7 +4877,7 @@ async function moverVarias(animes, dest, selectEl) {
     let catCambio = false;
     for (const a of animes) {
       toast(`Moviendo ${movidas.length + repetidas.length + fallos.length + 1} de ${animes.length}…`);
-      const serie = { title: a.title, url: a.url, score: a.score, status: a.status, genre: a.genre, cover: a.cover, lastEpisodeUrl: a.lastEpisodeUrl };
+      const serie = { title: a.title, url: a.url, score: a.score, status: a.status, genre: a.genre, cover: a.cover, lastEpisodeUrl: a.lastEpisodeUrl, group: a.group, isGroup: a.isGroup, anilistId: a.anilistId, groupId: a.groupId };
       const r = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie, listaId: dest.id });
       if (r?.ok) { movidas.push(a); parseGeneros(a.genre).forEach((g) => { if (!cat.includes(g)) { cat.push(g); catCambio = true; } }); }
       else if (String(r?.error || "").includes("YA_EXISTE")) repetidas.push(a);
@@ -3671,7 +4885,7 @@ async function moverVarias(animes, dest, selectEl) {
     }
     if (catCambio) guardarCatalogoDe(dest.id, cat);
     for (const a of movidas.slice().sort((x, y) => y.row - x.row)) {
-      const d = await enviarMensaje({ type: "DELETE_SERIE", row: a.row, title: a.title });
+      const d = await enviarMensaje({ type: "DELETE_SERIE", row: a.row, title: a.title, url: a.url, listaId: origenId || undefined });
       if (!d?.ok) sinQuitar.push(a);
     }
     const quitadas = movidas.filter((a) => !sinQuitar.includes(a));
@@ -3681,7 +4895,7 @@ async function moverVarias(animes, dest, selectEl) {
     if (fallos.length) partes.push(`${fallos.length} con error`);
     toast(partes.join(" · "));
     seleccionMover.clear();
-    if (esListaSinSheet()) {
+    if (esListaSinSheet() && listaCargadaId === origenId) {
       const filasQuitadas = new Set(quitadas.map((a) => a.row));
       todosLosAnimes = todosLosAnimes.filter((x) => !filasQuitadas.has(x.row));
       render();
@@ -3699,10 +4913,10 @@ async function moverVarias(animes, dest, selectEl) {
 // Deshacer una eliminación del editor: se vuelve a añadir la serie (con todos
 // sus datos) a la lista activa.
 async function deshacerEliminar(serieSnapshot) {
-  const serie = { title: serieSnapshot.title, url: serieSnapshot.url, score: serieSnapshot.score, status: serieSnapshot.status, genre: serieSnapshot.genre, cover: serieSnapshot.cover, lastEpisodeUrl: serieSnapshot.lastEpisodeUrl, group: serieSnapshot.group };
-  const r = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie });
+  const serie = { title: serieSnapshot.title, url: serieSnapshot.url, score: serieSnapshot.score, status: serieSnapshot.status, genre: serieSnapshot.genre, cover: serieSnapshot.cover, lastEpisodeUrl: serieSnapshot.lastEpisodeUrl, group: serieSnapshot.group, isGroup: serieSnapshot.isGroup, anilistId: serieSnapshot.anilistId, groupId: serieSnapshot.groupId };
+  const r = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie, listaId: serieSnapshot.listaId || undefined });
   if (!r?.ok) { toast(`No se pudo deshacer la eliminación: ${mensajeError(r?.error || "error desconocido")}`); return false; }
-  await cargar();
+  if (listaCargadaId === serieSnapshot.listaId) await cargar();
   toast("Serie restaurada");
   return true;
 }
@@ -3710,16 +4924,15 @@ async function deshacerEliminar(serieSnapshot) {
 // Deshacer un movimiento: primero vuelve a la lista activa de origen (si ya
 // estaba allí, YA_EXISTE y se sigue) y después se quita del destino. Si lo
 // segundo falla, la serie queda en ambas listas y se avisa de la duplicada.
-async function deshacerMover(serie, dest, rowDestino) {
-  const origen = listasCache.find((l) => l.activa);
-  if (!origen) { toast("No se pudo deshacer el movimiento: no se sabe cuál es la lista de origen"); return false; }
-  const a = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie, listaId: origen.id });
+async function deshacerMover(serie, dest, rowDestino, origenId) {
+  if (!origenId) { toast("No se pudo deshacer el movimiento: no se sabe cuál es la lista de origen"); return false; }
+  const a = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie, listaId: origenId });
   if (!a?.ok && !String(a?.error || "").includes("YA_EXISTE")) {
     toast(`No se pudo deshacer el movimiento: ${mensajeError(a?.error || "error desconocido")}`);
     return false;
   }
-  const d = await enviarMensaje({ type: "DELETE_SERIE", row: rowDestino, title: serie.title, listaId: dest.id });
-  await cargar();
+  const d = await enviarMensaje({ type: "DELETE_SERIE", row: rowDestino, title: serie.title, url: serie.url, listaId: dest.id });
+  if (listaCargadaId === origenId) await cargar();
   if (!d?.ok) toast(`«${serie.title}» volvió a esta lista, pero no se pudo quitar de «${dest.name}»: puede estar duplicada en ambas listas`);
   else toast(`Movimiento deshecho: «${serie.title}» volvió a esta lista`);
   return !!d?.ok;
@@ -3728,11 +4941,12 @@ async function deshacerMover(serie, dest, rowDestino) {
 let moviendoSerie = false;
 async function moverSerie(anime, dest, selectEl) {
   if (moviendoSerie) return false;
+  const origenId = listaCargadaId;
   if (!confirm(`¿Mover «${anime.title}» a «${dest.name}»? Se quitará de esta lista.`)) return false;
   moviendoSerie = true;
   if (selectEl) selectEl.disabled = true;
   try {
-    const serie = { title: anime.title, url: anime.url, score: anime.score, status: anime.status, genre: anime.genre, cover: anime.cover, lastEpisodeUrl: anime.lastEpisodeUrl };
+    const serie = { title: anime.title, url: anime.url, score: anime.score, status: anime.status, genre: anime.genre, cover: anime.cover, lastEpisodeUrl: anime.lastEpisodeUrl, group: anime.group, isGroup: anime.isGroup, anilistId: anime.anilistId, groupId: anime.groupId };
     const a = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie, listaId: dest.id });
     if (!a?.ok) { toast(String(a?.error || "").includes("YA_EXISTE") ? `Ya está en «${dest.name}»: no se mueve` : mensajeError(a?.error || "error desconocido")); return false; }
     // El género pasa al catálogo de la lista destino si aún no lo tiene
@@ -3741,17 +4955,17 @@ async function moverSerie(anime, dest, selectEl) {
       const nuevos = parseGeneros(anime.genre).filter((g) => !cat.includes(g));
       if (nuevos.length) guardarCatalogoDe(dest.id, cat.concat(nuevos));
     } catch (e) {}
-    const d = await enviarMensaje({ type: "DELETE_SERIE", row: anime.row, title: anime.title });
+    const d = await enviarMensaje({ type: "DELETE_SERIE", row: anime.row, title: anime.title, url: anime.url, listaId: origenId || undefined });
     if (!d?.ok) { toast("Se copió a «" + dest.name + "», pero no se pudo quitar de esta lista: " + mensajeError(d?.error || "error desconocido")); return false; }
     const rowDestino = a.row;
-    if (esListaSinSheet()) {
+    if (esListaSinSheet() && listaCargadaId === origenId) {
       todosLosAnimes = todosLosAnimes.filter((x) => x.row !== anime.row);
       render();
       guardarListaCache();
     } else {
       await cargar(); // al borrar una fila de la hoja, las de debajo cambian de número
     }
-    toastAccion(`Movida a «${dest.name}»`, "Deshacer", () => deshacerMover(serie, dest, rowDestino));
+    toastAccion(`Movida a «${dest.name}»`, "Deshacer", () => deshacerMover(serie, dest, rowDestino, origenId));
     return true;
   } finally {
     moviendoSerie = false;
@@ -3784,6 +4998,13 @@ async function borrarListaGuardada(l) {
   const r = await enviarMensaje({ type: "DELETE_LISTA", id: l.id });
   if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); return; }
   try { localStorage.removeItem(claveCatalogoDe(l.id)); } catch (e) {}
+  if (r.eraActiva || l.activa) {
+    todosLosAnimes = [];
+    listaCargadaId = null;
+    seleccionMover.clear();
+    try { localStorage.removeItem("listaCache"); } catch (e) {}
+    await cargar();
+  }
   cargarListasPanel();
 }
 
@@ -3801,19 +5022,10 @@ function descargarJson(nombreArchivo, objeto) {
 async function exportarLista(l, btn) {
   btn.disabled = true;
   let datos;
-  if (l.tipo === "local" || l.tipo === "nube") {
-    const r = await enviarMensaje({ type: "EXPORT_LISTA_LOCAL", id: l.id });
-    if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); btn.disabled = false; return; }
-    datos = r.datos;
-  } else if (l.activa) {
-    // Lista de Google Sheets en uso: se exporta lo que se está viendo
-    datos = {
-      nombre: l.name,
-      series: todosLosAnimes.map((a) => ({ title: a.title, url: a.url, score: a.score, status: a.status, genre: a.genre, cover: a.cover, lastEpisodeUrl: a.lastEpisodeUrl })),
-    };
-  } else {
-    // Hoja guardada que no está abierta: se lee esa hoja sin cambiar de lista
-    const r = await enviarMensaje({ type: "EXPORT_LISTA", id: l.id });
+  {
+    // Siempre por la API: la hoja activa también incluye grupos y datos
+    // frescos; si hay datos corruptos, error en vez de un archivo vacío.
+    const r = await enviarMensaje({ type: (l.tipo === "local" || l.tipo === "nube") ? "EXPORT_LISTA_LOCAL" : "EXPORT_LISTA", id: l.id });
     if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); btn.disabled = false; return; }
     datos = r.datos;
   }
@@ -3839,13 +5051,30 @@ async function crearListaLocal() {
   cargarListasPanel();
 }
 
+const IMPORT_MAX_BYTES = 5 * 1024 * 1024;
+const IMPORT_MAX_SERIES = 5000;
+async function leerArchivoImportacion(archivo) {
+  if (archivo.size > IMPORT_MAX_BYTES) throw new Error("JSON_DEMASIADO_GRANDE");
+  let datos;
+  try { datos = JSON.parse(await archivo.text()); } catch (e) { throw new Error("JSON_INVALIDO"); }
+  const series = Array.isArray(datos) ? datos : datos?.series;
+  if (!Array.isArray(series)) throw new Error("JSON_INVALIDO");
+  if (series.length > IMPORT_MAX_SERIES) throw new Error("JSON_DEMASIADO_GRANDE");
+  return datos;
+}
 async function importarListaLocal(archivo) {
   listaLocalStatusEl.textContent = "Leyendo archivo…";
   let datos;
-  try { datos = JSON.parse(await archivo.text()); } catch (e) { datos = null; }
+  try { datos = await leerArchivoImportacion(archivo); }
+  catch (e) { listaLocalStatusEl.textContent = mensajeError(e.message); return; }
   const series = Array.isArray(datos) ? datos : datos?.series;
-  if (!Array.isArray(series)) { listaLocalStatusEl.textContent = mensajeError("JSON_INVALIDO"); return; }
+  const analisis = analizarImportacion(datos, []);
   const name = listaLocalNombreEl.value.trim() || String(datos?.nombre || "").trim() || archivo.name.replace(/\.json$/i, "");
+  if (!confirm(`Crear la lista «${name}» importando:\n\n· ${analisis.nuevas.length} serie(s)/grupo(s) válida(s)\n· ${analisis.existentes} duplicada(s) en el archivo se saltarán\n· ${analisis.invalidas} inválida(s) se saltarán` +
+      (analisis.gruposFaltantes ? `\n· ${analisis.gruposFaltantes} serie(s) apuntan a un grupo que no viene en el archivo` : ""))) {
+    listaLocalStatusEl.textContent = "Importación cancelada: no se ha creado nada.";
+    return;
+  }
   const res = await enviarMensaje({ type: "ADD_LISTA_LOCAL", name, series });
   if (!res?.ok) { listaLocalStatusEl.textContent = mensajeError(res?.error || "error desconocido"); return; }
   // Catálogo de géneros de la lista nueva: los del archivo y los que usan sus series
@@ -3854,7 +5083,7 @@ async function importarListaLocal(archivo) {
   const generos = unico([...delArchivo, ...enUso]);
   if (generos.length) guardarCatalogoDe(res.id, generos);
   listaLocalNombreEl.value = "";
-  listaLocalStatusEl.textContent = `Importada: ${res.name} (${res.total} series). Pulsa «Usar» para abrirla.`;
+  listaLocalStatusEl.textContent = `Importada: ${res.name} (${res.series ?? res.total} series, ${res.grupos || 0} grupos, ${res.duplicadas || 0} duplicadas y ${res.invalidas || 0} inválidas saltadas). Pulsa «Usar» para abrirla.`;
   toast("Lista importada");
   cargarListasPanel();
 }
@@ -3862,27 +5091,53 @@ async function importarListaLocal(archivo) {
 // Analiza un .json exportado contra las series que ya hay: separa las nuevas
 // de las que ya existen (por URL o título normalizados, también repetidas
 // dentro del propio archivo) y de las inválidas (sin título). No escribe nada.
+function anilistIdDe(x) {
+  const directo = Number(x?.anilistId ?? x?.idAniList ?? x?.anilist_id);
+  if (Number.isInteger(directo) && directo > 0) return directo;
+  const m = String(x?.url || x?.siteUrl || "").match(/anilist\.co\/anime\/(\d+)/i);
+  return m ? Number(m[1]) : null;
+}
 function analizarImportacion(datos, existentes = todosLosAnimes) {
   const series = Array.isArray(datos) ? datos : (Array.isArray(datos?.series) ? datos.series : null);
   const nuevas = [];
-  let yaExistentes = 0, invalidas = 0;
-  if (!series) return { nuevas, existentes: 0, invalidas: 0 };
-  const urls = new Set(), titulos = new Set();
+  let yaExistentes = 0, invalidas = 0, grupos = 0;
+  if (!series) return { nuevas, existentes: 0, invalidas: 0, grupos: 0, gruposFaltantes: 0 };
+  const urls = new Set(), titulos = new Set(), anilist = new Set(), nombresGrupo = new Set();
   for (const a of Array.isArray(existentes) ? existentes : []) {
-    if (!a || a.isGroup) continue;
+    if (!a) continue;
+    if (a.isGroup) { nombresGrupo.add(normalizarTituloSerie(a.title)); continue; }
     const u = normalizarUrlSerie(a.url); if (u) urls.add(u);
     const t = normalizarTituloSerie(a.title); if (t) titulos.add(t);
+    const id = anilistIdDe(a); if (id) anilist.add(id);
   }
-  for (const x of series) {
-    const title = String(x?.title ?? "").trim();
-    if (!x || typeof x !== "object" || !title) { invalidas++; continue; }
-    const u = normalizarUrlSerie(x.url), t = normalizarTituloSerie(title);
-    if ((u && urls.has(u)) || (t && titulos.has(t))) { yaExistentes++; continue; }
+  const gruposEnArchivo = new Set(series.filter((x) => x?.isGroup).map((x) => normalizarTituloSerie(x.title)));
+  let gruposFaltantes = 0;
+  const ordenadas = [...series].sort((a, b) => Number(!!b?.isGroup) - Number(!!a?.isGroup));
+  for (const x of ordenadas) {
+    const title = typeof x?.title === "string" ? x.title.trim() : "";
+    if (!x || typeof x !== "object" || Array.isArray(x) || !title || title.length > 300) { invalidas++; continue; }
+    const camposTexto = ["url", "siteUrl", "genre", "status", "cover", "lastEpisodeUrl", "group"];
+    if (camposTexto.some((c) => x[c] !== undefined && x[c] !== null && typeof x[c] !== "string")) { invalidas++; continue; }
+    if (String(x.url || "").length > 2000 || String(x.cover || "").length > 2000 || String(x.genre || "").length > 300) { invalidas++; continue; }
+    if (x.url && !String(x.url).startsWith("group:") && !urlSegura(x.url)) { invalidas++; continue; }
+    if (x.cover && !urlSegura(x.cover)) { invalidas++; continue; }
+    if (x.isGroup) {
+      const t = normalizarTituloSerie(title);
+      if (nombresGrupo.has(t)) { yaExistentes++; continue; }
+      nombresGrupo.add(t);
+      grupos++;
+      nuevas.push(x);
+      continue;
+    }
+    const u = normalizarUrlSerie(x.url || x.siteUrl), t = normalizarTituloSerie(title), id = anilistIdDe(x);
+    if ((id && anilist.has(id)) || (u && urls.has(u)) || (t && titulos.has(t))) { yaExistentes++; continue; }
     if (u) urls.add(u);
     if (t) titulos.add(t);
+    if (id) anilist.add(id);
+    if (x.group && !nombresGrupo.has(normalizarTituloSerie(x.group)) && !gruposEnArchivo.has(normalizarTituloSerie(x.group))) gruposFaltantes++;
     nuevas.push(x);
   }
-  return { nuevas, existentes: yaExistentes, invalidas };
+  return { nuevas, existentes: yaExistentes, invalidas, grupos, gruposFaltantes };
 }
 
 // Importa un .json en la lista activa añadiendo solo las series nuevas, una a
@@ -3896,31 +5151,33 @@ async function importarEnActiva(archivo) {
   try {
     listaLocalStatusEl.textContent = "Leyendo archivo…";
     let datos;
-    try { datos = JSON.parse(await archivo.text()); } catch (e) { datos = null; }
-    if (!Array.isArray(datos) && !Array.isArray(datos?.series)) {
-      listaLocalStatusEl.textContent = mensajeError("JSON_INVALIDO");
-      return;
-    }
+    try { datos = await leerArchivoImportacion(archivo); }
+    catch (e) { listaLocalStatusEl.textContent = mensajeError(e.message); return; }
+    const listaIdDestino = listaCargadaId;
+    if (!listaIdDestino) { listaLocalStatusEl.textContent = "Abre primero la lista destino."; return; }
     const analisis = analizarImportacion(datos, todosLosAnimes);
-    const activa = listasCache.find((l) => l.activa);
+    const activa = listasCache.find((l) => l.id === listaIdDestino);
     const destino = activa ? `«${activa.name}»` : "la lista activa";
-    if (!confirm(`Importar en ${destino}:\n\n· ${analisis.nuevas.length} serie(s) nueva(s) se añadirán\n· ${analisis.existentes} ya existente(s) se saltarán\n· ${analisis.invalidas} inválida(s) se saltarán\n\nNo se borrará nada de la lista.`)) {
+    if (!confirm(`Importar en ${destino}:\n\n· ${analisis.nuevas.length} serie(s)/grupo(s) nueva(s) se añadirán (${analisis.grupos} grupo(s))\n· ${analisis.existentes} ya existente(s) o duplicada(s) se saltarán\n· ${analisis.invalidas} inválida(s) se saltarán` +
+        (analisis.gruposFaltantes ? `\n· ${analisis.gruposFaltantes} serie(s) apuntan a un grupo que no existe` : "") +
+        `\n\nNo se borrará nada de la lista.`)) {
       listaLocalStatusEl.textContent = "Importación cancelada: no se ha añadido nada.";
       return;
     }
-    let anadidas = 0, saltadas = analisis.existentes, errores = 0;
+    let anadidas = 0, saltadas = analisis.existentes, errores = 0, avisos = 0;
     for (let i = 0; i < analisis.nuevas.length; i++) {
       listaLocalStatusEl.textContent = `Importando ${i + 1} de ${analisis.nuevas.length}…`;
       const x = analisis.nuevas[i];
-      const serie = { title: String(x.title).trim(), url: x.url, score: x.score, status: x.status, genre: x.genre, cover: x.cover, lastEpisodeUrl: x.lastEpisodeUrl, group: x.group, isGroup: x.isGroup };
-      const r = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie });
-      if (r?.ok) anadidas++;
+      const serie = { title: String(x.title).trim(), url: x.url, siteUrl: x.siteUrl, anilistId: x.anilistId, score: x.score, status: x.status, genre: x.genre, cover: x.cover, lastEpisodeUrl: x.lastEpisodeUrl, group: x.group, isGroup: x.isGroup, groupId: x.groupId };
+      const r = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie, listaId: listaIdDestino });
+      if (r?.ok) { anadidas++; avisos += (r.avisos || []).length; }
       else if (String(r?.error || "").includes("YA_EXISTE")) saltadas++;
       else errores++;
     }
-    await cargar();
-    const resumen = `Importación terminada: ${anadidas} añadida(s), ${saltadas} ya existente(s) saltada(s), ${analisis.invalidas} inválida(s) saltada(s)`
-      + (errores ? `, ${errores} con error` : "") + ".";
+    if (listaCargadaId === listaIdDestino) await cargar();
+    const resumen = `Importación terminada en ${destino}: ${anadidas} añadida(s), ${saltadas} ya existente(s) saltada(s), ${analisis.invalidas} inválida(s) saltada(s)`
+      + (errores ? `, ${errores} con error` : "")
+      + (avisos ? `, ${avisos} aviso(s) de campos que ese formato no puede guardar` : "") + ".";
     listaLocalStatusEl.textContent = resumen;
     toast(resumen, 4500);
   } finally {
@@ -4020,8 +5277,19 @@ async function cargarListasPanel() {
     const fijarBtn = el("button", { className: "btn-mini btn-fijar", type: "button", textContent: fijada ? "📌 Fijada" : "📌 Fijar", title: fijada ? "Quitar de la barra de listas" : "Fijar en la barra de listas (si fijas alguna, solo se muestran las fijadas)", ariaLabel: fijada ? "Quitar acceso directo" : "Fijar acceso directo" });
     fijarBtn.setAttribute("aria-pressed", String(fijada));
     fijarBtn.addEventListener("click", () => { alternarListaFijada(l.id); cargarListasPanel(); });
+    let conflictosBtn = null;
+    if (l.tipo === "nube" && l.conflictosNube > 0) {
+      conflictosBtn = el("button", { className: "btn-mini", type: "button", textContent: `⚠ Conflictos (${l.conflictosNube})`, title: "Descargar las versiones que perdieron en un conflicto de sincronización" });
+      conflictosBtn.addEventListener("click", async () => {
+        const r = await enviarMensaje({ type: "GET_CONFLICTOS_NUBE", id: l.id });
+        if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); return; }
+        descargarJson("conflictos-" + (l.name.replace(/[\\/:*?"<>|]+/g, "").trim() || "lista") + ".json",
+          { app: "AnimeAV1 Tracker", formato: 1, exportado: new Date().toISOString(), nombre: r.nombre, pendientes: r.pendientes, conflictos: r.conflictos, remotosSaltados: r.remotosSaltados });
+        toast("Conflictos descargados");
+      });
+    }
     const menu = el("div", { className: "lista-menu", hidden: !menusListaAbiertos.has(l.id) },
-      subir, bajar, renombrarBtn, fijarBtn, nubeBtn, enlaceBtn, ...vinculoBtns, (l.tipo === "local" || l.tipo === "nube" || l.activa) ? exportarBtn : null);
+      subir, bajar, renombrarBtn, fijarBtn, nubeBtn, enlaceBtn, conflictosBtn, ...vinculoBtns, (l.tipo === "local" || l.tipo === "nube" || l.activa) ? exportarBtn : null);
     const engranaje = el("button", { className: "icon-btn btn-engranaje", type: "button", title: "Más opciones de la lista", ariaLabel: "Más opciones de la lista" });
     engranaje.innerHTML = SVG_ENGRANAJE;
     engranaje.setAttribute("aria-expanded", String(!menu.hidden));
@@ -4038,6 +5306,9 @@ async function cargarListasPanel() {
             l.tipo === "local" ? el("span", { className: "etiqueta-local", textContent: "Local" }) : null,
             etiquetaNube,
             etiquetaVinculo,
+            l.corrupto ? el("span", { className: "etiqueta-local", textContent: "⚠ Datos dañados" }) : null,
+            l.pendientesNube ? el("span", { className: "etiqueta-local", textContent: `${l.pendientesNube} sin enviar` }) : null,
+            l.conflictosNube ? el("span", { className: "etiqueta-local", textContent: `${l.conflictosNube} conflicto(s)` }) : null,
             l.activa ? el("span", { className: "etiqueta-activa", textContent: "Activa" }) : null)),
         el("div", { className: "lista-acciones" }, usarBtn, borrarBtn, engranaje)),
       menu,
@@ -4081,7 +5352,10 @@ async function esperarSyncNube(id) {
   if (!r?.ok || !r.nube) return;
   avisoNube(r.nube);
   if (r.nube.ok && r.nube.conflictos > 0)
-    toast("Conflicto de sincronización: otro dispositivo guardó antes. Se ha traído su versión y la tuya queda guardada en este dispositivo.", 5000);
+    toastAccion("Conflicto de sincronización: otro dispositivo guardó antes. Tu versión queda guardada.", "Descargar conflictos", async () => {
+      const c = await enviarMensaje({ type: "GET_CONFLICTOS_NUBE", id });
+      if (c?.ok) descargarJson("conflictos.json", { app: "AnimeAV1 Tracker", formato: 1, exportado: new Date().toISOString(), nombre: c.nombre, pendientes: c.pendientes, conflictos: c.conflictos, remotosSaltados: c.remotosSaltados });
+    }, 8000);
   if (r.nube.ok && (r.nube.cambios > 0 || r.nube.conflictos > 0) && configActual?.listaId === id) cargar({ sinSync: true });
 }
 
@@ -4202,7 +5476,10 @@ function resumenVinculo(r) {
   const o = r.omitido;
   if (o === "sin_sesion_hoja") return "Vinculadas. Para sincronizar hace falta tener sesión de Google Sheets en este dispositivo.";
   if (o === "sin_nube") return "No se pudo sincronizar la lista de la nube: " + mensajeError(r.error || "NUBE_SIN_CONEXION");
-  if (o === "borrados_masivos") return `Sincronización detenida: iba a borrar ${r.borrados} series de golpe. Revisa que la hoja y la lista estén bien y vuelve a intentarlo.`;
+  if (o === "borrados_masivos") return `Sincronización detenida: iba a borrar ${r.borrados} series de golpe. Revisa que la hoja y la lista estén bien.`;
+  if (o === "duplicados") return `Sincronización detenida: hay series duplicadas (${(r.duplicados || []).map((d) => `«${d.titulos?.[0] || d.clave}» en ${d.lado}`).join(", ")}). Quita los duplicados y vuelve a intentarlo.`;
+  if (o === "base_corrupta") return "Sincronización detenida: el registro del vínculo está dañado (se guardó una copia cruda). No se ha tocado ninguna lista.";
+  if (o === "datos_corruptos") return "Sincronización detenida: los datos locales de la lista de la nube están dañados y en solo lectura.";
   if (o === "solo_lectura") return "La lista de la nube es de solo lectura.";
   if (o) return "Nada que sincronizar.";
   const t = (x) => x.actualizadas + x.anadidas + x.eliminadas;
@@ -4246,9 +5523,14 @@ function abrirVincular(l, listas, caja) {
 async function sincronizarVinculoManual(l, btn) {
   btn.disabled = true;
   toast("Sincronizando…");
-  const r = await enviarMensaje({ type: "VINCULO_SINCRONIZAR", id: l.id, forzar: true, interactivo: true });
+  let r = await enviarMensaje({ type: "VINCULO_SINCRONIZAR", id: l.id, forzar: true, interactivo: true });
+  if (r?.ok && r.omitido === "borrados_masivos") {
+    if (confirm(`La sincronización borraría ${r.borrados} series de golpe entre la hoja y la nube.\n\n¿Seguro que esos borrados son correctos y quieres aplicarlos?`)) {
+      r = await enviarMensaje({ type: "VINCULO_SINCRONIZAR", id: l.id, forzar: true, interactivo: true, forzarBorrados: true });
+    }
+  }
   btn.disabled = false;
-  toast(resumenVinculo(r));
+  toast(resumenVinculo(r), 5000);
   if (r?.ok && r.cambiosActiva) cargar();
 }
 
@@ -4282,10 +5564,16 @@ async function subirListaANube(l, btn) {
 // Quita del dispositivo una lista de la nube que ya no existe allí (sin preguntar por borrarla de la nube)
 async function quitarListaDeEsteDispositivo(id) {
   if (!confirm("¿Quitar esta lista de este dispositivo?\nYa no existe en la nube, así que las series que tengas guardadas solo aquí se perderán. Si quieres conservarlas, exporta antes un .json desde Tus listas.")) return;
-  const r = await enviarMensaje({ type: "DELETE_LISTA", id });
+  let r = await enviarMensaje({ type: "DELETE_LISTA", id });
+  if (!r?.ok && String(r?.error || "").startsWith("NUBE_PENDIENTES")) {
+    const n = String(r.error).split(":")[1] || "algunos";
+    if (!confirm(`Hay ${n} cambio(s) sin enviar que se perderán de este dispositivo. ¿Quitarla de todos modos?`)) return;
+    r = await enviarMensaje({ type: "DELETE_LISTA", id, forzarPendientes: true });
+  }
   if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); return; }
   try { localStorage.removeItem(claveCatalogoDe(id)); } catch (e) {}
   toast("Lista quitada de este dispositivo");
+  if (r.eraActiva) { todosLosAnimes = []; listaCargadaId = null; try { localStorage.removeItem("listaCache"); } catch (e) {} }
   cargar();
 }
 
@@ -4295,15 +5583,33 @@ async function quitarListaNube(l) {
   if (l.rol === "propietario") {
     borrarRemota = confirm(`¿Borrarla también de la nube?\nSe eliminará para todas las cuentas con las que la compartas y no se puede deshacer.\n\nAceptar = borrar de la nube · Cancelar = solo quitarla de este dispositivo`);
   }
+  // Primero enviar lo pendiente; si no se puede, confirmación específica
+  // antes de perderlo (y antes de borrar la lista remota).
+  const sinc = await enviarMensaje({ type: "NUBE_SINCRONIZAR", id: l.id });
+  let forzarPendientes = false;
+  if (!sinc?.ok) {
+    if (!confirm(`No se pudieron enviar los cambios pendientes (${mensajeError(sinc?.error || "error desconocido")}).\n\nSi continúas, esos cambios se perderán de este dispositivo${borrarRemota ? " y la lista se borrará de la nube" : ""}. ¿Continuar de todos modos?`)) return;
+    forzarPendientes = true;
+  }
   if (borrarRemota) {
     const b = await enviarMensaje({ type: "NUBE_BORRAR", id: l.id });
     if (!b?.ok) { errorNube(b); return; }
-  } else {
-    await enviarMensaje({ type: "NUBE_SINCRONIZAR", id: l.id }); // envía antes lo pendiente; si falla, no impide quitarla
   }
-  const r = await enviarMensaje({ type: "DELETE_LISTA", id: l.id });
+  let r = await enviarMensaje({ type: "DELETE_LISTA", id: l.id, forzarPendientes });
+  if (!r?.ok && String(r?.error || "").startsWith("NUBE_PENDIENTES")) {
+    const n = String(r.error).split(":")[1] || "algunos";
+    if (!confirm(`Quedan ${n} cambio(s) sin enviar que se perderán de este dispositivo. ¿Quitarla de todos modos?`)) return;
+    r = await enviarMensaje({ type: "DELETE_LISTA", id: l.id, forzarPendientes: true });
+  }
   if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); return; }
   try { localStorage.removeItem(claveCatalogoDe(l.id)); } catch (e) {}
+  if (r.eraActiva || l.activa) {
+    todosLosAnimes = [];
+    listaCargadaId = null;
+    seleccionMover.clear();
+    try { localStorage.removeItem("listaCache"); } catch (e) {}
+    await cargar();
+  }
   cargarListasPanel(); listarNube();
 }
 
@@ -4451,6 +5757,16 @@ function mensajeError(error) {
   if (c.includes("FALTA_TITULO")) return "Escribe el título de la serie.";
   if (c.includes("NO_ES_LISTA_LOCAL")) return "Esto solo está disponible en listas locales.";
   if (c.includes("JSON_INVALIDO")) return "Ese archivo no parece una lista exportada de AnimeAV1 Tracker (.json).";
+  if (c.startsWith("DATOS_CORRUPTOS")) return "Hay datos dañados en este dispositivo: están en modo solo lectura y no se han sobrescrito. Descarga la copia cruda o restaura el respaldo desde el aviso de la lista.";
+  if (c.startsWith("NUBE_PENDIENTES")) return "Esa lista tiene cambios sin enviar a la nube: sincronízala antes de quitarla o confirma que se pierdan.";
+  if (c.startsWith("CAMPO_NO_REPRESENTABLE")) return "Un campo es demasiado largo o no se puede guardar en la nube tal cual; acórtalo y vuelve a intentarlo.";
+  if (c.startsWith("URL_INVALIDA")) return "Ese enlace no es válido (debe empezar por https:// o http://).";
+  if (c.includes("OCUPADO_OTRA_PESTANA")) return "Otra pestaña está guardando datos: espera un momento y repite el cambio.";
+  if (c.includes("JSON_DEMASIADO_GRANDE")) return "Ese archivo es demasiado grande para importarlo.";
+  if (c.includes("NOMBRE_GRUPO_EXISTE")) return "Ya hay un grupo (o series) con ese nombre.";
+  if (c.includes("SINCRONIZANDO")) return "Sincronizando con la hoja… repite el cambio en un momento.";
+  if (c.includes("RESPALDO_INVALIDO")) return "El respaldo guardado tampoco es válido; descarga la copia cruda.";
+  if (c.includes("RESPALDO_NO_NECESARIO")) return "El dato actual ya es válido: no hace falta restaurar.";
   return c.replace(/^Error:\s*/, "");
 }
 
@@ -4472,7 +5788,7 @@ function crearFormConfigBase({ bienvenida }) {
     const res = await enviarMensaje({ type: "SAVE_CONFIG", url, clientId });
     btn.disabled = false;
     if (!res?.ok) { estado.textContent = mensajeError(res?.error || "Error desconocido"); return; }
-    configActual = { url, titulo: res.titulo, hoja: res.hoja };
+    configActual = { url, titulo: res.titulo, hoja: res.hoja, listaId: res.id };
     clientIdActual = clientId;
     estado.textContent = `Conectada: ${res.titulo} (pestaña «${res.hoja}»)` + (res.encabezadosCreados ? " · encabezados creados" : "");
     toast("Hoja conectada");
@@ -4770,7 +6086,7 @@ precargarBtn.addEventListener("click", async () => {
 fillCoversBtn.addEventListener("click", async () => {
   fillCoversBtn.disabled = true;
   fillStatusEl.textContent = "Buscando portadas… puede tardar un poco si hay muchas series.";
-  const res = await enviarMensaje({ type: "FILL_COVERS" });
+  const res = await enviarMensaje({ type: "FILL_COVERS", listaId: listaCargadaId || undefined });
   fillCoversBtn.disabled = false;
   if (!res || !res.ok) {
     fillStatusEl.textContent = "Error al buscar portadas: " + (res?.error || "error desconocido");
@@ -4783,7 +6099,7 @@ fillCoversBtn.addEventListener("click", async () => {
 migrateFlvBtn.addEventListener("click", async () => {
   migrateFlvBtn.disabled = true;
   migrateStatusEl.textContent = "Revisando enlaces de AnimeFLV… puede tardar un poco.";
-  const res = await enviarMensaje({ type: "MIGRATE_ANIMEFLV" });
+  const res = await enviarMensaje({ type: "MIGRATE_ANIMEFLV", listaId: listaCargadaId || undefined });
   migrateFlvBtn.disabled = false;
   if (!res || !res.ok) {
     migrateStatusEl.textContent = "Error: " + (res?.error || "error desconocido");
@@ -4804,23 +6120,34 @@ const syncEl = $("sync");
 // la lista cacheada deja de servir y se vuelve a pedir a Google Sheets.
 // Mismo criterio que en la extensión. Ojo: configActual solo tiene {url, titulo, hoja}.
 function claveListaActual() {
-  return configActual ? `${configActual.url}|${configActual.hoja || ""}` : "";
+  return configActual
+    ? `${configActual.listaId || ""}|${configActual.tipo || "hoja"}|${configActual.url || ""}|${configActual.hoja || ""}`
+    : "";
 }
 
 function leerListaCache() {
   try {
     const c = JSON.parse(localStorage.getItem("listaCache") || "null");
-    if (c && c.clave === claveListaActual() && Array.isArray(c.lista) && c.lista.length) return c;
+    // También vale una lista vacía: es un estado real, no «sin caché».
+    if (c && c.clave === claveListaActual() && Array.isArray(c.lista)) return c;
   } catch (e) {}
   return null;
 }
 
 let guardarCacheTimer = null;
 function guardarListaCache() {
+  // Foto y clave en el momento de programar: el temporizador no debe guardar
+  // datos de otra lista bajo la clave de esta si el usuario cambia de lista.
+  const clave = claveListaActual();
+  const listaId = listaCargadaId;
+  const lista = todosLosAnimes.slice();
   clearTimeout(guardarCacheTimer);
+  if (!configActual || !clave) {
+    try { localStorage.removeItem("listaCache"); } catch (e) {}
+    return;
+  }
   guardarCacheTimer = setTimeout(() => {
-    if (!configActual || !todosLosAnimes.length) return;
-    try { localStorage.setItem("listaCache", JSON.stringify({ clave: claveListaActual(), ts: Date.now(), lista: todosLosAnimes })); } catch (e) {}
+    try { localStorage.setItem("listaCache", JSON.stringify({ clave, listaId, ts: Date.now(), lista })); } catch (e) {}
   }, 400);
 }
 
@@ -4835,6 +6162,7 @@ function mostrarSync(texto, boton) {
 }
 
 async function cargarInterno(opciones = {}) {
+  const seq = ++cargaSeq;
   seleccionMover.clear();
   pintarBarraMover();
   errorEl.hidden = true;
@@ -4842,7 +6170,10 @@ async function cargarInterno(opciones = {}) {
   bienvenidaEl.hidden = true;
   mostrarSync("");
 
-  configActual = (await enviarMensaje({ type: "GET_CONFIG" }))?.config || null;
+  const resConfig = await enviarMensaje({ type: "GET_CONFIG" });
+  if (seq !== cargaSeq) return; // llegó una carga más nueva: esta ya no pinta
+  configActual = resConfig?.config || null;
+  const recuperacionConfig = resConfig?.recuperacion || [];
   refrescarCabeceraListas();
   cargarCatalogo(configActual?.listaId);
   filtrosEl.hidden = !configActual;
@@ -4851,6 +6182,7 @@ async function cargarInterno(opciones = {}) {
     // Se pinta ya la última lista conocida; mientras tanto se pide la de la hoja.
     cargandoEl.hidden = true;
     todosLosAnimes = cache.lista;
+    listaCargadaId = configActual.listaId || null;
     sincronizarCatalogo();
     render();
     inicializarContadorPortadas();
@@ -4861,19 +6193,27 @@ async function cargarInterno(opciones = {}) {
     listaEl.innerHTML = "";
   }
   if (!configActual) {
+    todosLosAnimes = [];
+    listaCargadaId = null;
+    try { localStorage.removeItem("listaCache"); } catch (e) {}
     // Primera vez: hay que elegir la hoja antes de nada
     cargandoEl.hidden = true;
     bienvenidaEl.innerHTML = "";
     bienvenidaEl.append(crearFormConfig({ bienvenida: true }));
     bienvenidaEl.hidden = false;
+    mostrarRecuperacion(recuperacionConfig);
+    lanzarCompararPendiente();
     return;
   }
 
+  const listaIdPedida = configActual.listaId || null;
   const res = await enviarMensaje({ type: "GET_ANIME_LIST", sinSync: !!opciones?.sinSync });
+  if (seq !== cargaSeq) return;
   refrescandoLista = false;
   cargandoEl.hidden = true;
 
-  if ((!res || !res.ok) && cache) {
+  if ((!res || !res.ok) && cache && !String(res?.error || "").startsWith("DATOS_CORRUPTOS")) {
+    listaCargadaId = listaIdPedida;
     // Sin conexión o sesión caducada: se sigue mostrando la lista guardada.
     const error = String(res?.error || "");
     const sesion = /NECESITA_INICIO_SESION|TOKEN_INVALIDO|NO_SE_OBTUVO_TOKEN|access_denied|interaction_required/.test(error);
@@ -4892,6 +6232,9 @@ async function cargarInterno(opciones = {}) {
   }
 
   if (!res || !res.ok) {
+    todosLosAnimes = [];
+    listaCargadaId = null;
+    listaEl.innerHTML = "";
     const error = String(res?.error || "");
     const hayQueIniciarSesion = /NECESITA_INICIO_SESION|TOKEN_INVALIDO|NO_SE_OBTUVO_TOKEN|access_denied|interaction_required/.test(error);
     errorEl.innerHTML = "";
@@ -4913,14 +6256,16 @@ async function cargarInterno(opciones = {}) {
         el("button", { className: "btn", textContent: "Cambiar de hoja", onclick: () => setHerramientas(true, "datos") }));
     }
     errorEl.hidden = false;
+    mostrarRecuperacion(res?.recuperacion || recuperacionConfig);
     return;
   }
 
-  mostrarSync("");
+  if (!mostrarRecuperacion(res.recuperacion || recuperacionConfig)) mostrarSync("");
   if (res.nube?.pendiente) esperarSyncNube(res.nube.id); else avisoNube(res.nube);
   sincronizarVinculoSilencioso();
   const igual = cache && JSON.stringify(cache.lista) === JSON.stringify(res.lista);
   todosLosAnimes = res.lista;
+  listaCargadaId = listaIdPedida;
   sincronizarCatalogo();
   lanzarCompararPendiente();
   sincronizarPush();
