@@ -1,5 +1,42 @@
 # Cambios
 
+## 1.7.0 — diciembre de 2026
+
+Añadir fuentes es ahora un tour guiado tocando la página elegida:
+solo hay que seleccionar cosas. Sin cambios de formato incompatibles
+(las recetas anteriores siguen valiendo) y sin redesplegar el Worker.
+
+- **Tour visual sobre la página.** Al pegar la dirección de
+  novedades, la página se muestra dentro de la app saneada y en solo
+  lectura (sin scripts, formularios ni enlaces activos) y un
+  bocadillo Aurora guía paso a paso con progreso: toca una tarjeta
+  de serie (se iluminan todas las iguales), el título, la portada,
+  el capítulo (saltable), confirma el enlace detectado solo y toca
+  el botón de siguiente página si lo hay (saltable) para que la
+  fuente también sea infinita. Cada selección se resalta en todas
+  las tarjetas y enseña ejemplos reales de lo entendido.
+- **Solo seleccionar.** Ningún selector CSS a la vista en el flujo
+  normal; quedan en «Avanzado» plegado. Los selectores inferidos
+  evitan clases con hash o números cambiantes para sobrevivir a
+  cambios de la web, y la receta se valida contando novedades
+  útiles antes de guardar, con avisos si solo salen 1-2 o si
+  título/capítulo salen vacíos en la mayoría.
+- **Si tocas lo que no es**, como un menú o un comentario, el tour
+  avisa con suavidad y marca con borde discontinuo la zona de
+  novedades detectada. Al terminar, vista previa tal cual quedará
+  en Descubrir, nombre sugerido editable y botones para corregir
+  cada paso sin empezar de cero.
+- **La IA opcional sigue ahí** como «Que lo detecte la IA»: su
+  propuesta se enseña resaltada en el mismo tour para confirmarla
+  tocando, no a ciegas. También sigue la lista de grupos detectados
+  para elegir sin tocar la página (teclado/lector de pantalla), y
+  si la página no se puede leer, salida clara a la receta manual.
+- La receta guarda además el selector del botón «Siguiente»
+  tocado (`siguiente`), que el scroll infinito usa antes que la
+  detección automática; las fuentes sin ese campo no cambian.
+- Versión visible 1.7.0 y caché del service worker
+  `anime-biblioteca-v15`. **No hace falta redesplegar el Worker.**
+
 ## 1.6.0 — diciembre de 2026
 
 Descubrir infinito: las novedades ya no se acaban en la primera

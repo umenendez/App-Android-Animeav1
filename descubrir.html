@@ -58,7 +58,7 @@
   <h2 id="fuenteTituloDialogo">Añadir fuente</h2>
   <ol id="asistentePasos" class="asistente-pasos" aria-label="Pasos para añadir una fuente">
     <li data-indicador="1" class="activo">1 · Dirección</li>
-    <li data-indicador="2">2 · Elegir tarjetas</li>
+    <li data-indicador="2">2 · Tour guiado</li>
     <li data-indicador="3">3 · Ajustar</li>
     <li data-indicador="4">4 · Probar y guardar</li>
   </ol>
@@ -81,12 +81,33 @@
   </section>
 
   <section class="asistente-paso" data-paso="2" hidden>
-    <p class="selector-obra">La app ha leído la página y ha agrupado lo que parecen novedades. Elige el grupo que se parezca a las tarjetas de esa web.</p>
-    <p id="candidatosEstado" class="fuente-prueba" role="status"></p>
-    <div id="candidatos" class="candidatos"></div>
+    <div id="tourCaja">
+      <div class="tour-bocadillo" role="status" aria-live="polite">
+        <p id="tourProgreso" class="tour-progreso">Paso 1 de 6</p>
+        <div class="tour-barra" aria-hidden="true"><span id="tourBarraRelleno"></span></div>
+        <h3 id="tourTitulo">Toca una tarjeta de serie</h3>
+        <p id="tourTexto" class="selector-obra">Esta es la página que has elegido, en solo lectura. Toca una de sus novedades.</p>
+        <p id="tourEntendido" class="tour-entendido" hidden></p>
+        <p id="tourAviso" class="fuente-aviso" role="alert" hidden></p>
+        <div class="fuente-botones tour-botones">
+          <button type="button" id="tourAtras" class="selector-cancelar" hidden>Atrás</button>
+          <button type="button" id="tourSaltar" class="selector-cancelar" hidden>Saltar</button>
+          <button type="button" id="tourSiguiente" class="fuente-guardar" hidden>Está bien, seguir</button>
+          <button type="button" id="tourZoom" class="selector-cancelar" aria-pressed="false">Ampliar</button>
+        </div>
+      </div>
+      <div id="tourPagina" class="tour-pagina" aria-label="Página elegida en solo lectura. Toca los elementos que pide el tour."></div>
+      <p id="tourSinPagina" class="fuente-aviso" role="status" hidden></p>
+    </div>
+    <details id="tourAlternativas" class="ia-panel">
+      <summary>Otras formas de elegir (sin tocar la página)</summary>
+      <p class="selector-obra">Grupos que la app ha detectado en la página. Elige uno si prefieres no tocarla o si usas teclado o lector de pantalla.</p>
+      <p id="candidatosEstado" class="fuente-prueba" role="status"></p>
+      <div id="candidatos" class="candidatos"></div>
+    </details>
     <details id="iaPanel" class="ia-panel">
-      <summary>Mejorar con IA (opcional)</summary>
-      <p class="selector-obra">Sin IA el asistente ya funciona. Si conectas una, se le envía <strong>solo un extracto limpio y recortado del HTML público</strong> de esa página de novedades: ni tu lista, ni tu cuenta, ni cookies. La clave se guarda solo en este dispositivo, nunca en el repo ni en la exportación de ajustes, y la respuesta se prueba aquí antes de guardar nada.</p>
+      <summary>Que lo detecte la IA (opcional)</summary>
+      <p class="selector-obra">Sin IA el tour ya funciona. Si conectas una, se le envía <strong>solo un extracto limpio y recortado del HTML público</strong> de esa página de novedades: ni tu lista, ni tu cuenta, ni cookies. La clave se guarda solo en este dispositivo, nunca en el repo ni en la exportación de ajustes. Su propuesta se te enseñará en el tour, resaltada sobre la página, para que la confirmes tocando.</p>
       <label class="fuente-campo">Dirección del servicio (compatible con OpenAI)
         <input id="iaEndpoint" type="url" placeholder="https://api.openai.com/v1" autocomplete="off" />
       </label>
@@ -97,7 +118,7 @@
         <input id="iaClave" type="password" placeholder="sk-…" autocomplete="off" />
       </label>
       <div class="fuente-botones">
-        <button type="button" id="iaMejorar" class="fuente-guardar">Mejorar con IA</button>
+        <button type="button" id="iaMejorar" class="fuente-guardar">Que lo detecte la IA</button>
         <button type="button" id="iaBorrarClave" class="selector-cancelar">Borrar clave</button>
       </div>
       <p id="iaEstado" class="fuente-prueba" role="status"></p>
@@ -105,7 +126,9 @@
   </section>
 
   <section class="asistente-paso" data-paso="3" hidden>
-    <p class="selector-obra">Ajusta qué se lee de cada tarjeta y mira la vista previa. «Automático» suele bastar.</p>
+    <p class="selector-obra">Así quedarán las novedades en Descubrir. Si algo no encaja, vuelve al paso concreto del tour sin empezar de cero.</p>
+    <div id="tourCorregir" class="fuente-botones tour-corregir"></div>
+    <p id="tourAvisosPrevia" class="fuente-aviso" role="status" hidden></p>
     <label class="fuente-campo">Nombre de la fuente
       <input id="fuenteNombre" type="text" placeholder="Ej.: Mi fuente" autocomplete="off" />
     </label>
@@ -127,7 +150,7 @@
     <h3 class="asistente-subtitulo">Vista previa</h3>
     <div id="asistentePrevia" class="asistente-previa"></div>
     <details class="fuente-receta-detalle">
-      <summary>Selectores CSS avanzados</summary>
+      <summary>Avanzado: selectores CSS</summary>
       <fieldset class="fuente-receta">
         <legend>Receta (selectores CSS)</legend>
         <label class="fuente-campo">Cada novedad
@@ -147,6 +170,9 @@
         </label>
         <label class="fuente-campo">Cuándo
           <input id="recetaCuando" type="text" placeholder="time, .fecha" autocomplete="off" />
+        </label>
+        <label class="fuente-campo">Botón de siguiente página
+          <input id="recetaSiguiente" type="text" placeholder="a.next, a[rel=next]" autocomplete="off" />
         </label>
       </fieldset>
     </details>

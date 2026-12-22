@@ -424,7 +424,7 @@
     if (!nombre || !url) return null;
     const tipo = TIPOS_FUENTE.includes(f.tipo) ? f.tipo : 'ANIME';
     const receta = {};
-    for (const k of ['item', 'titulo', 'enlace', 'portada', 'capitulo', 'cuando']) {
+    for (const k of ['item', 'titulo', 'enlace', 'portada', 'capitulo', 'cuando', 'siguiente']) {
       const v = String(f.receta?.[k] || '').trim().slice(0, 200);
       if (v) receta[k] = v;
     }
@@ -631,7 +631,7 @@
   function validarRecetaIA(o) {
     if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
     const receta = {};
-    for (const k of ['item', 'titulo', 'enlace', 'portada', 'capitulo', 'cuando']) {
+    for (const k of ['item', 'titulo', 'enlace', 'portada', 'capitulo', 'cuando', 'siguiente']) {
       const v = selectorSeguro(o[k]);
       if (v) receta[k] = v;
     }
@@ -801,6 +801,84 @@
       } catch (e) { /* enlace roto: siguiente candidato */ }
     }
     return '';
+  }
+
+  // --- v1.7.0: tour guiado tocando la página (puro) ---
+  // Pasos del tour: solo seleccionar. «saltable» = se puede omitir.
+  const PASOS_TOUR = [
+    { id: 'tarjeta', titulo: 'Toca una tarjeta de serie', saltable: false,
+      texto: 'Esta es la página que has elegido, en solo lectura. Toca una de sus novedades y se iluminarán todas las tarjetas iguales.' },
+    { id: 'titulo', titulo: 'Toca el título', saltable: false,
+      texto: 'Dentro de una tarjeta iluminada, toca el nombre de la serie.' },
+    { id: 'portada', titulo: 'Toca la portada', saltable: true,
+      texto: 'Toca la imagen de la serie en una tarjeta iluminada. Si no hay portadas, salta este paso.' },
+    { id: 'capitulo', titulo: 'Toca el capítulo', saltable: true,
+      texto: 'Toca donde pone el capítulo o episodio. Si la página no lo muestra, salta este paso.' },
+    { id: 'enlace', titulo: 'Confirma el enlace', saltable: false,
+      texto: 'Este es el enlace que se abrirá al tocar la novedad. Si lleva a otro sitio, toca el enlace correcto.' },
+    { id: 'siguiente', titulo: '¿Hay botón de siguiente página?', saltable: true,
+      texto: 'Si la página tiene un botón «Siguiente» para ver novedades más antiguas, tócalo y Descubrir será infinito también en esta fuente. Si no, salta.' },
+  ];
+  // Clase con pinta de hash o generada: no sobrevivirá a un cambio de
+  // la web, así que no entra en los selectores del tour.
+  function esClaseInestable(c) {
+    const x = String(c || '');
+    if (!/^[a-zA-Z][\w-]*$/.test(x)) return true; // tailwind con / [ ] : etc.
+    if (/^(active|selected|hover|hidden|open|closed|current|visible)$/i.test(x)) return true;
+    if (/^(css|sc|jsx|emotion|styled)-[a-z0-9]{4,}$/i.test(x)) return true;
+    if (/^[a-z]{1,3}[0-9][a-z0-9]{4,}$/i.test(x)) return true; // a1b2c3d4
+    if (/[-_][a-f0-9]{6,}$/i.test(x)) return true; // card-a1b2c3d4e5
+    if (/[-_]\d{3,}$/.test(x)) return true; // item-12345
+    if (/^[a-f0-9]{8,}$/i.test(x)) return true;
+    if (x.length >= 24 && /\d/.test(x)) return true;
+    return false;
+  }
+  const clasesEstablesTour = (clases) => [...new Set((Array.isArray(clases) ? clases : [])
+    .map((c) => String(c || '').trim()).filter((c) => c && !esClaseInestable(c)))];
+  // Selector estable de un elemento: etiqueta + hasta 2 clases
+  // semánticas (las que suenan a tarjeta/título/capítulo primero).
+  function selectorEstableTour(tag, clases) {
+    const t = String(tag || '').toLowerCase().replace(/[^a-z0-9-]/g, '') || '*';
+    const buenas = clasesEstablesTour(clases);
+    const semantica = /(card|item|post|serie|title|titulo|name|nombre|chapter|capitulo|episode|episodio|cover|portada|thumb|image|imagen|next|siguiente|pagination|obra|novedad|entry|release|update)/i;
+    buenas.sort((a, b) => (semantica.test(b) ? 1 : 0) - (semantica.test(a) ? 1 : 0)
+      || a.length - b.length);
+    const elegidas = buenas.slice(0, 2);
+    return t + (elegidas.length ? '.' + elegidas.join('.') : '');
+  }
+  // ¿El descriptor (etiqueta+clases+id de los ancestros) huele a menú,
+  // comentarios, avatar, pie o barra lateral? Ahí no hay novedades.
+  function zonaProhibidaTour(descriptor) {
+    const d = String(descriptor || '').toLowerCase();
+    if (/(^|[\s.#_-])(nav|header|footer|aside|menu|sidebar|comentarios?|comments?|avatar|perfil|profile|social|login|registro|cookie|banner|publicidad|ads?)([\s.#_-]|$)/.test(d)) return true;
+    return /nav-|-nav|menu-|-menu|footer|header|sidebar|comment|avatar/.test(d);
+  }
+  // Saneado de la vista del tour: fuera scripts, estilos, formularios,
+  // marcos y manejadores; enlaces e imágenes quedan para verlos, pero
+  // sin poder navegar ni ejecutar nada de la página elegida.
+  function sanearHtmlTour(html) {
+    return String(html || '')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<(script|style|iframe|object|embed|form|noscript|svg|canvas|video|audio|template)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+      .replace(/<(script|style|iframe|object|embed|form|noscript|svg|canvas|video|audio|template|link|meta|base|input|button|select|textarea)\b[^>]*\/?>/gi, ' ')
+      .replace(/\s(?:on\w+|style|srcdoc|formaction|xlink:href)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/\b(href|src|action)\s*=\s*(?:"\s*(?:javascript|data|vbscript):[^"]*"|'\s*(?:javascript|data|vbscript):[^']*')/gi, '$1="#"');
+  }
+  // Avisos de la vista previa del tour antes de guardar.
+  function avisosPreviaTour(items) {
+    const r = resumenPruebaFuente(items);
+    const avisos = [];
+    if (!r.total) avisos.push('No se detecta ninguna novedad con lo que has tocado.');
+    else if (r.total <= 2) avisos.push('Solo se detectan ' + r.total
+      + ' novedades: quizá tocaste un grupo que no es el de novedades.');
+    if (r.total && r.titulosVacios > r.total / 2) {
+      avisos.push('El título sale vacío en la mayoría: vuelve a tocar el título.');
+    }
+    if (r.total >= 4 && r.sinCapitulo > r.total / 2) {
+      avisos.push('El capítulo no se detecta en la mayoría: tócalo de nuevo o sáltalo si la página no lo muestra.');
+    }
+    if (r.duplicados) avisos.push('Hay ' + r.duplicados + ' novedades duplicadas.');
+    return avisos;
   }
   /*__PURE_END__*/
 
@@ -1250,7 +1328,18 @@
     const items = parsearFuente(html, fuente, { urlPagina });
     let siguienteUrl = '';
     if (fuente.manual) {
-      siguienteUrl = detectarSiguienteUrl(html, urlPagina || fuente.url);
+      if (fuente.receta?.siguiente) {
+        try {
+          const docSig = new DOMParser().parseFromString(html, 'text/html');
+          const n = docSig.querySelector(fuente.receta.siguiente);
+          const href = n?.getAttribute?.('href') || n?.querySelector?.('a[href]')?.getAttribute('href') || '';
+          if (href) siguienteUrl = new URL(href, urlPagina || fuente.url).href;
+          if (!urlFuenteValida(siguienteUrl)) siguienteUrl = '';
+        } catch (e) { siguienteUrl = ''; }
+      }
+      if (!siguienteUrl) {
+        siguienteUrl = detectarSiguienteUrl(html, urlPagina || fuente.url);
+      }
       if (siguienteUrl === (urlPagina || fuente.url)) siguienteUrl = '';
     }
     return { items, siguienteUrl };
@@ -2051,6 +2140,7 @@
       item: $('recetaItem').value, titulo: $('recetaTitulo').value,
       enlace: $('recetaEnlace').value, portada: $('recetaPortada').value,
       capitulo: $('recetaCapitulo').value, cuando: $('recetaCuando').value,
+      siguiente: $('recetaSiguiente').value,
     },
   });
   const fuenteTemporal = () => validarFuente({
@@ -2061,6 +2151,7 @@
       item: $('recetaItem').value, titulo: $('recetaTitulo').value,
       enlace: $('recetaEnlace').value, portada: $('recetaPortada').value,
       capitulo: $('recetaCapitulo').value, cuando: $('recetaCuando').value,
+      siguiente: $('recetaSiguiente').value,
     },
   });
   function irPasoAsistente(n) {
@@ -2076,7 +2167,7 @@
     $('asistenteSiguiente').textContent = pasoAsistente === 1
       ? (lecturaFallidaUrl === $('fuenteUrl').value.trim()
         ? 'Continuar con receta manual' : 'Analizar página')
-      : pasoAsistente === 2 ? 'Continuar' : 'Probar y revisar';
+      : pasoAsistente === 2 ? 'Ver vista previa' : 'Probar y revisar';
     $('fuenteProbar').hidden = pasoAsistente !== 4;
     $('fuenteGuardar').hidden = pasoAsistente !== 4;
     $('fuenteDialogo').scrollTop = 0;
@@ -2092,7 +2183,8 @@
     $('fuenteTipo').value = fuente?.tipo || 'MANHWA';
     for (const [id, k] of [['recetaItem', 'item'], ['recetaTitulo', 'titulo'],
       ['recetaEnlace', 'enlace'], ['recetaPortada', 'portada'],
-      ['recetaCapitulo', 'capitulo'], ['recetaCuando', 'cuando']]) {
+      ['recetaCapitulo', 'capitulo'], ['recetaCuando', 'cuando'],
+      ['recetaSiguiente', 'siguiente']]) {
       $(id).value = fuente?.receta?.[k] || '';
     }
     $('candidatos').textContent = '';
@@ -2364,7 +2456,481 @@
     poblarCamposAsistente(c);
     pintarCandidatos();
     refrescarPreviaAsistente();
+    if (tourDisponible) sincronizarTourDesdeReceta();
   }
+  // --- v1.7.0: tour guiado tocando la página elegida ---
+  // La página se muestra saneada y en solo lectura dentro del diálogo;
+  // cada toque infiere el selector del grupo/campo y lo resalta en
+  // todas las tarjetas. Solo seleccionar: los CSS quedan en Avanzado.
+  let tourPaso = 0;
+  let tourGrupo = []; // elementos originales del grupo elegido
+  let tourPorTid = new Map();
+  let tourClonPorTid = new Map();
+  let tourEntendido = {}; // campo -> texto de ejemplo entendido
+  let tourDisponible = false;
+  const RECETA_POR_PASO = { tarjeta: 'recetaItem', titulo: 'recetaTitulo',
+    portada: 'recetaPortada', capitulo: 'recetaCapitulo',
+    enlace: 'recetaEnlace', siguiente: 'recetaSiguiente' };
+  const descriptorDe = (el) => {
+    const partes = [];
+    let n = el;
+    for (let i = 0; n && i < 6; i++, n = n.parentElement) {
+      partes.push(n.tagName.toLowerCase()
+        + (n.id ? '#' + n.id : '')
+        + [...(n.classList || [])].map((c) => '.' + c).join(''));
+    }
+    return partes.join(' ');
+  };
+  const enZonaProhibida = (el) => !!el?.closest?.('nav, header, footer, aside, form')
+    || zonaProhibidaTour(descriptorDe(el));
+  function construirVistaTour() {
+    const caja = $('tourPagina');
+    caja.textContent = '';
+    tourPorTid = new Map(); tourClonPorTid = new Map();
+    tourGrupo = []; tourEntendido = {}; tourDisponible = false;
+    const cuerpo = docAnalizado?.body;
+    if (!cuerpo || !textoLimpio(cuerpo.textContent)) {
+      $('tourSinPagina').hidden = false;
+      $('tourSinPagina').textContent = 'Esta página no se puede mostrar aquí (puede ser un feed o una página que exige JavaScript). Elige un grupo de la lista de abajo o continúa con la receta manual en Avanzado.';
+      caja.hidden = true;
+      return false;
+    }
+    // Identidad compartida entre el documento analizado y su copia
+    // saneada: cada elemento lleva su número y el toque se traduce.
+    [...docAnalizado.querySelectorAll('*')].slice(0, 4000)
+      .forEach((el, i) => el.setAttribute('data-tid', String(i)));
+    const clon = cuerpo.cloneNode(true);
+    clon.querySelectorAll('script, style, iframe, object, embed, form, noscript, svg, canvas, video, audio, template, link, meta, base')
+      .forEach((n) => n.remove());
+    const base = $('fuenteUrl').value.trim();
+    let nodos = 0;
+    for (const el of [...clon.querySelectorAll('*')]) {
+      if (++nodos > 2500) { el.remove(); continue; }
+      const tid = el.getAttribute('data-tid');
+      for (const attr of [...el.attributes]) {
+        if (!['class', 'data-tid', 'alt', 'title', 'rel'].includes(attr.name)) {
+          el.removeAttribute(attr.name);
+        }
+      }
+      if (el.tagName === 'A') {
+        const original = tid !== null
+          ? docAnalizado.querySelector(`[data-tid="${tid}"]`) : null;
+        const href = original?.getAttribute('href') || '';
+        try { el.dataset.tourHref = href ? new URL(href, base).href : ''; }
+        catch (e) { el.dataset.tourHref = ''; }
+      }
+      if (el.tagName === 'IMG') {
+        const original = tid !== null
+          ? docAnalizado.querySelector(`[data-tid="${tid}"]`) : null;
+        const cruda = original?.getAttribute('src')
+          || original?.getAttribute('data-src')
+          || (original?.getAttribute('srcset') || '').split(',')[0]?.trim().split(' ')[0] || '';
+        try {
+          const abs = cruda ? new URL(cruda, base).href : '';
+          if (/^https?:\/\//i.test(abs)) {
+            el.src = portadaProxy(abs);
+            el.loading = 'lazy'; el.decoding = 'async';
+            el.referrerPolicy = 'no-referrer';
+          } else el.removeAttribute('src');
+        } catch (e) { el.removeAttribute('src'); }
+      }
+      if (['INPUT', 'BUTTON', 'SELECT', 'TEXTAREA'].includes(el.tagName)) {
+        const span = document.createElement('span');
+        span.textContent = textoLimpio(el.textContent || el.getAttribute('value') || '');
+        if (tid !== null) span.setAttribute('data-tid', tid);
+        el.replaceWith(span);
+      }
+    }
+    caja.append(...clon.childNodes);
+    caja.hidden = false;
+    $('tourSinPagina').hidden = true;
+    for (const el of docAnalizado.querySelectorAll('[data-tid]')) {
+      tourPorTid.set(el.getAttribute('data-tid'), el);
+    }
+    for (const el of caja.querySelectorAll('[data-tid]')) {
+      if (!tourClonPorTid.has(el.getAttribute('data-tid'))) {
+        tourClonPorTid.set(el.getAttribute('data-tid'), el);
+      }
+    }
+    tourDisponible = true;
+    return true;
+  }
+  const clonDe = (el) => tourClonPorTid.get(el?.getAttribute?.('data-tid'));
+  function resaltarTour(sugeridos = []) {
+    const caja = $('tourPagina');
+    caja.querySelectorAll('.tour-grupo, .tour-campo, .tour-sugerida')
+      .forEach((n) => n.classList.remove('tour-grupo', 'tour-campo', 'tour-sugerida'));
+    for (const el of tourGrupo) clonDe(el)?.classList.add('tour-grupo');
+    for (const el of sugeridos) clonDe(el)?.classList.add('tour-sugerida');
+    // Campos elegidos: se resaltan en todas las tarjetas del grupo.
+    for (const paso of PASOS_TOUR.slice(1, 5)) {
+      const sel = $(RECETA_POR_PASO[paso.id]).value.trim();
+      if (!sel) continue;
+      for (const tarjeta of tourGrupo) {
+        let n = null;
+        try { n = tarjeta.matches?.(sel) ? tarjeta : tarjeta.querySelector(sel); }
+        catch (e) {}
+        if (n) clonDe(n)?.classList.add('tour-campo');
+      }
+    }
+    const selSig = $('recetaSiguiente').value.trim();
+    if (selSig && docAnalizado) {
+      try {
+        const n = docAnalizado.querySelector(selSig);
+        if (n) clonDe(n)?.classList.add('tour-campo');
+      } catch (e) {}
+    }
+  }
+  const firmaElemento = (el) => el.tagName.toLowerCase() + '|'
+    + clasesEstablesTour([...(el.classList || [])]).sort().join('.');
+  function candidatosSelector(el, dentroDe = null) {
+    const tag = el.tagName.toLowerCase();
+    const clases = clasesEstablesTour([...(el.classList || [])]);
+    const lista = [selectorEstableTour(tag, clases)];
+    if (clases.length) lista.push('.' + clases[0]);
+    if (clases.length > 1) lista.push(tag + '.' + clases.join('.'));
+    lista.push(tag);
+    if (tag === 'a') {
+      const href = el.getAttribute('href') || '';
+      const m = href.match(/\/([a-z0-9-]{2,40})\//i);
+      if (m) lista.unshift(`a[href*="/${m[1]}/"]`);
+    }
+    const padre = el.parentElement;
+    if (padre && padre !== dentroDe && padre.tagName !== 'BODY') {
+      const selPadre = selectorEstableTour(padre.tagName.toLowerCase(),
+        [...(padre.classList || [])]);
+      lista.push(selPadre + ' > ' + selectorEstableTour(tag, clases));
+      const abuelo = padre.parentElement;
+      if (abuelo && abuelo !== dentroDe && abuelo.tagName !== 'BODY') {
+        lista.push(selectorEstableTour(abuelo.tagName.toLowerCase(),
+          [...(abuelo.classList || [])]) + ' ' + selectorEstableTour(tag, clases));
+      }
+    }
+    return [...new Set(lista.filter(Boolean))];
+  }
+  // Grupo repetido al que pertenece lo tocado: se sube desde el toque
+  // buscando hermanos iguales con enlace (las tarjetas de novedades).
+  function inferirGrupoTour(tocado) {
+    let mejor = null;
+    let n = tocado;
+    for (let nivel = 0; n && n.tagName !== 'BODY' && nivel < 7; nivel++, n = n.parentElement) {
+      const padre = n.parentElement;
+      if (!padre) break;
+      const firma = firmaElemento(n);
+      const hermanos = [...padre.children].filter((h) => firmaElemento(h) === firma);
+      if (hermanos.length < 2) continue;
+      const conEnlace = hermanos.filter((h) => h.tagName === 'A' && h.getAttribute('href')
+        || h.querySelector?.('a[href]')).length;
+      if (conEnlace < Math.ceil(hermanos.length / 2)) continue;
+      const conImg = hermanos.filter((h) => h.querySelector?.('img')).length;
+      const textoMedio = hermanos.reduce((t, h) => t + textoLimpio(h.textContent).length, 0)
+        / hermanos.length;
+      if (textoMedio > 700) continue;
+      const puntos = Math.min(hermanos.length, 30) * 3 + conEnlace * 2 + conImg * 2
+        - nivel * 4 - (textoMedio > 300 ? 10 : 0);
+      if (!mejor || puntos > mejor.puntos) mejor = { grupo: hermanos, puntos, elemento: n };
+    }
+    return mejor;
+  }
+  function elegirSelectorGrupo(grupo, elemento) {
+    const fuente = fuenteTemporal();
+    let mejor = null;
+    for (const sel of candidatosSelector(elemento)) {
+      let coincidencias = [];
+      try { coincidencias = [...docAnalizado.querySelectorAll(sel)]; } catch (e) { continue; }
+      if (coincidencias.length < 2 || coincidencias.length > 300) continue;
+      const dentro = coincidencias.filter((c) => grupo.includes(c)).length;
+      const items = fuente ? itemsDeElementos(coincidencias, { ...fuente, receta: {} }) : [];
+      const puntos = dentro * 4 + items.length * 3
+        - Math.abs(coincidencias.length - grupo.length) * 2
+        - (sel === elemento.tagName.toLowerCase() ? 15 : 0);
+      if (!mejor || puntos > mejor.puntos) {
+        mejor = { sel, coincidencias, items, puntos };
+      }
+    }
+    return mejor;
+  }
+  function aplicarGrupoTour(grupo, selector) {
+    tourGrupo = grupo;
+    $('recetaItem').value = selector || '';
+    const items = itemsConRecetaActual();
+    tourEntendido.tarjeta = `${grupo.length} tarjetas como esta`
+      + (items.length ? ` · ${items.length} novedades detectadas` : '');
+    resaltarTour();
+    refrescarPreviaAsistente();
+    return items;
+  }
+  // Campo dentro de la tarjeta: selector relativo que acierte en la
+  // mayoría de tarjetas del grupo, con ejemplos reales.
+  function inferirCampoTour(campo, tocado) {
+    const tarjeta = tourGrupo.find((t) => t === tocado || t.contains(tocado));
+    if (!tarjeta) return null;
+    let objetivo = tocado;
+    if (campo === 'portada') {
+      objetivo = tocado.tagName === 'IMG' ? tocado
+        : tocado.querySelector?.('img') || tocado.closest?.('img') || tarjeta.querySelector('img');
+      if (!objetivo) return null;
+    }
+    if (campo === 'enlace') {
+      objetivo = tocado.closest?.('a[href]') || tocado.querySelector?.('a[href]')
+        || tarjeta.querySelector('a[href]');
+      if (!objetivo) return null;
+    }
+    if (objetivo === tarjeta && campo !== 'enlace') {
+      objetivo = tarjeta.querySelector(campo === 'titulo' ? 'h1, h2, h3, h4, a' : 'img') || objetivo;
+    }
+    let mejor = null;
+    for (const sel of candidatosSelector(objetivo, tarjeta)) {
+      let aciertos = 0;
+      const ejemplos = [];
+      for (const t of tourGrupo) {
+        let n = null;
+        try { n = t.matches?.(sel) ? t : t.querySelector(sel); } catch (e) {}
+        if (!n) continue;
+        const valor = campo === 'portada'
+          ? (n.getAttribute?.('src') || n.getAttribute?.('data-src') || '')
+          : campo === 'enlace' ? (n.getAttribute?.('href') || '')
+            : textoLimpio(n.textContent);
+        if (valor) {
+          aciertos++;
+          if (ejemplos.length < 3) ejemplos.push(campo === 'portada'
+            ? textoLimpio(n.getAttribute?.('alt') || '') || 'imagen'
+            : textoLimpio(valor).slice(0, 60));
+        }
+      }
+      const puntos = aciertos * 10 - sel.length / 10;
+      if (aciertos && (!mejor || puntos > mejor.puntos)) {
+        mejor = { sel, aciertos, ejemplos, puntos };
+      }
+    }
+    return mejor;
+  }
+  const ETIQUETA_CAMPO = { tarjeta: 'Tarjetas', titulo: 'Título',
+    portada: 'Portada', capitulo: 'Capítulo', enlace: 'Enlace',
+    siguiente: 'Siguiente página' };
+  function pintarTour() {
+    const paso = PASOS_TOUR[tourPaso];
+    $('tourProgreso').textContent = `Paso ${tourPaso + 1} de ${PASOS_TOUR.length}`;
+    $('tourBarraRelleno').style.width = ((tourPaso + 1) / PASOS_TOUR.length * 100) + '%';
+    $('tourTitulo').textContent = paso.titulo;
+    $('tourTexto').textContent = paso.texto;
+    $('tourAtras').hidden = tourPaso === 0;
+    $('tourSaltar').hidden = !paso.saltable;
+    $('tourSiguiente').hidden = !(paso.id === 'enlace' && tourEntendido.enlace)
+      && !(paso.id === 'tarjeta' && tourGrupo.length);
+    $('tourSiguiente').textContent = paso.id === 'tarjeta'
+      ? 'Está bien, seguir' : 'Está bien, seguir';
+    const resumen = PASOS_TOUR.map((p) => tourEntendido[p.id])
+      .filter(Boolean);
+    const caja = $('tourEntendido');
+    caja.hidden = !resumen.length;
+    caja.textContent = resumen.length
+      ? PASOS_TOUR.filter((p) => tourEntendido[p.id])
+        .map((p) => `${ETIQUETA_CAMPO[p.id]}: ${tourEntendido[p.id]}`).join(' · ')
+      : '';
+    resaltarTour();
+  }
+  function avisoTour(msg, sugeridos = []) {
+    const caja = $('tourAviso');
+    caja.hidden = !msg;
+    caja.textContent = msg || '';
+    if (sugeridos.length) {
+      resaltarTour(sugeridos);
+      clonDe(sugeridos[0])?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }
+  function irPasoTour(n) {
+    tourPaso = Math.max(0, Math.min(PASOS_TOUR.length - 1, n));
+    avisoTour('');
+    const paso = PASOS_TOUR[tourPaso];
+    // El enlace se confirma solo: se propone el de la tarjeta.
+    if (paso.id === 'enlace' && tourGrupo.length && !tourEntendido.enlace) {
+      const r = inferirCampoTour('enlace', tourGrupo[0]);
+      if (r) {
+        $('recetaEnlace').value = r.sel;
+        tourEntendido.enlace = r.ejemplos[0] || 'enlace de la tarjeta';
+        refrescarPreviaAsistente();
+      }
+    }
+    pintarTour();
+    const primero = tourGrupo[0] && clonDe(tourGrupo[0]);
+    if (primero && tourPaso > 0) {
+      primero.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }
+  function terminarTour() {
+    refrescarPreviaAsistente();
+    pintarCorregirTour();
+    irPasoAsistente(3);
+  }
+  function avanzarTour() {
+    if (tourPaso >= PASOS_TOUR.length - 1) terminarTour();
+    else irPasoTour(tourPaso + 1);
+  }
+  function tocarEnTour(original) {
+    const paso = PASOS_TOUR[tourPaso];
+    if (!original) return;
+    if (paso.id === 'siguiente') {
+      const enlace = original.closest?.('a[href]');
+      if (!enlace) {
+        avisoTour('Eso no es un enlace. Toca el botón «Siguiente» de la página o salta este paso.');
+        return;
+      }
+      if (tourGrupo.some((t) => t.contains(enlace))) {
+        avisoTour('Ese enlace es de una tarjeta, no el de siguiente página. Suele estar abajo del todo.');
+        return;
+      }
+      let mejor = null;
+      for (const sel of candidatosSelector(enlace)) {
+        let n = [];
+        try { n = [...docAnalizado.querySelectorAll(sel)]; } catch (e) { continue; }
+        if (!n.includes(enlace) || n.length > 6) continue;
+        const puntos = 20 - n.length * 2 - sel.length / 10;
+        if (!mejor || puntos > mejor.puntos) mejor = { sel, puntos };
+      }
+      $('recetaSiguiente').value = mejor?.sel || 'a[rel="next"]';
+      try {
+        tourEntendido.siguiente = new URL(enlace.getAttribute('href'),
+          $('fuenteUrl').value.trim()).href;
+      } catch (e) { tourEntendido.siguiente = enlace.getAttribute('href') || ''; }
+      avisoTour('');
+      pintarTour();
+      terminarTour();
+      return;
+    }
+    if (paso.id === 'tarjeta') {
+      if (enZonaProhibida(original)) {
+        const sugerido = candidatosFuente[0]?.elementos || [];
+        avisoTour('Eso parece un menú, un comentario o una zona que no es de novedades. '
+          + (sugerido.length
+            ? 'Te he marcado con borde discontinuo la zona de novedades que he detectado: toca una de esas tarjetas.'
+            : 'Busca la zona con las tarjetas de series y toca una.'), sugerido);
+        return;
+      }
+      const inferido = inferirGrupoTour(original);
+      if (!inferido) {
+        const sugerido = candidatosFuente[0]?.elementos || [];
+        avisoTour('Ahí no veo tarjetas repetidas de novedades. '
+          + (sugerido.length
+            ? 'Te marco la zona que he detectado: toca una de esas tarjetas.'
+            : 'Toca una tarjeta que se repita con otras series.'), sugerido);
+        return;
+      }
+      const elegido = elegirSelectorGrupo(inferido.grupo, inferido.elemento);
+      const grupo = elegido?.coincidencias?.length >= 2
+        ? elegido.coincidencias : inferido.grupo;
+      // Campos de un grupo anterior ya no valen para este.
+      for (const campo of ['titulo', 'portada', 'capitulo', 'enlace']) {
+        delete tourEntendido[campo];
+      }
+      const items = aplicarGrupoTour(grupo, elegido?.sel || '');
+      avisoTour(items.length <= 2
+        ? 'Ojo: con ese grupo solo salen ' + items.length
+          + ' novedades. Si no es la zona de novedades, toca otra tarjeta.'
+        : '');
+      irPasoTour(1);
+      return;
+    }
+    // Campos dentro de la tarjeta.
+    if (!tourGrupo.some((t) => t === original || t.contains(original))) {
+      avisoTour('Toca dentro de una de las tarjetas iluminadas.');
+      return;
+    }
+    const r = inferirCampoTour(paso.id, original);
+    if (!r) {
+      avisoTour(paso.id === 'portada'
+        ? 'Ahí no veo una imagen. Toca la portada o salta el paso.'
+        : 'No he entendido esa selección; toca justo el ' + ETIQUETA_CAMPO[paso.id].toLowerCase() + '.');
+      return;
+    }
+    $(RECETA_POR_PASO[paso.id]).value = r.sel;
+    tourEntendido[paso.id] = r.ejemplos.join(' · ')
+      + (r.aciertos < tourGrupo.length
+        ? ` (en ${r.aciertos} de ${tourGrupo.length} tarjetas)` : '');
+    avisoTour('');
+    refrescarPreviaAsistente();
+    avanzarTour();
+  }
+  $('tourPagina').addEventListener('click', (e) => {
+    e.preventDefault();
+    const clon = e.target.closest?.('[data-tid]');
+    if (!clon) return;
+    tocarEnTour(tourPorTid.get(clon.getAttribute('data-tid')));
+  });
+  $('tourAtras').addEventListener('click', () => irPasoTour(tourPaso - 1));
+  $('tourSaltar').addEventListener('click', () => {
+    const paso = PASOS_TOUR[tourPaso];
+    if (paso.id === 'siguiente') { terminarTour(); return; }
+    $(RECETA_POR_PASO[paso.id]).value = '';
+    tourEntendido[paso.id] = 'automático';
+    refrescarPreviaAsistente();
+    avanzarTour();
+  });
+  $('tourSiguiente').addEventListener('click', avanzarTour);
+  $('tourZoom').addEventListener('click', () => {
+    const caja = $('tourPagina');
+    const ampliada = caja.classList.toggle('ampliada');
+    $('tourZoom').textContent = ampliada ? 'Reducir' : 'Ampliar';
+    $('tourZoom').setAttribute('aria-pressed', String(ampliada));
+  });
+  // Receta ya escrita (editar, grupo de la lista o propuesta de la IA):
+  // se refleja en el tour resaltada para confirmarla tocando.
+  function sincronizarTourDesdeReceta(motivo = '') {
+    if (!tourDisponible || !docAnalizado) return;
+    const sel = $('recetaItem').value.trim();
+    let grupo = [];
+    if (sel) {
+      try { grupo = [...docAnalizado.querySelectorAll(sel)].slice(0, 80); }
+      catch (e) {}
+    }
+    if (grupo.length) {
+      tourGrupo = grupo;
+      const items = itemsConRecetaActual();
+      tourEntendido.tarjeta = `${grupo.length} tarjetas como esta`
+        + (items.length ? ` · ${items.length} novedades detectadas` : '');
+      for (const campo of ['titulo', 'portada', 'capitulo', 'enlace']) {
+        const selCampo = $(RECETA_POR_PASO[campo]).value.trim();
+        if (!selCampo) { delete tourEntendido[campo]; continue; }
+        const r = inferirCampoTour(campo,
+          grupo[0].querySelector?.(selCampo) || grupo[0]);
+        tourEntendido[campo] = r?.ejemplos?.join(' · ') || 'detectado';
+      }
+      const selSig = $('recetaSiguiente').value.trim();
+      if (selSig) {
+        try {
+          const n = docAnalizado.querySelector(selSig);
+          if (n?.getAttribute('href')) {
+            tourEntendido.siguiente = new URL(n.getAttribute('href'),
+              $('fuenteUrl').value.trim()).href;
+          }
+        } catch (e) {}
+      }
+    }
+    tourPaso = 0;
+    pintarTour();
+    if (motivo) avisoTour(motivo, grupo);
+    else if (grupo.length) {
+      clonDe(grupo[0])?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }
+  function pintarCorregirTour() {
+    const caja = $('tourCorregir');
+    caja.textContent = '';
+    if (!tourDisponible) return;
+    for (const [i, paso] of PASOS_TOUR.entries()) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'selector-cancelar';
+      b.textContent = 'Corregir ' + ETIQUETA_CAMPO[paso.id].toLowerCase();
+      b.addEventListener('click', () => { irPasoAsistente(2); irPasoTour(i); });
+      caja.append(b);
+    }
+    const avisos = avisosPreviaTour(itemsPruebaAsistente);
+    const cajaAvisos = $('tourAvisosPrevia');
+    cajaAvisos.hidden = !avisos.length;
+    cajaAvisos.textContent = avisos.join(' ');
+  }
+
   async function analizarPaginaAsistente() {
     const url = $('fuenteUrl').value.trim();
     if (!urlFuenteValida(url)) {
@@ -2402,13 +2968,25 @@
         $('fuenteNombre').value = sugerirNombreFuente(url, docAnalizado?.title || '');
       }
       candidatoElegido = candidatosFuente.length ? 0 : -1;
+      construirVistaTour();
+      tourPaso = 0;
       irPasoAsistente(2);
+      pintarTour();
       $('candidatosEstado').textContent = candidatosFuente.length
         ? `Se han detectado ${candidatosFuente.length} grupo${candidatosFuente.length === 1 ? '' : 's'} posible${candidatosFuente.length === 1 ? '' : 's'}. El primero es el que mejor encaja.`
         : 'No se ha detectado ningún grupo claro. Puedes mejorar con IA, continuar con receta manual en el paso siguiente o revisar la URL.';
       pintarCandidatos();
-      if (candidatoElegido >= 0) elegirCandidato(0);
-      else { poblarCamposAsistente(null); refrescarPreviaAsistente(); }
+      if ($('recetaItem').value.trim()) {
+        // Editando una fuente: su receta se enseña en el tour.
+        poblarCamposAsistente(candidatosFuente[candidatoElegido] || null);
+        sincronizarTourDesdeReceta();
+      } else if (candidatosFuente[0]?.elementos?.length) {
+        // Sugerencia suave: zona detectada marcada, pero elige tocando.
+        poblarCamposAsistente(candidatosFuente[0]);
+        avisoTour('Te marco con borde discontinuo la zona de novedades que he detectado. Toca una tarjeta para empezar el tour.',
+          candidatosFuente[0].elementos);
+        refrescarPreviaAsistente();
+      } else { poblarCamposAsistente(null); refrescarPreviaAsistente(); }
       return true;
     } catch (e) {
       lecturaFallidaUrl = url;
@@ -2460,6 +3038,7 @@
     });
   }
   $('recetaItem').addEventListener('input', refrescarPreviaAsistente);
+  $('recetaSiguiente').addEventListener('input', refrescarPreviaAsistente);
   $('asistenteAtras').addEventListener('click', () => irPasoAsistente(pasoAsistente - 1));
   $('asistenteSiguiente').addEventListener('click', async () => {
     if (pasoAsistente === 1) {
@@ -2475,6 +3054,7 @@
       }
       $('fuenteError').textContent = '';
       refrescarPreviaAsistente();
+      pintarCorregirTour();
       irPasoAsistente(3);
     } else if (pasoAsistente === 3) {
       if (!$('fuenteNombre').value.trim()) {
@@ -2489,6 +3069,8 @@
     try {
       htmlAnalizado = await traerTexto($('fuenteUrl').value.trim());
       await detectarCandidatos(htmlAnalizado, fuenteTemporal());
+      construirVistaTour();
+      sincronizarTourDesdeReceta();
       probarAsistente();
     } catch (e) {
       $('fuentePrueba').textContent = '';
@@ -2631,9 +3213,11 @@
         explicacion: propuesta.explicacion, items, elementos: [], puntos: Infinity, stats: {},
       }, ...candidatosFuente.filter((c) => c.id !== 'ia')];
       $('iaEstado').textContent = 'La IA propone un grupo que detecta '
-        + items.length + ' novedades. Revísalo en la vista previa antes de guardar.';
+        + items.length + ' novedades. Te lo enseño resaltado en el tour: confírmalo tocando o con «Está bien, seguir».';
       pintarCandidatos();
       elegirCandidato(0);
+      $('iaPanel').open = false;
+      sincronizarTourDesdeReceta('Propuesta de la IA resaltada sobre la página. Toca otra tarjeta si no encaja, o pulsa «Está bien, seguir».');
     } catch (e) {
       $('iaEstado').textContent = e?.message || 'La IA falló; se sigue con el asistente normal.';
     } finally { btn.disabled = false; }
@@ -2925,11 +3509,36 @@
           <a rel="next" href="https://otra.test/novedades?page=3">Siguiente »</a>
         </body></html>`);
       }
-      return Promise.resolve(`<html><head><title>Otra Web | Novedades</title></head><body><nav><a href="/">Inicio</a></nav>
+      return Promise.resolve(`<html><head><title>Otra Web | Novedades</title></head><body>
+        <nav class="menu-principal"><a href="/">Inicio</a><a href="/manga">Manga</a><a href="/login">Entrar</a></nav>
+        <main>
         ${tarjetaOtra('alpha', 'Alpha', 9)}
         ${tarjetaOtra('beta', 'Beta', 4)}
         ${tarjetaOtra('gamma', 'Gamma', 21)}
+        </main>
+        <section class="comentarios"><div class="comentario"><img class="avatar" src="https://otra.test/avatar1.jpg" alt="avatar"><a href="/usuario/uno">Uno</a><p>Gran capítulo</p></div>
+        <div class="comentario"><img class="avatar" src="https://otra.test/avatar2.jpg" alt="avatar"><a href="/usuario/dos">Dos</a><p>Esperando el siguiente</p></div></section>
         <a rel="next" href="https://otra.test/novedades?page=2">Siguiente »</a>
+      </body></html>`);
+    }
+
+    if (url.includes('tour2')) {
+      const pagina = Number(new URL(url).searchParams.get('pagina') || 1);
+      const obra = (slug, titulo, cap, hash) => `<li class="obra css-${hash}"><div class="cover-wrap"><img data-src="https://tour2.test/${slug}.jpg" alt="${titulo}"></div><a class="name" href="https://tour2.test/obra/${slug}">${titulo}</a><span class="ep">Episodio ${cap}</span></li>`;
+      if (pagina >= 2) {
+        return Promise.resolve(`<html><head><title>Tour2 Novedades</title></head><body>
+          <ul class="lista-obras">${obra('cuatro', 'Cuatro', 2, 'x9f3k2')}${obra('cinco', 'Cinco', 8, 'a1b2c3')}</ul>
+        </body></html>`);
+      }
+      return Promise.resolve(`<html><head><title>Tour2 Novedades</title></head><body>
+        <header class="site-header"><a href="/">Tour2</a></header>
+        <ul class="lista-obras">
+          ${obra('uno', 'Uno', 12, 'x9f3k2')}
+          ${obra('dos', 'Dos', 5, 'a1b2c3')}
+          ${obra('tres', 'Tres', 30, 'z7y6x5')}
+        </ul>
+        <div class="pagination"><a class="pagina-siguiente" href="https://tour2.test/novedades?pagina=2">Siguiente</a></div>
+        <script>alert('no debe ejecutarse')</script>
       </body></html>`);
     }
     if (url.includes('ejemplo')) {
