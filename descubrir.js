@@ -142,8 +142,11 @@
   }
   // Índice de matching construido una vez por carga de listas: por ID, por
   // título/slug exacto normalizado y por base de franquicia.
+  const PALABRAS_VACIAS = new Set(['wa','no','wo','o','ni','na','shi','si','ore','ga','to','de','mo','ya','kara','made','suru','naru','aru','iru']);
+  const tokensSignificativos = (tokens) =>
+    [...tokens].filter((x) => x.length >= 4 && !PALABRAS_VACIAS.has(x));
   function construirIndice(listas, alias = {}) {
-    const porId = new Map(), porTitulo = new Map(), porBase = new Map(), entradas = [];
+    const porId = new Map(), porTitulo = new Map(), porBase = new Map(), porToken = new Map(), entradas = [];
     const mete = (mapa, clave, ref) => {
       if (!clave) return;
       if (!mapa.has(clave)) mapa.set(clave, []);
@@ -152,18 +155,34 @@
     for (const lista of Array.isArray(listas) ? listas : []) {
       for (const serie of lista?.series || []) {
         if (!serie || serie.isGroup || typeof serie.title !== 'string') continue;
-        const ref = { lista, serie };
+        // Señales normalizadas una sola vez: el respaldo difuso las
+        // reutiliza sin recalcularlas por tarjeta (con 490 series y
+        // distancia de edición por entrada, eso congelaba Descubrir
+        // varios segundos al cambiar de fuente).
+        const senalesNorm = senalesEntrada(serie).map((senal) => {
+          const ns = normFuerte(senal);
+          const tokens = new Set(ns.split(' ').filter(Boolean));
+          return { ns, tokens, sig: new Set(tokensSignificativos(tokens)),
+            compacto: ns.replace(/ /g, '') };
+        }).filter((s) => s.ns);
+        const ref = { lista, serie, senalesNorm };
         entradas.push(ref);
         idsEntrada(serie).forEach((id) => mete(porId, id, ref));
-        for (const senal of senalesEntrada(serie)) {
-          mete(porTitulo, normFuerte(senal), ref);
-          const base = baseFranquicia(senal);
-          if (base && base !== normFuerte(senal)) mete(porBase, base, ref);
-          else if (base) mete(porBase, base, ref);
+        const tokensVistos = new Set();
+        for (const { ns, tokens } of senalesNorm) {
+          mete(porTitulo, ns, ref);
+          const base = baseFranquicia(ns);
+          if (base) mete(porBase, base, ref);
+          for (const t of tokens) {
+            if (t.length >= 3 && !PALABRAS_VACIAS.has(t) && !tokensVistos.has(t)) {
+              tokensVistos.add(t);
+              mete(porToken, t, ref);
+            }
+          }
         }
       }
     }
-    return { porId, porTitulo, porBase, entradas, alias: alias || {} };
+    return { porId, porTitulo, porBase, porToken, entradas, alias: alias || {}, cache: new Map() };
   }
   const claveAlias = (m) => (m?.type || '') + ':' + (m?.id ?? '');
   // Reconocimiento completo: exacta = esa obra está; franquicia = tiene otra
@@ -171,6 +190,17 @@
   function reconocerEnIndice(m, indice) {
     const vacio = { exacta: [], franquicia: [], otroFormato: [] };
     if (!m || !indice) return vacio;
+    // Caché por obra dentro del índice: una tarjeta pide el
+    // reconocimiento varias veces (título, botón, menú) y no debe
+    // recalcularlo. El índice se reconstruye si cambian listas/alias.
+    const claveCache = (m.type || '') + ':' + (m.id ?? '') + ':'
+      + titulosDe(m).map(normFuerte).join('|');
+    if (indice.cache?.has(claveCache)) return indice.cache.get(claveCache);
+    const resultado = reconocerSinCache(m, indice);
+    indice.cache?.set(claveCache, resultado);
+    return resultado;
+  }
+  function reconocerSinCache(m, indice) {
     const exacta = new Map(), franquicia = new Map(), otroFormato = new Map();
     const claveRef = (r) => (r.lista?.id || '') + '|' + normFuerte(r.serie.title)
       + '|' + String(r.serie.url || '');
@@ -208,35 +238,52 @@
     if (!exacta.size) {
       const candidatos = [];
       const titulosNorm = titulosMedia.map(normFuerte);
-      for (const ref of indice.entradas) {
+      const datosMedia = titulosNorm.map((nt) => {
+        const tokens = new Set(nt.split(' ').filter(Boolean));
+        return { nt, tokens, sig: tokensSignificativos(tokens), compacto: nt.replace(/ /g, '') };
+      });
+      // Solo candidatas que comparten algún token con la obra: recorrer
+      // las 490 entradas con distancia de edición por tarjeta era la
+      // congelación de ~5 s al cambiar de fuente.
+      const candidatas = new Set();
+      if (indice.porToken) {
+        for (const { tokens } of datosMedia) {
+          for (const t of tokens) {
+            if (t.length >= 3 && !PALABRAS_VACIAS.has(t)) {
+              (indice.porToken.get(t) || []).forEach((r) => candidatas.add(r));
+            }
+          }
+        }
+      } else {
+        indice.entradas.forEach((r) => candidatas.add(r));
+      }
+      for (const ref of candidatas) {
         let mejor = 0;
-        for (const senal of senalesEntrada(ref.serie)) {
+        const senales = ref.senalesNorm || senalesEntrada(ref.serie).map((senal) => {
           const ns = normFuerte(senal);
-          for (const nt of titulosNorm) {
-            // Otra temporada de lo que ya tiene no es la obra exacta:
-            // eso lo marca la vía de franquicia, no el respaldo difuso.
+          const tokens = new Set(ns.split(' ').filter(Boolean));
+          return { ns, tokens, sig: new Set(tokensSignificativos(tokens)), compacto: ns.replace(/ /g, '') };
+        });
+        for (const { ns, tokens: ta, sig: sigEntrada, compacto: ca } of senales) {
+          for (const { nt, tokens: tb, sig: sigMedia, compacto: cb } of datosMedia) {
             if (nt !== ns && baseFranquicia(nt) === ns) continue;
-            const ta = new Set(ns.split(' ')), tb = new Set(nt.split(' '));
             const comunes = [...ta].filter((x) => tb.has(x)).length;
             const jaccard = comunes / new Set([...ta, ...tb]).size;
             const contenido = comunes === Math.min(ta.size, tb.size)
               && Math.min(ta.size, tb.size) >= 2 ? 0.9 : 0;
-            const ca = ns.replace(/ /g, ''), cb = nt.replace(/ /g, '');
+            // Distancia de edición solo si las longitudes ya se parecen
+            // (con umbral 0,88 no puede casar si difieren más del 12 %).
             const edicion = Math.min(ca.length, cb.length) >= 6
+              && Math.abs(ca.length - cb.length) <= Math.max(ca.length, cb.length) * 0.12
               ? 1 - distanciaEdicion(ca, cb) / Math.max(ca.length, cb.length) : 0;
-            // Tokens significativos compartidos: el romaji de AniList
-            // («Tsuihou Sareta Cheat Fuyo Majutsushi wa, Saikyou no
-            // Boukensha ni Naru») no coincide literal con el slug largo
-            // de animeav1.com, pero comparte el arranque distintivo.
-            const vacias = new Set(['wa','no','wo','o','ni','na','shi','si','ore','ga','to','de','mo','ya','kara','made','suru','naru','aru','iru']);
-            const sig = (set) => [...set].filter((x) => x.length >= 4 && !vacias.has(x));
-            const sigMedia = sig(tb), sigEntrada = new Set(sig(ta));
             const compartidos = sigMedia.filter((x) => sigEntrada.has(x));
             const porTokens = sigMedia.length >= 4 && compartidos.length >= 4
               && compartidos.length / sigMedia.length >= 0.6
               && sigMedia.slice(0, 3).every((x) => sigEntrada.has(x)) ? 0.92 : 0;
             mejor = Math.max(mejor, jaccard, contenido, porTokens, edicion >= 0.88 ? edicion : 0);
+            if (mejor >= 0.92) break;
           }
+          if (mejor >= 0.92) break;
         }
         if (mejor >= 0.88) candidatos.push({ ref, mejor });
       }
@@ -379,6 +426,19 @@
     const slug = slugDeUrl(url);
     return slug ? slug.replace(/\b\w/g, (c) => c.toUpperCase()) : '';
   }
+  // Portada vertical de AnimeAV1: en novedades cada tarjeta lleva la
+  // miniatura apaisada del episodio (cdn.animeav1.com/thumbnails/<id>.jpg,
+  // alt «backdrop») y recortarla en la tarjeta 2/3 descuadraba caras y
+  // cabezas. La portada vertical de la ficha es el mismo id en
+  // /covers/<id>.jpg (comprobado el 22-12-2026: Sekai Saikyou no Majo,
+  // Hajimemashita es thumbnails/4482.jpg en novedades y covers/4482.jpg
+  // en su ficha), así que se deriva sin pedir la ficha de cada serie.
+  // También arregla lo ya guardado en caché, que se normaliza al leer.
+  function portadaVerticalAnimeAV1(url) {
+    const m = String(url || '').match(
+      /^(https?:\/\/cdn\.animeav1\.com)\/(?:thumbnails|backdrops)\/(\d+)\.(jpe?g|png|webp|avif)(\?.*)?$/i);
+    return m ? `${m[1]}/covers/${m[2]}.${m[3].toLowerCase()}` : String(url || '');
+  }
   // Item de novedades normalizado y seguro: solo http/https, textos acotados.
   function normalizarItemFuente(crudo, fuente) {
     if (!crudo || typeof crudo !== 'object') return null;
@@ -386,7 +446,7 @@
     const titulo = String(crudo.titulo || '').replace(/\s+/g, ' ').trim().slice(0, 220);
     if (!url || !titulo) return null;
     const fichaUrl = urlFuenteValida(crudo.fichaUrl) || url;
-    const portada = urlFuenteValida(crudo.portada);
+    const portada = portadaVerticalAnimeAV1(urlFuenteValida(crudo.portada));
     return {
       titulo,
       capitulo: String(crudo.capitulo || extraerCapitulo(crudo.texto || '', url)).slice(0, 20),
@@ -826,7 +886,9 @@
       elementos = [...doc.querySelectorAll('a[href]')];
     }
     const vistos = new Set(), items = [];
-    for (const el of elementos) {
+    // Tope de escaneo: la portada de AnimeAV1 trae cientos de enlaces
+    // (comentarios, actividad) y recorrerlos todos bloqueaba el hilo.
+    for (const el of elementos.slice(0, 300)) {
       const item = extraerDeElemento(el, fuente, base);
       if (!item) continue;
       // Por defecto solo novedades con capítulo/episodio en el enlace o texto.
@@ -890,7 +952,7 @@
       estado(`Últimas novedades de ${fuente.nombre} guardadas el ${fechaCorta(cache.ts)}; actualizando…`);
     } else if (!cache) {
       itemsActuales = [];
-      pintarItems();
+      pintarEsqueletos();
       estado(`Cargando últimas novedades de ${fuente.nombre}…`);
     }
     try {
@@ -968,8 +1030,7 @@
     $('buscador').value = '';
     cargarFuente();
   }
-  function estadoBoton(m) {
-    const rec = reconocer(m);
+  function estadoBoton(m, rec = reconocer(m)) {
     const nombre = rec.exacta[0]?.serie?.title || tituloDe(m);
     if (anadiendo.has(claveMedia(m))) {
       return { icono: '…', clase: 'cargando', deshabilitado: true, etiqueta: `Añadiendo ${nombre}…` };
@@ -1019,12 +1080,12 @@
     const t = rec.exacta[0]?.serie?.title
       || (cache?.estado === 'exacta' ? cache.titulo : item.titulo);
     const vinculada = !!aliasDesc[claveAlias(m)];
-    const b = estadoBoton(m);
+    const b = estadoBoton(m, rec);
     const meta = [etiquetaCapitulo(item), item.cuando].filter(Boolean).join(' · ');
     return `<article class="tarjeta">
       <a class="portada" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer"
         aria-label="Abrir ${esc(t)} en ${esc(fuenteActiva().nombre)}">
-      ${item.portada ? `<img src="${esc(item.portada)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}
+      ${item.portada ? `<img src="${esc(item.portada)}" alt="" width="200" height="300" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer">` : ''}
       <span class="tipo-badge">${esc(item.tipo === 'ANIME' ? 'Anime' : item.tipo === 'NOVELA' ? 'Novela' : item.tipo === 'MANHWA' ? 'Manhwa' : 'Manga')}</span></a>
       <div class="info"><h3 class="titulo"><a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(t)}</a></h3>
       <div class="meta">${esc(meta)}</div>
@@ -1047,19 +1108,51 @@
       </div>
       </div></article>`;
   }
+  // Pintado progresivo: la primera tanda sale al instante y el resto
+  // entra poco a poco, una tanda por frame, sin bloquear scroll ni
+  // swipe. Si cambia de fuente/filtro a mitad, la generación anterior
+  // se cancela y no pinta nada más.
+  let pintarSeq = 0;
+  const TANDA_TARJETAS = 6;
+  function pintarEsqueletos(n = 9) {
+    const caja = $('novedades');
+    if (!caja) return;
+    pintarSeq++;
+    porId.clear();
+    $('titFuente').textContent = 'Últimas novedades · ' + fuenteActiva().nombre;
+    caja.innerHTML = Array.from({ length: n }, () =>
+      '<article class="tarjeta esqueleto" aria-hidden="true">'
+      + '<div class="portada"></div><div class="info">'
+      + '<div class="esqueleto-linea ancha"></div>'
+      + '<div class="esqueleto-linea corta"></div>'
+      + '</div></article>').join('');
+  }
   function pintarItems() {
     const caja = $('novedades');
     if (!caja) return;
+    const seq = ++pintarSeq;
     porId.clear();
     const q = normFuerte(filtroTexto);
     const visibles = itemsActuales.filter((it) => !q
       || normFuerte(it.titulo).includes(q) || normFuerte(it.capitulo).includes(q));
     $('titFuente').textContent = 'Últimas novedades · ' + fuenteActiva().nombre;
-    caja.innerHTML = visibles.length
-      ? visibles.map(tarjeta).join('')
-      : `<p class="vacio">${itemsActuales.length
+    if (!visibles.length) {
+      caja.innerHTML = `<p class="vacio">${itemsActuales.length
         ? 'Nada coincide con ese filtro en esta fuente.'
         : 'Todavía no hay novedades cargadas de esta fuente.'}</p>`;
+      return;
+    }
+    let i = 0;
+    const tanda = () => {
+      if (seq !== pintarSeq) return; // fuente/filtro cambiado: cancelar
+      const trozo = visibles.slice(i, i + TANDA_TARJETAS);
+      const html = trozo.map(tarjeta).join('');
+      if (i === 0) caja.innerHTML = html;
+      else caja.insertAdjacentHTML('beforeend', html);
+      i += trozo.length;
+      if (i < visibles.length) requestAnimationFrame(tanda);
+    };
+    tanda();
   }
   function actualizarBotones(m) {
     const b = estadoBoton(m);
@@ -1553,14 +1646,16 @@
         <div class="novedad"><a href="https://ejemplo.test/serie/dos/capitulo-3"><h3>Otra de ejemplo</h3><span>Capítulo 3</span></a></div>
       </body></html>`);
     }
-    const tarjetaAv1 = (slug, ep, titulo, hace) => `<article class="group/item relative">
-      <figure><img src="https://cdn.animeav1.com/thumbnails/1.jpg" alt="backdrop" loading="lazy">
+    const tarjetaAv1 = (slug, ep, titulo, hace, idImg = 1) => `<article class="group/item relative">
+      <figure><img src="https://cdn.animeav1.com/thumbnails/${idImg}.jpg" alt="backdrop" loading="lazy">
       <span>hace ${hace}</span><span>65</span></figure>
       <div>Episodio <span>${ep}</span></div>
       <header><div>${titulo}</div></header>
       <a class="absolute inset-0" href="/media/${slug}/${ep}"><span class="sr-only">Ver ${titulo} ${ep}</span></a>
       </article>`;
     return Promise.resolve('<html><body>'
+      + tarjetaAv1('sekai-saikyou-no-majo-hajimemashita', 12,
+          'Sekai Saikyou no Majo, Hajimemashita', '2 horas', 4482)
       + tarjetaAv1('tsuihou-sareta-cheat-fuyo-majutsushi-wa-kimama-na-second-life-wo-ouka-suru', 12,
           'Tsuihou Sareta Cheat Fuyo Majutsushi wa, Saikyou no Boukensha ni Naru', '3 horas')
       + tarjetaAv1('kusuriya-no-hitorigoto-3rd-season', 8, 'Kusuriya no Hitorigoto 3rd Season', '5 horas')

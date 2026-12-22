@@ -288,3 +288,16 @@ h2{font-size:13px}
 .titulo a{color:inherit;text-decoration:none}
 .meta{white-space:normal}
 .acciones-tarjeta .anadir.franquicia{background:var(--glass);color:var(--accent-2);border-color:color-mix(in srgb,var(--accent-2) 55%,var(--border));box-shadow:var(--shadow-sm),inset 0 1px 0 var(--borde-luz)}
+
+/* --- v1.3.2: esqueletos Aurora mientras llega la fuente --- */
+.tarjeta.esqueleto{pointer-events:none}
+.tarjeta.esqueleto .portada{background:linear-gradient(150deg,
+  color-mix(in srgb,var(--accent) 16%,var(--field)),
+  color-mix(in srgb,var(--accent-3) 20%,var(--field)))}
+.esqueleto-linea{height:12px;border-radius:6px;background:color-mix(in srgb,var(--accent-3) 22%,var(--field))}
+.esqueleto-linea.ancha{width:88%}
+.esqueleto-linea.corta{width:55%}
+@media (prefers-reduced-motion:no-preference){
+  .tarjeta.esqueleto{animation:esqueleto-pulso 1.2s ease-in-out infinite alternate}
+  @keyframes esqueleto-pulso{from{opacity:.55}to{opacity:1}}
+}

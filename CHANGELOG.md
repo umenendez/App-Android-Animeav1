@@ -1,5 +1,29 @@
 # Cambios
 
+## 1.3.2 — diciembre de 2026
+
+- **Sin congelación al cambiar de fuente en Descubrir.** La causa era
+  el reconocimiento difuso: por cada tarjeta no reconocida se recorrían
+  las ~490 series de la lista calculando distancia de edición, y varias
+  veces por tarjeta; eso bloqueaba el hilo principal varios segundos.
+  Ahora las señales se normalizan una vez al construir el índice, el
+  respaldo difuso solo mira candidatas que comparten algún token, el
+  reconocimiento se cachea por obra y las tarjetas se pintan poco a
+  poco, en tandas de 6 por frame (cancelables si cambias de fuente o
+  filtro). Sin caché se ven esqueletos Aurora al instante y con caché
+  se pinta lo guardado mientras actualiza, sin + falsos.
+- **Portadas verticales de AnimeAV1.** En novedades cada tarjeta lleva
+  la miniatura apaisada del episodio
+  (`cdn.animeav1.com/thumbnails/<id>.jpg`) y recortarla en la tarjeta
+  2/3 descuadraba las caras. La portada de la ficha es el mismo id en
+  `covers/<id>.jpg`, así que se deriva sin pedir cada ficha; también
+  corrige lo ya guardado en caché al leerlo. Las fuentes manuales
+  conservan su portada tal cual.
+- Versión visible 1.3.2 y caché del service worker
+  `anime-biblioteca-v10`. **No hace falta redesplegar el Worker**: es
+  compatible con el v1.3.1 ya redesplegado. Sin cambios de datos,
+  formatos ni personalización.
+
 ## 1.3.1 — diciembre de 2026
 
 - Arreglo de la pestaña **Manhwaweb**, que en la 1.3.0 no podía cargar:

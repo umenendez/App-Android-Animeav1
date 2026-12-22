@@ -1,4 +1,4 @@
-# AnimeAV1 Biblioteca 1.3.1
+# AnimeAV1 Biblioteca 1.3.2
 
 Una sola PWA instalable con tres paneles, en este orden al deslizar:
 
@@ -117,13 +117,11 @@ consultas públicas; Sheets/Drive/D1/push solo si los activas.
 - `biblioteca.html/css/js`, `utils.js`, `pdf.min.js`, `pdf.worker.min.js`
   — Biblioteca (Pdf Reader).
 - `panel-bridge.js` — gesto de borde y mensajes entre paneles.
-- `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v9).
-- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. En la
-  v1.3.1 **sí hay que redesplegarlo** (pegar `worker-completo.js` en tu
-  Worker de Cloudflare y Deploy) para que la pestaña Manhwaweb
-  funcione; tus secrets, D1 y Cron no se tocan. Orden recomendado:
-  primero redespliega el Worker y después sube los archivos de la PWA
-  al mismo repositorio (al revés también vale: hasta redesplegar,
-  Manhwaweb solo mostrará el aviso de Worker sin actualizar).
+- `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v10).
+- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.3.2
+  **no exige redesplegarlo**: es compatible con el Worker v1.3.1 ya
+  redesplegado (el arreglo va solo en la PWA). Si aún no redesplegaste
+  el de la v1.3.1, hazlo para que la pestaña Manhwaweb funcione; tus
+  secrets, D1 y Cron no se tocan.
 - `tests/` — tests con Node: `node --test tests/anime-datos.test.mjs
   tests/biblioteca-datos.test.mjs tests/shell-descubrir.test.mjs`.
