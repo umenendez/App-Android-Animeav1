@@ -1,6 +1,6 @@
 // Biblioteca Drive v2 — lector PWA de PDFs desde Google Drive y del dispositivo.
 // Sin build: se sube tal cual a GitHub Pages junto al resto de archivos.
-import * as pdfjsLib from './pdf.min.js?v=173';
+import * as pdfjsLib from './pdf.min.js?v=174';
 import {
   BIG_PDF_BYTES, backoffDelay, cleanCoverName, cleanPdfName, coverSearchDue,
   dbForSync, diffLocalImport, emptyDb, esc, findOrphans, fmtBytes,
@@ -10,10 +10,10 @@ import {
   pruneTombstones, quotaCheck,
   relinkManifest, sanitizeDb, sanitizeLib, shortcutMatches, spread,
   stampCfg, stampPatch, validateBackup,
-} from './utils.js?v=173';
+} from './utils.js?v=174';
 
 const VERSION = '2.2.0';
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js?v=173', import.meta.url).href;
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js?v=174', import.meta.url).href;
 // Recursos de pdf.js que solo hacen falta en algunos PDFs (CJK, fuentes
 // estándar, decodificadores). Si no hay red, pdf.js sigue con lo demás.
 const PDFJS_RES = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/';
@@ -378,6 +378,9 @@ function applyQuickActions() {
   // conservan Personalizar y Ajustes.
   if (!list.length) list = ['personalizar', 'ajustes'];
   document.querySelectorAll('[data-qa]').forEach((el) => {
+    // La búsqueda vive en la fila de filtros, como en Anime: siempre
+    // visible, ya no es una acción rápida ocultable de cabecera.
+    if (el.id === 'q') { el.hidden = false; el.style.order = ''; return; }
     const i = list.indexOf(el.dataset.qa);
     el.hidden = i < 0;
     el.style.order = String(i + 2);
@@ -1165,10 +1168,45 @@ function resumeSub(s) {
 }
 
 let coverObserver = null;
+let tiposAbierto = false;
+// Filtros como los del panel Anime: chips de estado con contador
+// (Todo · Sin empezar · Leyendo · Terminados · ♥ Favoritos) y fila
+// Buscar · Tipo · Orden; el tipo se elige en un panel bajo la fila,
+// como los géneros en Anime. Solo se repintan chips y panel: la
+// búsqueda y el orden son nodos fijos y conservan foco y selección.
+function renderFiltros() {
+  const cuentas = { '': lib.length, new: 0, reading: 0, done: 0, fav: 0 };
+  const porTipo = { '': lib.length };
+  for (const s of lib) {
+    cuentas[stat(s).state]++;
+    if (sm(s.id).fav) cuentas.fav++;
+    const t = typeOf(s);
+    if (t) porTipo[t] = (porTipo[t] || 0) + 1;
+  }
+  const chip = (k, v, l, n, on) =>
+    `<button class="chip ${on ? 'on' : ''} ${n ? '' : 'vacio'}" data-f="${k}" data-v="${esc(v)}" data-estado="${esc(k === 'fav' ? 'fav' : v)}" aria-pressed="${on}">${v || k === 'fav' ? '<span class="punto"></span>' : ''}${esc(l)}<span class="n">${n}</span></button>`;
+  $('#chipsEstado').innerHTML =
+    chip('st', '', 'Todo', cuentas[''], !F.st && !F.fav)
+    + chip('st', 'new', 'Sin empezar', cuentas.new, F.st === 'new')
+    + chip('st', 'reading', 'Leyendo', cuentas.reading, F.st === 'reading')
+    + chip('st', 'done', 'Terminados', cuentas.done, F.st === 'done')
+    + chip('fav', '', '♥ Favoritos', cuentas.fav, F.fav);
+  $('#panelTipos').innerHTML =
+    chip('type', '', 'Todos', porTipo[''], !F.type)
+    + TYPES.map((t) => chip('type', t, t, porTipo[t] || 0, F.type === t)).join('');
+  $('#panelTipos').hidden = !tiposAbierto;
+  const btnTipo = $('#filtroTipo');
+  btnTipo.textContent = F.type || 'Tipo';
+  btnTipo.setAttribute('aria-expanded', String(tiposAbierto));
+  btnTipo.setAttribute('aria-pressed', String(!!F.type));
+  btnTipo.classList.toggle('on', !!F.type);
+  $('#limpiarFiltros').hidden = !(F.q || F.type || F.st || F.fav);
+  $('#so').value = F.sort;
+}
 function render() {
   refreshLib();
   const hasRoots = cfg.roots.length > 0;
-  $('#filters').hidden = !lib.length;
+  renderFiltros();
   if (!lib.length) {
     $('#main').innerHTML = `<div class="empty"><h2>Biblioteca vacía</h2>${
       hasRoots
@@ -1177,16 +1215,6 @@ function render() {
     }<br><button class="btn" id="go">${hasRoots ? 'Sincronizar Drive' : 'Añadir desde el dispositivo'}</button></div>`;
     return;
   }
-  const chips = (k, opts) => opts.map(([v, l]) =>
-    `<button class="chip ${F[k] === v ? 'on' : ''}" data-f="${k}" data-v="${esc(v)}">${esc(l)}</button>`).join('');
-  $('#filters').innerHTML =
-    chips('type', [['', 'Todos'], ...TYPES.map((t) => [t, t])])
-    + '<span class="sep"></span>'
-    + chips('st', [['', 'Todo'], ['new', 'Sin empezar'], ['reading', 'Leyendo'], ['done', 'Terminados']])
-    + `<span class="sep"></span><button class="chip ${F.fav ? 'on' : ''}" data-f="fav">♥ Favoritos</button>`
-    + '<select id="so" aria-label="Ordenar"><option value="recent">Recientes</option><option value="name">A–Z</option><option value="progress">Progreso</option></select>';
-  $('#so').value = F.sort;
-
   const q = norm(F.q);
   const list = lib.filter((s) =>
     (!q || norm(s.name).includes(q) || s.vols.some((v) => norm(v.name).includes(q)))
@@ -1218,7 +1246,7 @@ function render() {
   }
   h += `<h3>${list.length} ${list.length === 1 ? 'obra' : 'obras'}</h3>`;
   if (!list.length) {
-    h += '<div class="empty"><h2>Sin resultados</h2>Prueba con otra búsqueda o quita filtros.</div>';
+    h += '<div class="empty"><h2>Sin resultados</h2>Prueba con otra búsqueda o quita filtros.<br><button class="btn" id="clearFilters">Limpiar filtros</button></div>';
   } else {
     h += `<div class="grid">${list.map((s, i) => {
       const m = sm(s.id);
@@ -2902,14 +2930,43 @@ $('#main').addEventListener('click', (e) => {
     if (s) status('Esa obra no tiene volúmenes', 5000);
   }
   if (e.target.id === 'go') okSyncOrLocal();
+  if (e.target.id === 'clearFilters') limpiarFiltros();
 });
+function limpiarFiltros() {
+  F.q = ''; F.type = ''; F.st = ''; F.fav = false;
+  $('#q').value = '';
+  tiposAbierto = false;
+  applyQuickActions();
+  render();
+}
 $('#filters').addEventListener('click', (e) => {
+  if (e.target.closest('#filtroTipo')) {
+    tiposAbierto = !tiposAbierto;
+    renderFiltros();
+    return;
+  }
+  if (e.target.closest('#limpiarFiltros')) return limpiarFiltros();
   const b = e.target.closest('[data-f]');
   if (!b) return;
   const k = b.dataset.f;
   if (k === 'fav') F.fav = !F.fav;
+  else if (k === 'st' && !b.dataset.v) { F.st = ''; F.fav = false; }
   else F[k] = F[k] === b.dataset.v ? '' : b.dataset.v;
+  if (k === 'type') tiposAbierto = false;
+  applyQuickActions();
   render();
+  // Los chips se repintan: el foco vuelve al equivalente tocado (o al
+  // botón Tipo si el panel se cerró) para no perder el sitio con teclado.
+  const destino = k === 'type' ? $('#filtroTipo')
+    : document.querySelector(`#chipsEstado [data-f="${k}"][data-v="${b.dataset.v}"]`);
+  destino?.focus({ preventScroll: true });
+});
+$('#filters').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && tiposAbierto) {
+    tiposAbierto = false;
+    renderFiltros();
+    $('#filtroTipo').focus({ preventScroll: true });
+  }
 });
 $('#filters').addEventListener('change', (e) => {
   if (e.target.id === 'so') { F.sort = e.target.value; render(); }

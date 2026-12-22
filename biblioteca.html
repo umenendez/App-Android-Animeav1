@@ -13,12 +13,11 @@
 <link rel="preconnect" href="https://s4.anilist.co">
 <link rel="preconnect" href="https://cdn.myanimelist.net">
 <link rel="preconnect" href="https://lh3.googleusercontent.com">
-<link rel="stylesheet" href="biblioteca.css?v=173">
+<link rel="stylesheet" href="biblioteca.css?v=174">
 </head>
 <body>
 <header>
   <img class="logo" src="icon-192.png" alt=""><h1>Biblioteca</h1>
-  <input id="q" data-qa="buscar" type="search" placeholder="Buscar obra o volumen" aria-label="Buscar obra o volumen" autocomplete="off">
   <button class="ib" id="sy" data-qa="sincronizar" title="Sincronizar con Drive" aria-label="Sincronizar con Drive">⟳</button>
   <button class="ib" id="loFiles" data-qa="anadir-archivos" title="Añadir PDFs del dispositivo" aria-label="Añadir PDFs del dispositivo">＋</button>
   <button class="ib" id="loFolder" data-qa="anadir-carpeta" title="Añadir una carpeta de PDFs" aria-label="Añadir una carpeta de PDFs">▣</button>
@@ -28,7 +27,20 @@
   <button class="ib" id="st" data-qa="ajustes" title="Ajustes" aria-label="Ajustes">⚙</button>
 </header>
 <span id="ss" role="status" aria-live="polite"></span>
-<nav id="filters" aria-label="Filtros de la biblioteca"></nav>
+<!-- Filtros como los del panel Anime: chips de estado con contador y
+     fila compacta Buscar · Tipo · Orden. La búsqueda y el orden son
+     nodos fijos (no se recrean al repintar) para no perder foco ni
+     selección; solo se repintan los chips y el panel de tipos. -->
+<div class="filtros" id="filters">
+  <div class="chips" id="chipsEstado" role="group" aria-label="Estado de lectura"></div>
+  <div class="fila">
+    <input id="q" data-qa="buscar" type="search" placeholder="Buscar" aria-label="Buscar obra o volumen" autocomplete="off">
+    <button id="filtroTipo" class="btn-filtro" type="button" aria-expanded="false" aria-controls="panelTipos" aria-label="Filtrar por tipo">Tipo</button>
+    <button id="limpiarFiltros" class="btn-filtro" type="button" aria-label="Limpiar filtros" hidden>✕ Limpiar</button>
+    <select id="so" aria-label="Ordenar"><option value="recent">Recientes</option><option value="name">A–Z</option><option value="progress">Progreso</option></select>
+  </div>
+  <div id="panelTipos" role="group" aria-label="Tipo de obra" hidden></div>
+</div>
 <main id="main"><div class="empty"><h2>Cargando biblioteca…</h2></div></main>
 <div id="ctxMenu" role="menu" aria-label="Acciones" popover="manual" hidden></div>
 
@@ -153,7 +165,7 @@
   </div>
 </dialog>
 
-<script src="panel-bridge.js?v=173"></script>
-<script type="module" src="biblioteca.js?v=173"></script>
+<script src="panel-bridge.js?v=174"></script>
+<script type="module" src="biblioteca.js?v=174"></script>
 </body>
 </html>

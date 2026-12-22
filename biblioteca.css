@@ -51,15 +51,48 @@ h1{font-size:15px;font-weight:700;margin-right:auto}
 .ib[hidden],#q[hidden]{display:none}
 #ss{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:50;max-width:calc(100vw - 32px);padding:8px 14px;border-radius:99px;background:var(--pn);border:1px solid var(--ln);box-shadow:var(--sh);font-size:12.5px}#ss:empty{display:none}
 
-/* Filtros: una fila con scroll horizontal */
-#filters{display:flex;gap:5px;align-items:center;overflow-x:auto;padding:2px max(12px,env(safe-area-inset-right)) 8px max(12px,env(safe-area-inset-left));scrollbar-width:none}
-#filters::-webkit-scrollbar{display:none}
-.chip{flex:0 0 auto;white-space:nowrap;display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;border:1px solid var(--ln);background:var(--pn);font-size:11.5px;font-weight:500;color:var(--tx)}
+/* Filtros como los del panel Anime: chips de estado en una fila con
+   scroll horizontal y fila compacta Buscar · Tipo · Orden. */
+.filtros{display:flex;flex-direction:column;gap:5px;max-width:1400px;margin:0 auto;padding:0 max(12px,env(safe-area-inset-right)) 8px max(12px,env(safe-area-inset-left))}
+.chips{display:flex;flex-wrap:nowrap;gap:5px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;padding-bottom:1px}
+.chips::-webkit-scrollbar{display:none}
+.fila{display:flex;flex-wrap:nowrap;gap:5px;min-width:0}
+.fila>*{min-width:0}
+.fila>#q{flex:1 1 auto;max-width:none}
+.fila>#filtroTipo{flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fila>#limpiarFiltros{flex:0 0 auto;white-space:nowrap}
+.fila>#so{flex:0 1 104px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#q,.btn-filtro,.fila select{height:32px;padding:0 8px;border:1px solid var(--ln);border-radius:8px;background:var(--pn);font-size:12.5px}
+.btn-filtro{text-align:left;color:var(--tx);cursor:pointer}
+.btn-filtro[aria-pressed="true"]{border-color:var(--ac);color:var(--ac);font-weight:600}
+#panelTipos{display:flex;flex-wrap:wrap;gap:5px}
+#panelTipos[hidden],#limpiarFiltros[hidden]{display:none}
+.chip{flex:0 0 auto;white-space:nowrap;display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:3px 9px;border-radius:999px;border:1px solid var(--ln);background:var(--pn);font-size:11.5px;font-weight:500;color:var(--tx)}
 .chip:hover{border-color:var(--mu)}
+.chip .punto{width:7px;height:7px;border-radius:50%;background:var(--st,var(--mu))}
+.chip .n{color:var(--mu);font-size:11px}
+.chip.vacio{opacity:.4}
 .chip.on{background:var(--tx);color:var(--bg);border-color:var(--tx);font-weight:600}
+.chip.on .n{color:inherit;opacity:.7}
+.chip[data-estado="new"]{--st:#94a3b8}
+.chip[data-estado="reading"]{--st:#fb923c}
+.chip[data-estado="done"]{--st:#4ade80}
+.chip[data-estado="fav"]{--st:#f472b6}
+.chip[data-estado="Manga"]{--st:#60a5fa}
+.chip[data-estado="Manhwa"]{--st:#4ade80}
+.chip[data-estado="Novela"]{--st:#c084fc}
+.chip[data-estado="Otro"]{--st:#94a3b8}
+.chip.on[data-estado="new"],.chip.on[data-estado="reading"],
+.chip.on[data-estado="done"],.chip.on[data-estado="fav"],
+.chip.on[data-estado="Manga"],.chip.on[data-estado="Manhwa"],
+.chip.on[data-estado="Novela"],.chip.on[data-estado="Otro"]{
+  background:color-mix(in srgb,var(--st) 16%,var(--pn));color:var(--st);border-color:var(--st)}
 .chip.dg{color:#f87171;border-color:rgba(248,113,113,.45)}
-.sep{flex:none;width:1px;height:18px;background:var(--ln)}
 select{height:28px;background:var(--pn);border:1px solid var(--ln);border-radius:8px;padding:0 8px;font-size:12.5px}
+.fila select{appearance:none;-webkit-appearance:none;cursor:pointer;padding-right:20px;
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' stroke='%239ca3af' stroke-width='1.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  background-repeat:no-repeat;background-position:right 7px center}
+@media(pointer:coarse){#q,.btn-filtro,.fila select{height:36px}.chip{min-height:32px}}
 select option{background:var(--pn);color:var(--tx)}
 
 main{max-width:1400px;margin:0 auto;padding:0 max(12px,env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
@@ -384,5 +417,18 @@ dialog input:focus{border-color:var(--accent-2);box-shadow:var(--ring);outline:n
 /* Cabecera en una fila en móvil, como la de Anime */
 header{gap:4px 6px}
 .logo{width:28px;height:28px}
-h1{margin-right:0}
-#q{flex:1 1 56px}
+h1{margin-right:auto}
+/* Fila de filtros de cristal Aurora, como la de Anime (v1.7.4) */
+.btn-filtro,.fila select{
+  background-color:var(--glass-strong);
+  border-color:color-mix(in srgb,var(--accent-3) 18%,var(--ln));border-radius:11px;
+  box-shadow:inset 0 1px 0 var(--borde-luz);
+  transition:border-color .16s ease,box-shadow .16s ease,color .16s ease}
+.btn-filtro:hover{border-color:var(--accent-2)}
+.btn-filtro[aria-pressed="true"]{border-color:var(--accent-2);color:var(--accent-2)}
+.btn-filtro:focus-visible,.fila select:focus{border-color:var(--accent-2);box-shadow:var(--ring);outline:none}
+#panelTipos{
+  padding:8px;border-radius:14px;background:var(--glass);
+  border:1px solid color-mix(in srgb,var(--accent-3) 18%,var(--ln));
+  box-shadow:var(--aurora-shadow-sm),inset 0 1px 0 var(--borde-luz)}
+@media(prefers-reduced-motion:reduce){.btn-filtro{transition:none}}

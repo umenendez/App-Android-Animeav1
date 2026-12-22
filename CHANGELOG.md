@@ -1,5 +1,33 @@
 # Cambios
 
+## 1.7.4 — diciembre de 2026
+
+Los filtros de Biblioteca se ven como los del panel Anime. Sin
+tocar datos, formatos ni Worker.
+
+- **Chips de estado con contador** arriba: Todo · Sin empezar ·
+  Leyendo · Terminados · ♥ Favoritos, desplazables en horizontal,
+  con el activo teñido de su color como los estados de Anime.
+  «Todo» limpia estado y favoritos de una vez.
+- **Fila compacta Buscar · Tipo · Orden** bajo los chips: la
+  búsqueda sale de la cabecera —donde estaba entre los iconos— y
+  queda siempre visible en la fila, como en Anime; el tipo
+  (Manga/Manhwa/Novela/Otro) se elige en un panel bajo la fila,
+  como los géneros de Anime, con contadores por tipo; el orden
+  queda a la derecha, ya no al final de una fila larga.
+- **«✕ Limpiar»** aparece en la fila cuando hay algún filtro
+  activo y también en el estado «Sin resultados».
+- La cabecera queda solo con logo, título y acciones (sincronizar,
+  añadir, vista, personalizar, ajustes). Favoritos y vista siguen
+  en la cabecera si los tienes en acciones rápidas, sincronizados
+  con el chip de favoritos.
+- Buscar, filtrar y ordenar se combinan igual que antes y no se
+  pierden al cambiar de panel ni al recargar deslizando; la
+  búsqueda y el orden no se recrean al repintar, así que no se
+  pierde el foco escribiendo. Escape cierra el panel de tipos.
+- Versión visible 1.7.4, archivos versionados `?v=174` y caché
+  `anime-biblioteca-v19`. **No hace falta redesplegar el Worker.**
+
 ## 1.7.3 — diciembre de 2026
 
 Corrección de la prueba real de la 1.7.2 en Chrome: lo publicado
