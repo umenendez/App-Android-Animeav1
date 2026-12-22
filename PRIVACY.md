@@ -1,6 +1,6 @@
 # Política de privacidad de AnimeAV1 Biblioteca
 
-Última actualización: diciembre de 2026 (versión 1.5.0).
+Última actualización: diciembre de 2026 (versión 1.6.0).
 
 AnimeAV1 Biblioteca es una aplicación web personal con tres paneles:
 Descubrir (últimas novedades), AnimeAV1 Tracker y Biblioteca (lector de PDFs).

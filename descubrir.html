@@ -33,6 +33,11 @@
   <section aria-labelledby="titFuente">
     <h2 id="titFuente">Últimas novedades</h2>
     <div id="novedades" class="rejilla"><p class="vacio">Cargando novedades…</p></div>
+    <div id="cargarMasZona" class="cargar-mas" hidden>
+      <p id="estadoMas" role="status" aria-live="polite"></p>
+      <button type="button" id="btnCargarMas">Cargar más</button>
+      <div id="centinelaMas" aria-hidden="true"></div>
+    </div>
   </section>
   <p class="creditos">Novedades leídas de cada fuente (AnimeAV1 y Manhwaweb a través de tu Worker de Cloudflare, porque no dan CORS). Si una fuente cambia su página o bloquea la lectura, Descubrir te lo dirá y podrás abrirla o ajustar su receta.</p>
 </main>

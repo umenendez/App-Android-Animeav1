@@ -350,3 +350,25 @@ h2{font-size:13px}
 .asistente-botones{position:sticky;bottom:-18px;padding:10px 0 2px;
   background:linear-gradient(transparent,var(--glass-strong) 28%)}
 @media (max-width:420px){.asistente-previa{grid-template-columns:repeat(3,1fr)}}
+
+/* --- v1.6.0: Descubrir infinito (cargar más / scroll infinito) --- */
+.cargar-mas{display:flex;flex-direction:column;align-items:center;gap:8px;
+  margin:16px 0 4px;text-align:center}
+.cargar-mas[hidden]{display:none}
+#estadoMas{margin:0;color:var(--muted);font-size:12.5px;min-height:17px}
+#btnCargarMas{min-height:48px;padding:0 26px;border-radius:999px;border:0;
+  background:var(--grad);color:#fff;font-weight:750;
+  box-shadow:0 6px 18px color-mix(in srgb,var(--accent-2) 45%,transparent),
+  inset 0 1px 0 rgba(255,255,255,.35);
+  transition:transform .16s ease,box-shadow .16s ease,opacity .16s ease}
+#btnCargarMas:hover:not(:disabled){
+  box-shadow:0 8px 22px color-mix(in srgb,var(--accent-2) 60%,transparent)}
+#btnCargarMas:active:not(:disabled){transform:scale(.96)}
+#btnCargarMas:disabled{opacity:.65;cursor:default}
+#btnCargarMas[hidden]{display:none}
+#btnCargarMas[aria-busy="true"]{opacity:.8}
+@media (prefers-reduced-motion:no-preference){
+  #btnCargarMas[aria-busy="true"]{animation:cargar-mas-pulso 1s ease-in-out infinite alternate}
+  @keyframes cargar-mas-pulso{from{opacity:.55}to{opacity:.95}}
+}
+#centinelaMas{width:100%;height:1px}

@@ -1,4 +1,4 @@
-# AnimeAV1 Biblioteca 1.5.0
+# AnimeAV1 Biblioteca 1.6.0
 
 Una sola PWA instalable con tres paneles, en este orden al deslizar:
 
@@ -26,6 +26,14 @@ Una sola PWA instalable con tres paneles, en este orden al deslizar:
    fuente lo da; lo que ya tienes sale con ✓ y tu nombre de la lista,
    las temporadas con «Ya tienes…» y el botón «+» deja elegir a qué
    lista añadirlo. Sin conexión se ve lo último guardado con su hora.
+   **Descubrir es infinito** (v1.6.0): al bajar se cargan más páginas
+   sin duplicados —AnimeAV1 continúa con su catálogo por últimos
+   lanzamientos tras los episodios de la portada, Manhwaweb pide las
+   siguientes páginas a su API y las fuentes manuales siguen su enlace
+   «Siguiente» o el patrón de página de su URL— con botón «Cargar más»
+   accesible, mensaje al llegar al final y reintento si una página
+   falla, sin perder lo ya cargado. Cambiar de fuente conserva lo
+   cargado y la posición; recargar vuelve a la primera página.
 2. **AnimeAV1 Tracker** (panel de inicio, el que se abre por defecto) —
    tu lista de siempre: Google Sheets, listas locales, nube D1, enlaces
    públicos y avisos push. La lista se puede ordenar por nota, título
@@ -90,7 +98,7 @@ cuentas (Sheets, D1, Drive), no en los archivos de la app:
 2. Sube los archivos nuevos **al mismo sitio** (mismo repositorio/ruta).
    No borres los datos del sitio en el navegador.
 3. Abre la app: el service worker detecta la versión nueva y ofrece
-   «Recargar». La caché de la app pasa a `anime-biblioteca-v13`; las
+   «Recargar». La caché de la app pasa a `anime-biblioteca-v14`; las
    cachés de portadas y tus datos locales no se tocan.
 4. Comprueba lista, biblioteca y personalización. Si algo se ve raro,
    recarga una vez más (puede quedar un panel con la versión anterior
@@ -137,7 +145,7 @@ consultas públicas; Sheets/Drive/D1/push solo si los activas.
   — Biblioteca (Pdf Reader).
 - `panel-bridge.js` — gesto de borde y mensajes entre paneles.
 - `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v13).
-- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.5.0
+- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.6.0
   **no exige redesplegarlo**: es compatible con el Worker v1.3.1 ya
   redesplegado (el arreglo va solo en la PWA). Si aún no redesplegaste
   el de la v1.3.1, hazlo para que la pestaña Manhwaweb funcione; tus

@@ -1,5 +1,41 @@
 # Cambios
 
+## 1.6.0 — diciembre de 2026
+
+Descubrir infinito: las novedades ya no se acaban en la primera
+página. Sin cambios de formato incompatibles y sin redesplegar el
+Worker (la paginación va por el proxy actual).
+
+- **Scroll infinito en cada fuente.** Al acercarse al final se carga
+  la siguiente página y las tarjetas se añaden poco a poco (tandas
+  por frame, reconocimiento incremental, portadas perezosas), con
+  indicador Aurora de «Cargando más…» y botón «Cargar más» visible
+  para teclado y lector de pantalla. Con un filtro de texto activo
+  no se autocarga; el botón sigue disponible.
+- **AnimeAV1** sigue tras los episodios de la portada con su catálogo
+  ordenado por últimos lanzamientos (`catalogo?order=latest_released
+  &page=N`, 20 por página), sin repetir las series ya vistas.
+- **Manhwaweb** pide las siguientes páginas a su misma API a través
+  del proxy (`?page=N`, con alternativas si la API lo ignora: si una
+  página se repite, se prueba otra forma antes de declarar el final).
+- **Fuentes manuales** siguen su enlace «Siguiente» cuando existe o
+  derivan el patrón de página de su URL (`?page=`, `/pagina/N/`…);
+  si no ofrecen más páginas, lo indican sin error.
+- **Sin duplicados entre páginas** (deduplicación por ficha, aunque
+  la lista se mueva entre cargas o cambie el capítulo) y sin perder
+  el ✓/«Ya tienes…» ni el + con selector de lista en las tarjetas
+  nuevas. El orden sigue siendo el de la fuente.
+- **Final y errores claros.** Al llegar al final de verdad se dice
+  «Has llegado al final…»; si una página falla (o no hay red) se
+  mantiene todo lo cargado y sale «Reintentar». Tope de 600 tarjetas
+  por fuente con aviso elegante antes de que el móvil sufra.
+- **Cambiar de fuente** cancela la carga en curso y volver conserva
+  lo cargado y la posición. Recargar (⟳ o deslizando hacia abajo)
+  vuelve a la primera página con datos frescos. Solo la primera
+  página va a la caché offline, como hasta ahora.
+- Versión visible 1.6.0 y caché del service worker
+  `anime-biblioteca-v14`. **No hace falta redesplegar el Worker.**
+
 ## 1.5.0 — diciembre de 2026
 
 Tanda «Anime y push» del plan de mejoras, más recargar deslizando

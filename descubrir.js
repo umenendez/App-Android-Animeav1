@@ -680,6 +680,128 @@
       titulosVacios: lista.filter((i) => !String(i?.titulo || '').trim()).length,
     };
   }
+
+  // --- v1.6.0: Descubrir infinito (paginación, puro) ---
+  // Tope de tarjetas en memoria por fuente: a partir de ahí se para con
+  // aviso en vez de dejar que el móvil sufra con miles de nodos.
+  const MAX_ITEMS_DESCUBRIR = 600;
+  // Clave de deduplicación entre páginas: la ficha normalizada. La
+  // misma serie no se repite aunque cambie el capítulo o venga sin él
+  // (p. ej. episodio de portada y ficha del catálogo de AnimeAV1).
+  function claveItemFuente(item) {
+    const normUrl = (u) => {
+      const valida = urlFuenteValida(u);
+      if (!valida) return '';
+      const x = new URL(valida);
+      x.hash = '';
+      let ruta = x.pathname.replace(/\/+$/, '') || '/';
+      // La misma serie con otro capítulo es la misma tarjeta también
+      // en fuentes manuales: fuera el sufijo de capítulo/episodio.
+      ruta = ruta
+        .replace(/\/(?:cap[ií]tulo|chapter|episodio|episode|cap)[-/]?\d+(?:[._]\d+)?$/i, '')
+        .replace(/(\/media\/[^/]+)\/\d+(?:[._]\d+)?$/i, '$1') || '/';
+      return x.protocol + '//' + x.hostname.toLowerCase()
+        + (x.port ? ':' + x.port : '') + ruta + x.search;
+    };
+    return normUrl(item?.fichaUrl || item?.url);
+  }
+  // Fusiona una página nueva tras lo ya cargado sin duplicados y con
+  // tope de memoria. Devuelve también cuántos entraron de verdad.
+  function fusionarItemsDescubrir(actuales, nuevos, max = MAX_ITEMS_DESCUBRIR) {
+    const base = Array.isArray(actuales) ? actuales : [];
+    const claves = new Set(base.map(claveItemFuente).filter(Boolean));
+    const items = [...base];
+    let anadidos = 0, duplicados = 0;
+    for (const item of (Array.isArray(nuevos) ? nuevos : [])) {
+      const clave = claveItemFuente(item);
+      if (!clave || claves.has(clave)) { duplicados++; continue; }
+      if (items.length >= max) break;
+      claves.add(clave);
+      items.push(item);
+      anadidos++;
+    }
+    return { items, anadidos, duplicados, limitado: items.length >= max };
+  }
+  // URL de la página N de cada fuente (1 = primera, la de siempre).
+  // AnimeAV1: la portada solo trae los últimos episodios sin paginar;
+  // la continuación es su catálogo ordenado por estreno reciente
+  // (catalogo?order=latest_released&page=N, patrón comprobado en
+  // extensiones públicas y en su catálogo real el 22-12-2026).
+  // Manhwaweb: su API JSON acepta el parámetro de página vía proxy;
+  // si lo ignorara, la deduplicación detecta la página repetida y se
+  // prueba la siguiente estrategia (ver ESTRATEGIAS_MANHWAWEB).
+  const ESTRATEGIAS_MANHWAWEB = ['page', 'p', 'ruta'];
+  function urlPaginaFuente(fuente, pagina, estrategia = 'page') {
+    const n = Math.max(1, Math.floor(Number(pagina) || 1));
+    if (!fuente) return '';
+    if (fuente.id === 'animeav1') {
+      return n <= 1 ? 'https://animeav1.com/'
+        : `https://animeav1.com/catalogo?order=latest_released&page=${n - 1}`;
+    }
+    if (fuente.id === 'manhwaweb') {
+      const api = fuente.api || 'https://api.manhwaweb.com/latest/new-manhwa';
+      if (n <= 1) return api;
+      if (estrategia === 'ruta') return api.replace(/\/+$/, '') + '/' + n;
+      const x = new URL(api);
+      x.searchParams.set(estrategia === 'p' ? 'p' : 'page', String(n));
+      return x.href;
+    }
+    // Manual: solo se deriva si la propia URL ya lleva patrón de página.
+    return urlPaginaManual(fuente.url, n);
+  }
+  // Deriva la página N de una URL manual que ya pagina: ?page=, ?p=,
+  // ?pagina=, /page/N/ o /pagina/N/. Sin patrón -> '' (no pagina).
+  function urlPaginaManual(url, pagina) {
+    const valida = urlFuenteValida(url);
+    if (!valida) return '';
+    const n = Math.max(1, Math.floor(Number(pagina) || 1));
+    const x = new URL(valida);
+    for (const param of ['page', 'pagina', 'p']) {
+      if (x.searchParams.has(param)) {
+        x.searchParams.set(param, String(n));
+        return x.href;
+      }
+    }
+    const m = x.pathname.match(/^(.*\/(?:page|pagina)\/)\d+(\/.*)?$/i);
+    if (m) {
+      x.pathname = m[1] + n + (m[2] || '/');
+      return x.href;
+    }
+    return '';
+  }
+  // Enlace «siguiente» en el HTML de una fuente manual: rel="next" o
+  // un enlace cuyo texto/clase lo diga. Devuelve URL absoluta o ''.
+  function detectarSiguienteUrl(html, base) {
+    const texto = String(html || '');
+    const candidatos = [];
+    const re = /<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>([\s\S]*?)<\/a\s*>/gi;
+    let m;
+    while ((m = re.exec(texto)) && candidatos.length < 400) {
+      const href = (m[1] || m[2] || '').trim();
+      if (!href || href.startsWith('#') || /^javascript:/i.test(href)) continue;
+      const etiqueta = m[0].slice(0, m[0].indexOf('>') + 1);
+      const dentro = m[3].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+      let puntos = 0;
+      if (/rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|'[^']*\bnext\b[^']*')/i.test(etiqueta)) puntos += 4;
+      if (/\b(next|siguiente|pagination-next|page-next)\b/i.test(etiqueta)) puntos += 2;
+      if (/^(siguiente|next|ver m[aá]s|cargar m[aá]s|»|›|→|>>)$/i.test(dentro)) puntos += 3;
+      if (puntos >= 3) candidatos.push({ href, puntos });
+    }
+    // <link rel="next" href="..."> en la cabecera.
+    const linkNext = texto.match(/<link\b[^>]*\brel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|'[^']*\bnext\b[^']*')[^>]*>/i);
+    if (linkNext) {
+      const href = linkNext[0].match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+      if (href) candidatos.push({ href: (href[1] || href[2] || '').trim(), puntos: 5 });
+    }
+    candidatos.sort((a, b) => b.puntos - a.puntos);
+    for (const c of candidatos) {
+      try {
+        const abs = new URL(c.href, base).href;
+        if (urlFuenteValida(abs)) return abs;
+      } catch (e) { /* enlace roto: siguiente candidato */ }
+    }
+    return '';
+  }
   /*__PURE_END__*/
 
   const $ = (id) => document.getElementById(id);
@@ -1059,7 +1181,7 @@
     }, fuente);
     return item;
   }
-  function parsearFuente(html, fuente) {
+  function parsearFuente(html, fuente, opciones = {}) {
     // API JSON de Manhwaweb (su HTML es una SPA sin tarjetas).
     const crudo = String(html || '').trim();
     if (crudo.startsWith('{')) {
@@ -1068,7 +1190,11 @@
         if (items.length) return items.map((it) => ({ ...it, portada: portadaProxy(it.portada) }));
       } catch (e) { /* no era JSON: se sigue como HTML/RSS */ }
     }
-    const base = fuente.url;
+    const base = opciones.urlPagina || fuente.url;
+    // Páginas siguientes de AnimeAV1: catálogo latest_released, con
+    // fichas /media/<slug> sin episodio ni «hace X» (ver urlPaginaFuente).
+    const esCatalogoAv1 = fuente.id === 'animeav1'
+      && /\/catalogo(?:[?#]|$)/.test(String(opciones.urlPagina || ''));
     const doc = new DOMParser().parseFromString(html, 'text/html');
     let elementos = [];
     const sel = fuente.receta?.item;
@@ -1087,8 +1213,10 @@
       const item = extraerDeElemento(el, fuente, base);
       if (!item) continue;
       // Por defecto solo novedades con capítulo/episodio en el enlace o texto.
-      if (!fuente.manual && !item.capitulo) continue;
-      if (fuente.id === 'animeav1' && !/\/media\/[^/]+\/\d+/.test(item.url)) continue;
+      if (!fuente.manual && !item.capitulo && !esCatalogoAv1) continue;
+      if (fuente.id === 'animeav1' && !esCatalogoAv1
+        && !/\/media\/[^/]+\/\d+/.test(item.url)) continue;
+      if (esCatalogoAv1 && !/\/media\/[^/?#]+\/?(?:[?#].*)?$/.test(item.url)) continue;
       // Enlaces a comentarios de la portada de AnimeAV1 (#comment-…):
       // no son novedades y duplican tarjetas sin portada.
       if (/#comment-/i.test(item.url)) continue;
@@ -1117,6 +1245,17 @@
     return items;
   }
 
+  // Una página de novedades con su enlace a la siguiente (si la hay).
+  function parsearPaginaFuente(html, fuente, urlPagina) {
+    const items = parsearFuente(html, fuente, { urlPagina });
+    let siguienteUrl = '';
+    if (fuente.manual) {
+      siguienteUrl = detectarSiguienteUrl(html, urlPagina || fuente.url);
+      if (siguienteUrl === (urlPagina || fuente.url)) siguienteUrl = '';
+    }
+    return { items, siguienteUrl };
+  }
+
   // --- Estado de novedades por fuente (caché offline) ---
   const CLAVE_CACHE = 'descubrirNovedadesV1';
   let cacheNovedades = (() => {
@@ -1128,6 +1267,23 @@
   let itemsActuales = [];
   let filtroTexto = '';
   let cargaSeq = 0, cargaCtrl = null;
+  // v1.6.0: estado de paginación por fuente (solo en memoria). Al
+  // cambiar de fuente se conserva lo cargado y la posición; recargar
+  // (botón o tirar hacia abajo) vuelve a la primera página fresca.
+  const estadosFuente = new Map();
+  const estadoDe = (fuente) => {
+    let e = estadosFuente.get(fuente.id);
+    if (!e || e.huella !== huellaFuente(fuente)) {
+      e = {
+        huella: huellaFuente(fuente), items: [], pagina: 1,
+        siguienteUrl: '', fin: false, finMotivo: '', errorMas: '',
+        cargandoMas: false, estrategia: 0, visitadas: new Set(),
+        scrollY: 0, ts: 0, primeraPagina: 0,
+      };
+      estadosFuente.set(fuente.id, e);
+    }
+    return e;
+  };
   const huellaFuente = (fuente) => hashTexto(
     (fuente.api || fuente.url || '') + '|' + (fuente.tipo || '')
     + '|' + JSON.stringify(fuente.receta || {}));
@@ -1139,9 +1295,63 @@
     const items = c.items.map((it) => normalizarItemFuente(it, fuente)).filter(Boolean);
     return items.length ? { ts: c.ts, items } : null;
   }
+  // ¿Esta fuente puede seguir paginando desde su estado actual?
+  function puedeCargarMas(fuente, e) {
+    if (!fuente || !e || e.fin || !e.items.length) return false;
+    if (e.items.length >= MAX_ITEMS_DESCUBRIR) return false;
+    if (fuente.id === 'animeav1' || fuente.id === 'manhwaweb') return true;
+    return !!(e.siguienteUrl || urlPaginaFuente(fuente, e.pagina + 1));
+  }
+  function pintarCargarMas() {
+    const zona = $('cargarMasZona'), btn = $('btnCargarMas'), txt = $('estadoMas');
+    if (!zona || !btn || !txt) return;
+    const fuente = fuenteActiva();
+    const e = fuente ? estadosFuente.get(fuente.id) : null;
+    if (!fuente || !e || !itemsActuales.length) { zona.hidden = true; return; }
+    zona.hidden = false;
+    btn.disabled = e.cargandoMas;
+    btn.setAttribute('aria-busy', String(!!e.cargandoMas));
+    if (e.cargandoMas) {
+      btn.textContent = 'Cargando más…';
+      txt.textContent = `Cargando más novedades de ${fuente.nombre}…`;
+    } else if (e.errorMas) {
+      btn.textContent = 'Reintentar';
+      txt.textContent = e.errorMas;
+    } else if (e.fin) {
+      btn.hidden = true;
+      txt.textContent = e.finMotivo
+        || `Has llegado al final de las novedades de ${fuente.nombre}.`;
+      return;
+    } else if (!puedeCargarMas(fuente, e)) {
+      btn.hidden = true;
+      txt.textContent = fuente.manual
+        ? 'Esta fuente no ofrece más páginas de novedades.'
+        : `Has llegado al final de las novedades de ${fuente.nombre}.`;
+      return;
+    } else {
+      btn.textContent = 'Cargar más';
+      txt.textContent = `${itemsActuales.length} novedades cargadas. Baja para seguir viendo más.`;
+    }
+    btn.hidden = false;
+  }
   // Devuelve {ok:true} si la fuente respondió, {ok:false, conCache} si
   // falló (conCache = se muestra lo guardado). Los llamantes antiguos lo
   // ignoran; lo usa el pull-to-refresh (window.__recargarPanel).
+  // Siempre vuelve a la primera página con datos frescos.
+  // Si el centinela ya está dentro del margen (página corta o fuente
+  // recién cambiada), el observador puede no disparar porque no hay
+  // cambio de intersección: se comprueba a mano tras cada carga.
+  function quizaCargarMas(seq) {
+    if (filtroTexto) return;
+    const fuente = fuenteActiva();
+    const e = fuente ? estadosFuente.get(fuente.id) : null;
+    if (!fuente || !e || e.cargandoMas || e.errorMas
+      || !puedeCargarMas(fuente, e)) return;
+    const centinela = $('centinelaMas');
+    if (!centinela
+      || centinela.getBoundingClientRect().top >= innerHeight + 700) return;
+    setTimeout(() => { if (seq === cargaSeq) cargarMas(); }, 60);
+  }
   async function cargarFuente(forzar = false) {
     const fuente = fuenteActiva();
     if (!fuente) {
@@ -1149,6 +1359,7 @@
       itemsActuales = [];
       pintarMenuFuentes();
       pintarItems();
+      pintarCargarMas();
       estado('');
       return { ok: false, conCache: false };
     }
@@ -1156,50 +1367,160 @@
     cargaCtrl?.abort();
     cargaCtrl = new AbortController();
     pintarMenuFuentes();
+    const e = estadoDe(fuente);
+    e.cargandoMas = false; e.errorMas = '';
     const cache = itemsDeCache(fuente);
     if (cache && !forzar) {
       itemsActuales = cache.items;
+      e.items = cache.items; e.pagina = 1; e.fin = false; e.finMotivo = '';
+      e.primeraPagina = cache.items.length;
       pintarItems();
       estado(`Últimas novedades de ${fuente.nombre} guardadas el ${fechaCorta(cache.ts)}; actualizando…`);
-    } else if (!cache) {
+    } else if (!cache && !itemsActuales.length) {
       itemsActuales = [];
       pintarEsqueletos();
       estado(`Cargando últimas novedades de ${fuente.nombre}…`);
     }
+    pintarCargarMas();
     try {
-      const html = await traerTexto(fuente.api || fuente.url, { signal: cargaCtrl.signal });
+      const url1 = fuente.api || fuente.url;
+      const html = await traerTexto(url1, { signal: cargaCtrl.signal });
       if (seq !== cargaSeq) return { ok: true }; // otra carga más nueva manda
-      const items = parsearFuente(html, fuente);
+      const { items, siguienteUrl } = parsearPaginaFuente(html, fuente, url1);
       if (!items.length) {
-        const e = new Error(fuente.manual
+        const err = new Error(fuente.manual
           ? 'La receta no detectó ninguna novedad en esa página. Revisa los selectores con «Probar».'
           : `${fuente.nombre} no devolvió novedades reconocibles; puede haber cambiado su página.`);
-        e.code = 'SIN_ITEMS';
-        throw e;
+        err.code = 'SIN_ITEMS';
+        throw err;
       }
-      itemsActuales = items;
-      cacheNovedades[fuente.id] = { ts: Date.now(), huella: huellaFuente(fuente), items };
-      try { localStorage.setItem(CLAVE_CACHE, JSON.stringify(cacheNovedades)); } catch (e) {}
+      const fusion = fusionarItemsDescubrir([], items);
+      itemsActuales = fusion.items;
+      Object.assign(e, {
+        items: fusion.items, pagina: 1, siguienteUrl,
+        fin: false, finMotivo: '', errorMas: '', estrategia: 0,
+        visitadas: new Set([url1]), scrollY: 0, ts: Date.now(),
+        primeraPagina: fusion.items.length,
+      });
+      // Solo la primera página va a la caché offline: las extra no
+      // deben resucitar datos viejos al reabrir.
+      cacheNovedades[fuente.id] = {
+        ts: Date.now(), huella: huellaFuente(fuente), items: fusion.items,
+      };
+      try { localStorage.setItem(CLAVE_CACHE, JSON.stringify(cacheNovedades)); } catch (err) {}
       estado(`Últimas novedades de ${fuente.nombre} · actualizado ${fechaCorta(Date.now())}.`);
       pintarItems();
+      pintarCargarMas();
       guardarCacheReconocidos();
+      quizaCargarMas(seq);
       return { ok: true };
-    } catch (e) {
-      if (seq !== cargaSeq || e?.name === 'AbortError') return { ok: true };
-      const msg = e?.code === 'FUENTE_429'
+    } catch (err) {
+      if (seq !== cargaSeq || err?.name === 'AbortError') return { ok: true };
+      const msg = err?.code === 'FUENTE_429'
         ? `${fuente.nombre} está limitando las peticiones. Espera un poco y reintenta.`
-        : (e?.message || 'No se pudo cargar la fuente.');
+        : (err?.message || 'No se pudo cargar la fuente.');
       if (cache) {
         itemsActuales = cache.items;
+        e.items = cache.items; e.pagina = 1; e.fin = false;
+        e.primeraPagina = cache.items.length;
         pintarItems();
         estadoConReintento(`${msg} Se muestra lo guardado el ${fechaCorta(cache.ts)}.`,
+          () => cargarFuente(true), fuente.url);
+      } else if (itemsActuales.length && e.items.length) {
+        // Recarga fallida con tarjetas ya en pantalla: no se borra nada.
+        pintarItems();
+        estadoConReintento(`${msg} Se mantiene lo ya cargado.`,
           () => cargarFuente(true), fuente.url);
       } else {
         itemsActuales = [];
         pintarItems();
         estadoConReintento(msg, () => cargarFuente(true), fuente.url);
       }
-      return { ok: false, conCache: !!cache };
+      pintarCargarMas();
+      return { ok: false, conCache: !!cache || itemsActuales.length > 0 };
+    }
+  }
+  // Scroll infinito: pide la siguiente página y la añade poco a poco.
+  // Cambiar de fuente cancela la petición en curso (cargaSeq + abort).
+  async function cargarMas() {
+    const fuente = fuenteActiva();
+    if (!fuente) return { ok: false };
+    const e = estadoDe(fuente);
+    if (e.cargandoMas || !puedeCargarMas(fuente, e)) return { ok: false };
+    const seq = cargaSeq;
+    e.cargandoMas = true; e.errorMas = '';
+    pintarCargarMas();
+    const ctrl = new AbortController();
+    const alAbortar = () => ctrl.abort();
+    cargaCtrl?.signal?.addEventListener?.('abort', alAbortar, { once: true });
+    try {
+      // Manhwaweb: si una estrategia devuelve la misma página (la API
+      // ignora el parámetro), se prueba la siguiente antes de rendirse.
+      for (;;) {
+        const siguiente = e.pagina + 1;
+        let url;
+        if (fuente.id === 'manhwaweb') {
+          url = urlPaginaFuente(fuente, siguiente,
+            ESTRATEGIAS_MANHWAWEB[e.estrategia] || 'page');
+        } else if (fuente.manual && e.siguienteUrl) {
+          url = e.siguienteUrl;
+        } else {
+          url = urlPaginaFuente(fuente, siguiente);
+        }
+        if (!url || e.visitadas.has(url)) {
+          e.fin = true;
+          e.finMotivo = fuente.manual
+            ? 'Esta fuente no ofrece más páginas de novedades.'
+            : `Has llegado al final de las novedades de ${fuente.nombre}.`;
+          break;
+        }
+        const html = await traerTexto(url, { signal: ctrl.signal });
+        if (seq !== cargaSeq || fuenteActivaId !== fuente.id) return { ok: false };
+        const pagina = parsearPaginaFuente(html, fuente, url);
+        const fusion = fusionarItemsDescubrir(e.items, pagina.items);
+        if (fusion.anadidos > 0) {
+          const desde = e.items.length;
+          e.items = fusion.items;
+          itemsActuales = fusion.items;
+          e.pagina = siguiente;
+          e.siguienteUrl = pagina.siguienteUrl || '';
+          e.visitadas.add(url);
+          e.ts = Date.now();
+          if (fusion.limitado) {
+            e.fin = true;
+            e.finMotivo = `Ya hay ${MAX_ITEMS_DESCUBRIR} novedades cargadas de ${fuente.nombre}; `
+              + 'recarga para empezar de nuevo y cuidar la memoria.';
+          } else if (!pagina.items.length) {
+            e.fin = true;
+          }
+          pintarAnadidos(fusion.items.slice(desde));
+          guardarCacheReconocidos();
+          break;
+        }
+        // Página repetida o vacía.
+        if (fuente.id === 'manhwaweb'
+          && e.estrategia < ESTRATEGIAS_MANHWAWEB.length - 1) {
+          e.estrategia++;
+          continue;
+        }
+        e.fin = true;
+        e.finMotivo = `Has llegado al final de las novedades de ${fuente.nombre}.`;
+        break;
+      }
+      return { ok: true };
+    } catch (err) {
+      if (seq !== cargaSeq || err?.name === 'AbortError') return { ok: false };
+      e.errorMas = err?.code === 'FUENTE_429'
+        ? `${fuente.nombre} está limitando las peticiones. Espera un poco y reintenta cargar más.`
+        : `No se pudo cargar más de ${fuente.nombre}. Lo ya cargado se mantiene.`;
+      return { ok: false };
+    } finally {
+      cargaCtrl?.signal?.removeEventListener?.('abort', alAbortar);
+      e.cargandoMas = false;
+      if (seq === cargaSeq) {
+        pintarCargarMas();
+        quizaCargarMas(seq);
+      }
     }
   }
 
@@ -1230,6 +1551,17 @@
   }
   function cambiarFuente(id) {
     if (id === fuenteActivaId) return;
+    // Guardar posición y cancelar cualquier «cargar más» en curso.
+    const anterior = fuenteActiva();
+    if (anterior) {
+      const eAnt = estadosFuente.get(anterior.id);
+      if (eAnt) {
+        eAnt.scrollY = document.scrollingElement?.scrollTop || 0;
+        eAnt.cargandoMas = false;
+      }
+    }
+    cargaSeq++;
+    cargaCtrl?.abort();
     fuenteActivaId = id;
     estadoFuentes.activa = id;
     guardarFuentes();
@@ -1241,6 +1573,23 @@
     // La búsqueda no se queda pegada al cambiar de fuente.
     filtroTexto = '';
     $('buscador').value = '';
+    const fuente = fuenteActiva();
+    const e = fuente ? estadosFuente.get(fuente.id) : null;
+    // Volver a una fuente ya explorada: se conserva lo cargado y la
+    // posición, sin volver a pedir la primera página.
+    if (fuente && e && e.items.length && e.huella === huellaFuente(fuente)) {
+      itemsActuales = e.items;
+      pintarMenuFuentes();
+      pintarItems();
+      pintarCargarMas();
+      estado(`Novedades de ${fuente.nombre} · ${e.items.length} cargadas. `
+        + 'Recarga para ver las últimas.');
+      const y = e.scrollY || 0;
+      requestAnimationFrame(() => {
+        if (document.scrollingElement) document.scrollingElement.scrollTop = y;
+      });
+      return;
+    }
     cargarFuente();
   }
   function estadoBoton(m, rec = reconocer(m)) {
@@ -1364,11 +1713,13 @@
           () => abrirFormularioFuente(null));
         caja.querySelector('[data-vacio-restaurar]')?.addEventListener('click',
           () => restaurarFuentesDefecto());
+        pintarCargarMas();
         return;
       }
       caja.innerHTML = `<p class="vacio">${itemsActuales.length
         ? 'Nada coincide con ese filtro en esta fuente.'
         : 'Todavía no hay novedades cargadas de esta fuente.'}</p>`;
+      pintarCargarMas();
       return;
     }
     let i = 0;
@@ -1380,6 +1731,30 @@
       else caja.insertAdjacentHTML('beforeend', html);
       i += trozo.length;
       if (i < visibles.length) requestAnimationFrame(tanda);
+      else pintarCargarMas();
+    };
+    tanda();
+  }
+  // Añade solo las tarjetas de la página nueva, en tandas por frame,
+  // sin repintar ni perder el scroll de lo ya cargado.
+  function pintarAnadidos(nuevos) {
+    const caja = $('novedades');
+    if (!caja || !nuevos?.length) { pintarCargarMas(); return; }
+    const q = normFuerte(filtroTexto);
+    const visibles = nuevos.filter((it) => !q
+      || normFuerte(it.titulo).includes(q) || normFuerte(it.capitulo).includes(q));
+    if (!visibles.length) { pintarCargarMas(); return; }
+    // Si la rejilla mostraba el vacío del filtro, se empieza de cero.
+    if (!caja.querySelector('.tarjeta')) { pintarItems(); return; }
+    const seq = pintarSeq;
+    let i = 0;
+    const tanda = () => {
+      if (seq !== pintarSeq) return;
+      const trozo = visibles.slice(i, i + TANDA_TARJETAS);
+      caja.insertAdjacentHTML('beforeend', trozo.map(tarjeta).join(''));
+      i += trozo.length;
+      if (i < visibles.length) requestAnimationFrame(tanda);
+      else pintarCargarMas();
     };
     tanda();
   }
@@ -1628,6 +2003,7 @@
     }
     estadoFuentes.orden = estadoFuentes.orden.filter((id) => id !== fuente.id);
     delete cacheNovedades[fuente.id];
+    estadosFuente.delete(fuente.id);
     guardarCacheNovedades();
     if (fuenteActivaId === fuente.id) {
       const restantes = fuentes();
@@ -2350,6 +2726,21 @@
     try { await cargarFuente(true); }
     finally { btn.disabled = false; btn.removeAttribute('aria-busy'); }
   });
+  // Descubrir infinito: botón accesible + centinela de scroll. Con un
+  // filtro activo no se autocarga (las coincidencias pueden ser pocas
+  // y el centinela dispararía en bucle); el botón sigue disponible.
+  $('btnCargarMas')?.addEventListener('click', () => cargarMas());
+  if ('IntersectionObserver' in window && $('centinelaMas')) {
+    const observadorMas = new IntersectionObserver((entradas) => {
+      if (!entradas.some((en) => en.isIntersecting)) return;
+      if (filtroTexto) return;
+      const fuente = fuenteActiva();
+      const e = fuente ? estadosFuente.get(fuente.id) : null;
+      if (fuente && e && !e.cargandoMas && !e.errorMas
+        && puedeCargarMas(fuente, e)) cargarMas();
+    }, { rootMargin: '700px 0px' });
+    observadorMas.observe($('centinelaMas'));
+  }
   // Pull-to-refresh (panel-bridge): recarga la fuente activa como el botón.
   window.__recargarPanel = async () => {
     const r = await cargarFuente(true);
@@ -2473,20 +2864,46 @@
   function mockFuente(url) {
     // Estructuras como las reales (22-12-2026): Manhwaweb responde el
     // JSON de su API y AnimeAV1 tarjetas <article> con el enlace como
-    // capa vacía sobre la portada.
+    // capa vacía sobre la portada. v1.6.0: varias páginas por fuente
+    // para probar el scroll infinito (con duplicados entre páginas).
     if (url.includes('manhwaweb')) {
       const ahora = Date.now();
-      return Promise.resolve(JSON.stringify({ manhwas: { manhwas_esp: [
-        { name_manhwa: 'Overgeared', chapter: 310, create: ahora - 2 * 3600e3,
-          img: 'https://img2mw.xyz/manhwas/overgeared/cover_1.webp',
-          id_rel: 'overgeared_1741374576975', _tipo: 'manhwa' },
-        { name_manhwa: 'Kusuriya no Hitorigoto', chapter: 80, create: ahora - 5 * 3600e3,
-          img: 'https://img1mw.xyz/manhwas/kusuriya/cover_1.webp',
-          id_rel: 'kusuriya-no-hitorigoto_123', _tipo: 'manga' },
-        { name_manhwa: 'Tempal: Item no Chikara', chapter: 12.5, create: ahora - 26 * 3600e3,
-          img: 'https://img1mw.xyz/manhwas/tempal/cover_1.webp',
-          id_rel: 'tempal-item-no-chikara_456', _tipo: 'manhwa' },
-      ], _manhwas: [], manhwas_raw: [] } }));
+      const pagina = Number(new URL(url).searchParams.get('page')
+        || new URL(url).searchParams.get('p') || 1);
+      const serie = (nombre, cap, horas, id, tipo) => ({
+        name_manhwa: nombre, chapter: cap, create: ahora - horas * 3600e3,
+        img: `https://img2mw.xyz/manhwas/${id}/cover_1.webp`,
+        id_rel: id, _tipo: tipo,
+      });
+      const paginas = {
+        1: [
+          serie('Overgeared', 310, 2, 'overgeared_1741374576975', 'manhwa'),
+          serie('Kusuriya no Hitorigoto', 80, 5, 'kusuriya-no-hitorigoto_123', 'manga'),
+          serie('Tempal: Item no Chikara', 12.5, 26, 'tempal-item-no-chikara_456', 'manhwa'),
+        ],
+        2: [
+          // Repetida de la página 1 (la lista se movió): debe deduplicarse.
+          serie('Tempal: Item no Chikara', 12.5, 26, 'tempal-item-no-chikara_456', 'manhwa'),
+          serie('Serie Tardía Manhwa', 44, 50, 'serie-tardia_789', 'manhwa'),
+          serie('Novela Tardía', 101, 70, 'novela-tardia_321', 'novela'),
+        ],
+        3: [
+          serie('Última Serie Manhwa', 7, 120, 'ultima-serie_654', 'manga'),
+        ],
+      };
+      return Promise.resolve(JSON.stringify({ manhwas: {
+        manhwas_esp: paginas[pagina] || [], _manhwas: [], manhwas_raw: [],
+      } }));
+    }
+    if (url.includes('falla')) {
+      const pagina = Number(new URL(url).searchParams.get('page') || 1);
+      if (pagina >= 2) {
+        const e = new Error('sin red (mock)');
+        e.code = 'FUENTE_ILEGIBLE';
+        return Promise.reject(e);
+      }
+      const tarjetaF = (slug, titulo, cap) => `<article class="post-card"><a href="https://falla.test/manga/${slug}/capitulo-${cap}"><h2 class="post-title">${titulo}</h2><span class="chapter">Capítulo ${cap}</span></a></article>`;
+      return Promise.resolve(`<html><body>${tarjetaF('uno', 'Falla Uno', 5)}${tarjetaF('dos', 'Falla Dos', 2)}<a rel="next" href="https://falla.test/novedades?page=2">Siguiente »</a></body></html>`);
     }
     if (url.includes('bloqueada')) {
       const e = new Error('No se pudo leer la fuente desde la app (puede bloquear la lectura o no tener CORS)');
@@ -2494,10 +2911,25 @@
       return Promise.reject(e);
     }
     if (url.includes('otra')) {
+      const pagina = Number(new URL(url).searchParams.get('page') || 1);
+      const tarjetaOtra = (slug, titulo, cap) => `<article class="post-card"><a href="https://otra.test/manga/${slug}/capitulo-${cap}"><img src="https://otra.test/${slug}.jpg" alt="${titulo}"><h2 class="post-title">${titulo}</h2><span class="chapter">Capítulo ${cap}</span><time>hace 2 horas</time></a></article>`;
+      if (pagina >= 3) {
+        return Promise.resolve(`<html><head><title>Otra Web | Novedades</title></head><body>
+          ${tarjetaOtra('delta', 'Delta', 2)}
+        </body></html>`);
+      }
+      if (pagina === 2) {
+        return Promise.resolve(`<html><head><title>Otra Web | Novedades</title></head><body>
+          ${tarjetaOtra('gamma', 'Gamma', 21)}
+          ${tarjetaOtra('delta', 'Delta', 3)}
+          <a rel="next" href="https://otra.test/novedades?page=3">Siguiente »</a>
+        </body></html>`);
+      }
       return Promise.resolve(`<html><head><title>Otra Web | Novedades</title></head><body><nav><a href="/">Inicio</a></nav>
-        <article class="post-card"><a href="https://otra.test/manga/alpha/capitulo-9"><img src="https://otra.test/alpha.jpg" alt="Alpha"><h2 class="post-title">Alpha</h2><span class="chapter">Capítulo 9</span><time>hace 2 horas</time></a></article>
-        <article class="post-card"><a href="https://otra.test/manga/beta/capitulo-4"><img src="https://otra.test/beta.jpg" alt="Beta"><h2 class="post-title">Beta</h2><span class="chapter">Capítulo 4</span><time>hace 3 horas</time></a></article>
-        <article class="post-card"><a href="https://otra.test/manga/gamma/capitulo-21"><img src="https://otra.test/gamma.jpg" alt="Gamma"><h2 class="post-title">Gamma</h2><span class="chapter">Capítulo 21</span><time>hace 5 horas</time></a></article>
+        ${tarjetaOtra('alpha', 'Alpha', 9)}
+        ${tarjetaOtra('beta', 'Beta', 4)}
+        ${tarjetaOtra('gamma', 'Gamma', 21)}
+        <a rel="next" href="https://otra.test/novedades?page=2">Siguiente »</a>
       </body></html>`);
     }
     if (url.includes('ejemplo')) {
@@ -2513,6 +2945,29 @@
       <header><div>${titulo}</div></header>
       <a class="absolute inset-0" href="/media/${slug}/${ep}"><span class="sr-only">Ver ${titulo} ${ep}</span></a>
       </article>`;
+    if (url.includes('/catalogo')) {
+      const pagina = Number(new URL(url).searchParams.get('page') || 1);
+      const ficha = (slug, titulo, idImg) => `<article class="group/item relative">
+        <figure><img src="https://cdn.animeav1.com/covers/${idImg}.jpg" alt="Portada de ${titulo}" loading="lazy"></figure>
+        <div>TV Anime</div>
+        <header><h3>${titulo}</h3></header>
+        <a class="absolute inset-0" href="/media/${slug}"><span class="sr-only">Ver ${titulo}</span></a>
+        </article>`;
+      const paginas = {
+        1: [
+          // Ya estaba en la portada (episodio 12): debe deduplicarse.
+          ficha('sekai-saikyou-no-majo-hajimemashita', 'Sekai Saikyou no Majo, Hajimemashita', 4482),
+          ficha('serie-catalogo-uno', 'Serie Catálogo Uno', 4401),
+          ficha('serie-catalogo-dos', 'Serie Catálogo Dos', 4402),
+        ],
+        2: [
+          ficha('serie-catalogo-tres', 'Serie Catálogo Tres', 4403),
+          ficha('kusuriya-no-hitorigoto', 'Kusuriya no Hitorigoto', 4404),
+        ],
+      };
+      return Promise.resolve('<html><body><h2>Catalogo de Animes</h2>'
+        + (paginas[pagina] || []).join('') + '</body></html>');
+    }
     return Promise.resolve('<html><body>'
       + tarjetaAv1('sekai-saikyou-no-majo-hajimemashita', 12,
           'Sekai Saikyou no Majo, Hajimemashita', '2 horas', 4482)
