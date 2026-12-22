@@ -91,6 +91,17 @@
     if (typeof res.error === 'string') out.error = res.error.slice(0, 300);
     if (esNum(res.row)) out.row = res.row;
     if (typeof res.clave === 'string') out.clave = res.clave.slice(0, 500);
+    if (Array.isArray(res.listas)) {
+      out.listas = res.listas.slice(0, 50).filter((l) => l && typeof l === 'object')
+        .map((l) => ({
+          id: texto(l.id, 200), name: texto(l.name, 200) || 'Mi lista',
+          tipo: texto(l.tipo, 30), activa: l.activa === true,
+          total: esNum(l.total) ? l.total : 0,
+          series: sanitizarRespuesta({ ok: true, lista: Array.isArray(l.series) ? l.series : [] }).lista || [],
+        })).filter((l) => l.id);
+    }
+    if (typeof res.listaId === 'string') out.listaId = res.listaId.slice(0, 200);
+    if (typeof res.listaNombre === 'string') out.listaNombre = res.listaNombre.slice(0, 200);
     if (Array.isArray(res.lista)) {
       out.lista = res.lista.slice(0, 5000)
         .filter((a) => a && typeof a === 'object' && typeof a.title === 'string')
@@ -212,6 +223,22 @@
     b.addEventListener('pointerleave', () => clearTimeout(t));
   });
 
+  // Precarga en ocioso de los paneles vecinos: cargar un iframe en mitad
+  // del swipe era la causa principal de los trompicones (parseo + primer
+  // pintado Aurora compitiendo con la animación). Nunca con saveData.
+  let precargaProgramada = false;
+  function programarPrecargaVecinos() {
+    if (precargaProgramada || ahorrarDatos()) return;
+    precargaProgramada = true;
+    const hacer = () => {
+      if (drag || animandoPanel) { setTimeout(hacer, 800); return; }
+      [vecinoIdentidad(prefs?.orden, actual, -1), vecinoIdentidad(prefs?.orden, actual, 1)]
+        .forEach((i) => { if (i !== actual) cargarPanel(i); });
+    };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(hacer, { timeout: 4000 });
+    else setTimeout(hacer, 1800);
+  }
+
   // --- Navegación entre paneles ---
   function pintarInk() {
     const b = tabs[actual];
@@ -233,12 +260,57 @@
     if (inmediato || reducido.matches) aplicar();
     else inertTimer = setTimeout(aplicar, 340);
   }
-  function ir(i, { foco = false, inmediato = false, mostrar = false } = {}) {
+  let animandoPanel = false;
+  let rafPanel = 0;
+  let posTrackPx = null; // posición actual del track en px (negativa)
+  function pintarTrack(px) {
+    posTrackPx = px;
+    track.style.transform = `translate3d(${px}px,0,0)`;
+  }
+  function avisarTransicion(activa) {
+    document.body.classList.toggle('deslizando', activa);
+    frames.forEach((f, j) => {
+      if (cargados.has(j)) enviarA(j, { source: 'anime-biblioteca', type: 'transicion', activa });
+    });
+  }
+  // Snap con física: parte de la posición y velocidad del dedo, easing
+  // suave y duración según distancia. Un solo transform por frame.
+  function animarTrackA(destinoPx, velocidad = 0) {
+    cancelAnimationFrame(rafPanel);
+    const desde = posTrackPx ?? destinoPx;
+    const distancia = destinoPx - desde;
+    if (!distancia || reducido.matches || prefs?.animacion === 'ninguna'
+      || prefs?.animacion === 'fundido') {
+      animandoPanel = false;
+      pintarTrack(destinoPx);
+      avisarTransicion(false);
+      return;
+    }
+    animandoPanel = true;
+    avisarTransicion(true);
+    const dur = clamp(240 + Math.abs(distancia) * 0.35 - Math.abs(velocidad) * 60, 200, 420);
+    const t0 = performance.now();
+    const paso = (t) => {
+      const k = clamp((t - t0) / dur, 0, 1);
+      const e = 1 - Math.pow(1 - k, 3); // easeOutCubic
+      pintarTrack(desde + distancia * e);
+      if (k < 1) rafPanel = requestAnimationFrame(paso);
+      else { animandoPanel = false; avisarTransicion(false); programarPrecargaVecinos(); }
+    };
+    rafPanel = requestAnimationFrame(paso);
+  }
+  function ir(i, { foco = false, inmediato = false, mostrar = false, velocidad = 0 } = {}) {
     const anterior = actual;
     actual = clamp(Math.trunc(esNum(i) ? i : actual), 0, 2);
     cargarPanel(actual);
     const pos = posicionDe(prefs?.orden, actual);
-    track.style.transform = `translateX(${-pos * viewport.clientWidth}px)`;
+    const destinoPx = -pos * (viewport.clientWidth || innerWidth);
+    if (inmediato) {
+      cancelAnimationFrame(rafPanel);
+      animandoPanel = false;
+      pintarTrack(destinoPx);
+      avisarTransicion(false);
+    } else animarTrackA(destinoPx, velocidad);
     if (!inmediato && anterior !== actual && prefs?.animacion === 'fundido'
       && !reducido.matches && viewport.animate) {
       viewport.animate([{ opacity: 0.25 }, { opacity: 1 }], { duration: 260, easing: 'ease' });
@@ -291,30 +363,47 @@
   let suprimirClick = false;
   function dragStart(origen) {
     if (drag) return;
-    drag = { origen, dx: 0, t: performance.now(), ultimoX: 0, ultimoT: performance.now(), vel: 0 };
+    cancelAnimationFrame(rafPanel);
+    animandoPanel = false;
+    const w = viewport.clientWidth || innerWidth;
+    drag = {
+      origen, dx: 0, dxPendiente: 0, raf: 0, w,
+      pos: posicionDe(prefs?.orden, actual),
+      t: performance.now(), ultimoX: 0, ultimoT: performance.now(), vel: 0,
+    };
     track.classList.add('dragging');
+    avisarTransicion(true); // blur de cristal apagado durante el gesto
     mostrarIndicador({ mantener: true }); // visible mientras dura el gesto
   }
   function dragMove(dx) {
     if (!drag || !esNum(dx)) return;
-    const w = viewport.clientWidth || innerWidth;
-    dx = clamp(dx, -w, w);
+    dx = clamp(dx, -drag.w, drag.w);
     const ahora = performance.now();
     const dt = ahora - drag.ultimoT;
-    if (dt > 0) drag.vel = (dx - drag.ultimoX) / dt; // px/ms, con signo
-    drag.ultimoX = dx; drag.ultimoT = ahora;
+    if (dt > 4) { // velocidad suavizada, sin picos por eventos agrupados
+      const v = (dx - drag.ultimoX) / dt;
+      drag.vel = drag.vel * 0.6 + v * 0.4;
+      drag.ultimoX = dx; drag.ultimoT = ahora;
+    }
     drag.dx = dx;
-    // Intención clara: precargar el panel hacia el que se desliza.
-    if (dx < -24) cargarPanel(vecinoIdentidad(prefs?.orden, actual, 1));
-    if (dx > 24) cargarPanel(vecinoIdentidad(prefs?.orden, actual, -1));
-    const pos = posicionDe(prefs?.orden, actual);
-    let d = dx;
-    if ((pos === 0 && d > 0) || (pos === 2 && d < 0)) d *= 0.35; // resistencia
-    track.style.transform = `translateX(${-pos * w + d}px)`;
+    drag.dxPendiente = dx;
+    if (drag.raf) return; // un transform por frame, no por pointermove
+    drag.raf = requestAnimationFrame(() => {
+      if (!drag) return;
+      drag.raf = 0;
+      let d = drag.dxPendiente;
+      if ((drag.pos === 0 && d > 0) || (drag.pos === 2 && d < 0)) d *= 0.35; // resistencia
+      pintarTrack(-drag.pos * drag.w + d);
+    });
   }
   function dragEnd(cancelado = false) {
     if (!drag) return;
     const { dx, vel, origen } = drag;
+    if (drag.raf) cancelAnimationFrame(drag.raf);
+    // Última posición del dedo antes de soltar, sin esperar al frame.
+    let dFinal = dx;
+    if ((drag.pos === 0 && dFinal > 0) || (drag.pos === 2 && dFinal < 0)) dFinal *= 0.35;
+    pintarTrack(-drag.pos * drag.w + dFinal);
     drag = null;
     track.classList.remove('dragging');
     if (origen === 'cabecera' && Math.abs(dx) > 10) {
@@ -327,7 +416,7 @@
       if (dx < -60 / sens || (dx < -24 / sens && vel < -0.45 / sens)) destino = vecinoIdentidad(prefs?.orden, actual, 1);
       else if (dx > 60 / sens || (dx > 24 / sens && vel > 0.45 / sens)) destino = vecinoIdentidad(prefs?.orden, actual, -1);
     }
-    ir(destino, { mostrar: true });
+    ir(destino, { mostrar: true, velocidad: vel });
   }
   let punteroCabecera = null;
   header.addEventListener('pointerdown', (e) => {
@@ -962,11 +1051,13 @@
         }
         break;
       case 'anime-lista':
+      case 'anime-listas':
       case 'anime-anadida': {
         if (i !== 0 || !idValido(m.id)) return;
         const limpio = { source: 'anime-biblioteca', type: m.type, id: m.id };
         if (m.type === 'anime-anadida') {
           limpio.serie = sanitizarSerie(m.serie);
+          if (typeof m.listaId === 'string' && m.listaId) limpio.listaId = m.listaId.slice(0, 200);
           if (!limpio.serie) {
             enviarA(0, { source: 'anime-biblioteca', type: 'anime-respuesta', id: m.id, res: { ok: false, error: 'serie no válida' } });
             return;
@@ -1088,5 +1179,6 @@
   // por defecto, salvo acción explícita contraria).
   aplicarPrefsCarcasa({ navegar: false });
   ir(panelInicial(params, location.hash, prefs?.inicio), { inmediato: true, mostrar: true });
+  programarPrecargaVecinos();
   if (params.has('personalizar')) abrirPersonalizacion();
 })();

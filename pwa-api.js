@@ -1291,6 +1291,35 @@
   // Opera contra la lista indicada SIN tocar localStorage: la configuración
   // temporal vive en memoria y se restaura al salir. Debe llamarse dentro
   // de la cola global (handle/background), que es quien serializa.
+  // Contenido mínimo de todas las listas para Descubrir (nombres como los
+  // tiene el usuario, duplicados y selector de destino). Local/nube sale
+  // del dispositivo; Sheets se lee sin cambiar la lista activa.
+  async function listasConContenido() {
+    const listas = obtenerListasParaUI();
+    const salida = [];
+    for (const l of listas) {
+      let series = [];
+      try {
+        if (l.tipo === "local" || l.tipo === "nube") {
+          const d = leerDatosLocal(l.id);
+          if (!d.corrupto) series = d.items;
+        } else {
+          series = await conLista(l.id, () => obtenerListaCompleta({ sinSync: true }));
+        }
+      } catch (e) { series = []; }
+      const limpias = (series || []).filter((a) => a && typeof a.title === "string").map((a) => ({
+        title: a.title, url: a.url || "", status: a.status || "", genre: a.genre || "",
+        score: a.score || "", isGroup: a.isGroup === true, group: a.group || "",
+        ...(Number.isInteger(a.anilistId) ? { anilistId: a.anilistId } : {}),
+      }));
+      salida.push({
+        id: l.id, name: l.name || "Mi lista", tipo: l.tipo || "hoja",
+        activa: !!l.activa, total: limpias.filter((a) => !a.isGroup).length, series: limpias,
+      });
+    }
+    return salida;
+  }
+
   async function conLista(listaId, fn) {
     if (!listaId || listaId === idListaActiva()) return fn();
     const lista = obtenerListasArr().find((l) => l.id === listaId);
@@ -3362,6 +3391,7 @@
       case "GET_CLIENT_ID": return {ok:true,clientId:obtenerClientId()};
       case "SAVE_CONFIG": return {ok:true,...await guardarConfig(msg.url,msg.clientId)};
       case "GET_LISTAS": return {ok:true,listas:obtenerListasParaUI(),recuperacion:recopilarRecuperacion()};
+      case "GET_LISTAS_CONTENIDO": return {ok:true,listas:await listasConContenido()};
       case "ADD_LISTA": return {ok:true,...await agregarListaGuardada(msg.name,msg.url)};
       case "ADD_LISTA_LOCAL": return {ok:true,...agregarListaLocal(msg.name,msg.series)};
       case "ADD_SERIE_LOCAL": return {ok:true,row:await conLista(msg.listaId,()=>agregarSerieLocal(msg.serie))};

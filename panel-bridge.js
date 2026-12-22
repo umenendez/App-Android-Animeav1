@@ -173,7 +173,9 @@
       + '.chips,.chips *,.atajos-listas,.atajos-listas *,.opciones-tabs,.opciones-tabs *,'
       + '#filters,#filters *,.row2,.row2 *,input[type="range"]{touch-action:pan-x pan-y}'
       + '#reader #stage,#reader #stage *{touch-action:none}'
-      + '#reader.sc #stage,#reader.sc #stage *{touch-action:pan-x pan-y}';
+      + '#reader.sc #stage,#reader.sc #stage *{touch-action:pan-x pan-y}'
+      + 'html.ab-deslizando *,html.ab-deslizando *::before,html.ab-deslizando *::after'
+      + '{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}';
     document.head.append(estiloGesto);
     let gesto = null;
     const overlayAbierto = () => {
@@ -237,11 +239,22 @@
         try { gesto.destino.setPointerCapture?.(gesto.id); } catch (err) {}
         avisar('drag-start', { dx: 0 });
       }
-      avisar('drag-move', { dx }); // delta, nunca coordenada absoluta
+      // Como mucho un aviso por frame: pointermove puede disparar más
+      // rápido que la pantalla y cada postMessage forzaba un repintado.
+      gesto.dxPendiente = dx;
+      if (!gesto.raf) {
+        gesto.raf = requestAnimationFrame(() => {
+          if (!gesto) return;
+          gesto.raf = 0;
+          avisar('drag-move', { dx: gesto.dxPendiente });
+        });
+      }
     }, { passive: true });
     const fin = (cancelado) => (e) => {
       if (!gesto || e.pointerId !== gesto.id) return;
       const estabaActivo = gesto.activo;
+      if (gesto.raf) cancelAnimationFrame(gesto.raf);
+      if (estabaActivo && gesto.dxPendiente !== undefined) avisar('drag-move', { dx: gesto.dxPendiente });
       gesto = null;
       if (estabaActivo) {
         avisar(cancelado ? 'drag-cancel' : 'drag-end');
@@ -305,18 +318,34 @@
       }
       return;
     }
+    if (m.type === 'panel-visible') {
+      dispatchEvent(new CustomEvent('anime-biblioteca:panel-visible', {
+        detail: { visible: m.visible === true, panel: texto(m.panel, 30) },
+      }));
+      return;
+    }
+    if (m.type === 'transicion') {
+      // Durante el gesto se apagan los efectos caros (blur de cristal):
+      // repintarlos en cada frame era gran parte de los trompicones.
+      raiz.classList.toggle('ab-deslizando', m.activa === true);
+      return;
+    }
     if (m.type === 'tema' && ['auto', 'light', 'dark'].includes(m.tema)) {
       raiz.dataset.tema = m.tema;
       dispatchEvent(new CustomEvent('anime-biblioteca:tema', { detail: { tema: m.tema } }));
       return;
     }
 
-    if (panel === 'anime' && (m.type === 'anime-lista' || m.type === 'anime-anadida')) {
+    if (panel === 'anime' && (m.type === 'anime-lista' || m.type === 'anime-listas' || m.type === 'anime-anadida')) {
       if (!idValido(m.id)) return;
       const responder = (res) => avisar('anime-respuesta', { id: m.id, res });
       try {
         if (typeof window.enviarMensajePWA !== 'function') throw new Error('Anime aún está cargando');
-        if (m.type === 'anime-lista') {
+        if (m.type === 'anime-listas') {
+          const r = await window.enviarMensajePWA({ type: 'GET_LISTAS_CONTENIDO' });
+          responder(r?.ok ? { ok: true, listas: Array.isArray(r.listas) ? r.listas : [] }
+            : { ok: false, error: texto(r?.error, 300) || 'sin listas' });
+        } else if (m.type === 'anime-lista') {
           const r = await window.enviarMensajePWA({ type: 'GET_ANIME_LIST', sinSync: true });
           let clave = '';
           try {
@@ -328,15 +357,17 @@
         } else {
           const serie = sanitizarSerie(m.serie);
           if (!serie) { responder({ ok: false, error: 'serie no válida' }); return; }
-          const r = await window.enviarMensajePWA({ type: 'ADD_SERIE_COMPLETA', serie });
-          responder(r?.ok ? { ok: true, row: esNum(r.row) ? r.row : undefined }
-            : { ok: false, error: texto(r?.error, 300) || 'no se pudo añadir' });
+          const listaId = typeof m.listaId === 'string' && m.listaId ? m.listaId.slice(0, 200) : undefined;
+          const r = await window.enviarMensajePWA({ type: 'ADD_SERIE_COMPLETA', serie, listaId });
+          responder(r?.ok ? { ok: true, row: esNum(r.row) ? r.row : undefined, listaId: listaId || '' }
+            : { ok: false, error: texto(r?.error, 300) || 'no se pudo añadir', listaId: listaId || '' });
           if (r?.ok) {
-            // Sin recargar: repintado suave si Anime lo ofrece/escucha.
+            // Sin recargar ni repintar en mitad del swipe: Anime lo aplica
+            // en ocioso y solo si es la lista que se está viendo.
             if (typeof window.__recargarAnimeSuave === 'function') {
-              try { window.__recargarAnimeSuave({ serie, row: r.row }); } catch (err) {}
+              try { window.__recargarAnimeSuave({ serie, row: r.row, listaId }); } catch (err) {}
             } else {
-              dispatchEvent(new CustomEvent('anime:recargar-suave', { detail: { serie, row: r.row } }));
+              dispatchEvent(new CustomEvent('anime:recargar-suave', { detail: { serie, row: r.row, listaId } }));
             }
           }
         }

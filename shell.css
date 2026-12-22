@@ -28,9 +28,9 @@ body{margin:0;background:var(--bg);color:var(--text);font:13px/1.4 system-ui,-ap
 #tabs button:focus-visible{outline:3px solid var(--accent);outline-offset:-3px}
 #tabInk{position:absolute;bottom:0;height:3px;border-radius:99px;background:var(--accent-fill);transition:left .28s ease,width .28s ease;pointer-events:none}
 #viewport{flex:1;min-height:0;overflow:hidden}
-#track{display:flex;height:100%;width:300%;transition:transform .3s ease;will-change:transform}
+#track{display:flex;height:100%;width:300%;will-change:transform;transform:translate3d(0,0,0)}
 #track.dragging{transition:none}
-.panel{position:relative;width:calc(100%/3);height:100%;flex:none}
+.panel{position:relative;width:calc(100%/3);height:100%;flex:none;contain:layout paint}
 .panel iframe{width:100%;height:100%;border:0;display:block;background:var(--bg)}
 .cargando{position:absolute;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;color:var(--muted);background:var(--bg);padding:16px;text-align:center}
 .cargando[hidden]{display:none}
@@ -248,3 +248,7 @@ body.pestanas-indicador #viewport{padding-top:var(--safe-top)}
 .solo-lector{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 @media (prefers-reduced-motion:reduce){#indicador,#indicador .ind-item{transition:none}}
 body.anim-ninguna #indicador{transition:none}
+
+/* v1.2.0: durante el gesto, sin blur de cristal en la carcasa */
+body.deslizando #indicador,body.deslizando #tabs,body.deslizando #flotantes .nav-btn{
+  -webkit-backdrop-filter:none!important;backdrop-filter:none!important}

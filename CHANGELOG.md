@@ -1,5 +1,33 @@
 # Cambios
 
+## 1.2.0 — diciembre de 2026
+
+- Transición entre secciones fluida: los paneles vecinos se precargan en
+  tiempo ocioso tras arrancar (ya no cargan en mitad del swipe), el gesto
+  se pinta como mucho una vez por frame con `translate3d`, el snap sigue
+  la velocidad del dedo con física suave y el blur de cristal Aurora se
+  apaga solo durante el gesto.
+- Descubrir usa los nombres de AnimeAV1: título romaji como principal y,
+  si la obra ya está en alguna lista, el nombre exacto que tiene allí
+  («Kusuriya no Hitorigoto», no «The Apothecary Diaries»). Se casa por ID
+  de AniList y por cualquier título/sinónimo normalizado en calendario,
+  recomendaciones y botón de añadir.
+- Botón «+» circular de cristal Aurora en las tarjetas (✓ si ya está en
+  alguna lista) y selector de lista destino al añadir: todas tus listas
+  con su número de series y si la obra ya está en cada una, recordando la
+  última elegida para anime y para manga/manhwa/novela. Añadir a una
+  lista no activa no cambia la lista activa.
+- Menú profesional arriba de Descubrir (Todo · Calendario · Para ti ·
+  Temporada · Próxima · Tendencias) que persiste; las secciones y su
+  orden de ⚙ siguen mandando dentro de «Todo».
+- Corregida la congelación al añadir desde Descubrir e ir a Anime: el
+  repintado de la lista ya no ocurre en mitad del swipe; se aplica en
+  tiempo ocioso tras la transición y solo si es la lista que se ve, sin
+  releer Sheets/D1.
+- Versión visible 1.2.0 y caché del service worker
+  `anime-biblioteca-v6`. Sin cambios de datos ni formatos; no hace falta
+  redesplegar el Worker de Cloudflare.
+
 ## 1.1.2 — diciembre de 2026
 
 - Indicador de menú inferior transitorio como navegación por defecto:

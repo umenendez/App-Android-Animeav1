@@ -87,7 +87,7 @@
       tema: 'auto',
       acento: 'rojo',
       tarjetas: { radio: 12, sombra: true, borde: true },
-      descubrir: { secciones: SECCIONES.map(function (id) { return { id: id, activa: true }; }) },
+      descubrir: { vista: 'todo', secciones: SECCIONES.map(function (id) { return { id: id, activa: true }; }) },
       accionesRapidas: ACCIONES.map(function (id) {
         return { id: id, activa: id === 'actualizar' || id === 'personalizar' };
       }),
@@ -458,6 +458,10 @@
         borde: bool(t.borde, d.tarjetas.borde),
       },
       descubrir: {
+        // Vista elegida en el menú superior de Descubrir; las secciones
+        // de ⚙ siguen mandando sobre qué puede verse en «Todo».
+        vista: unoDe(desc.vista,
+          ['todo', 'calendario', 'paraTi', 'temporada', 'proxima', 'tendencias'], 'todo'),
         secciones: listaOrdenable(desc.secciones, SECCIONES, function () { return true; }),
       },
       accionesRapidas: listaOrdenable(entrada.accionesRapidas, ACCIONES,

@@ -6,7 +6,7 @@
 // ~1,4 MB; es el coste de que Biblioteca abra y lea sin conexión). La
 // precarga es tolerante: cada archivo se pide con cache:'reload' y un fallo
 // no aborta la instalación; lo que falte se guardará en el primer uso online.
-const CACHE = 'anime-biblioteca-v5'; // 1.1.2
+const CACHE = 'anime-biblioteca-v6'; // 1.2.0
 const COVER_CACHE = 'anime-covers-v3'; // se conserva: portadas ya guardadas
 const COVER_CACHE_LECTOR = 'lector-covers-v1';
 const COVER_META = 'anime-covers-meta-v1';

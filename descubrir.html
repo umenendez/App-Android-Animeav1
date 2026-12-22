@@ -22,6 +22,16 @@
     <button type="button" id="btnIrBiblioteca" class="icon-btn" data-accion="biblioteca" aria-label="Ir a Biblioteca" hidden>▣</button>
   </div>
 </header>
+<nav id="menuVista" aria-label="Qué ver en Descubrir">
+  <div class="segmentado" role="tablist" aria-label="Sección de Descubrir">
+    <button type="button" role="tab" data-vista="todo" aria-selected="true" class="activo">Todo</button>
+    <button type="button" role="tab" data-vista="calendario" aria-selected="false">Calendario</button>
+    <button type="button" role="tab" data-vista="paraTi" aria-selected="false">Para ti</button>
+    <button type="button" role="tab" data-vista="temporada" aria-selected="false">Temporada</button>
+    <button type="button" role="tab" data-vista="proxima" aria-selected="false">Próxima</button>
+    <button type="button" role="tab" data-vista="tendencias" aria-selected="false">Tendencias</button>
+  </div>
+</nav>
 <nav id="filtros" aria-label="Filtros">
   <button type="button" class="chip activo" data-tipo="TODO" aria-pressed="true">Todo</button>
   <button type="button" class="chip" data-tipo="ANIME" aria-pressed="false">Anime</button>
@@ -50,6 +60,12 @@
   <section data-sec="tendenciasManga" aria-labelledby="titTendManga"><h2 id="titTendManga">Manga y manhwa en tendencia</h2><div id="tendenciasManga" class="rejilla"></div></section>
   <p class="creditos">Datos de AniList. Sin cuenta ni claves; solo se envían los títulos de tu lista para buscar su próximo capítulo.</p>
 </main>
+<dialog id="selectorLista" aria-labelledby="selectorTitulo">
+  <h2 id="selectorTitulo">Añadir a…</h2>
+  <p id="selectorObra" class="selector-obra"></p>
+  <div id="selectorListas" class="selector-listas"></div>
+  <button type="button" id="selectorCancelar" class="selector-cancelar">Cancelar</button>
+</dialog>
 <div id="menuTarjeta" role="menu" aria-label="Acciones de la tarjeta" hidden></div>
 <div id="toast" role="status" aria-live="polite" hidden></div>
 <script src="panel-bridge.js"></script>

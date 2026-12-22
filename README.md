@@ -1,12 +1,16 @@
-# AnimeAV1 Biblioteca 1.1.2
+# AnimeAV1 Biblioteca 1.2.0
 
 Una sola PWA instalable con tres paneles, en este orden al deslizar:
 
 1. **Descubrir y calendario** — temporada actual y próxima, tendencias de
    anime y manga/manhwa (datos públicos de AniList, sin cuenta ni claves),
    recomendaciones según tus notas y géneros de AnimeAV1, y calendario con
-   el próximo capítulo de las series que sigues. «Añadir a mi lista» escribe
-   en tu lista de AnimeAV1 como «Por ver».
+   el próximo capítulo de las series que sigues. Arriba, un menú elige qué
+   ver (Todo, Calendario, Para ti, Temporada, Próxima, Tendencias) y
+   recuerda tu elección. Los nombres son los de AnimeAV1 (romaji o el que
+   tengas en tu lista) y el botón «+» de cada tarjeta deja elegir a qué
+   lista añadirla como «Por ver», recordando la última usada para anime y
+   para manga/manhwa/novela.
 2. **AnimeAV1 Tracker** (panel de inicio, el que se abre por defecto) —
    tu lista de siempre: Google Sheets, listas locales, nube D1, enlaces
    públicos y avisos push.
@@ -63,7 +67,7 @@ cuentas (Sheets, D1, Drive), no en los archivos de la app:
 2. Sube los archivos nuevos **al mismo sitio** (mismo repositorio/ruta).
    No borres los datos del sitio en el navegador.
 3. Abre la app: el service worker detecta la versión nueva y ofrece
-   «Recargar». La caché de la app pasa a `anime-biblioteca-v5`; las
+   «Recargar». La caché de la app pasa a `anime-biblioteca-v6`; las
    cachés de portadas y tus datos locales no se tocan.
 4. Comprueba lista, biblioteca y personalización. Si algo se ve raro,
    recarga una vez más (puede quedar un panel con la versión anterior

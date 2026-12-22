@@ -159,7 +159,7 @@ window.addEventListener("offline", () => { sinConexionSync = true; pintarEstadoS
 window.addEventListener("online", () => { sinConexionSync = false; pintarEstadoSync(); });
 
 const MENSAJES_LECTURA = new Set([
-  "GET_CONFIG", "GET_LISTAS", "GET_ANIME_LIST", "GET_CLIENT_ID", "GET_CAPITULOS",
+  "GET_CONFIG", "GET_LISTAS", "GET_LISTAS_CONTENIDO", "GET_ANIME_LIST", "GET_CLIENT_ID", "GET_CAPITULOS",
   "GET_FUENTES", "GET_RECUPERACION", "GET_CONFLICTOS_NUBE", "EXPORT_LISTA",
   "EXPORT_LISTA_LOCAL", "EXPORTAR_RESPALDO", "CAP_EXISTE", "LOGIN",
   "NUBE_ESTADO", "NUBE_LISTAR", "NUBE_MIEMBROS", "NUBE_ENLACE", "NUBE_ESPERAR_SYNC",
@@ -199,6 +199,55 @@ pintarEstadoSync();
 // serie, en vez de recargar la página. Nunca se pisa una edición en curso:
 // la recarga queda pendiente hasta cerrar el diálogo o soltar el campo.
 let tmrRecargaExterna = null;
+let panelAnimeVisible = true; // la carcasa avisa con panel-visible
+let recargasSuavesPendientes = []; // detalles {serie,row,listaId} o {} genérica
+window.addEventListener("anime-biblioteca:panel-visible", (e) => {
+  panelAnimeVisible = e.detail?.visible !== false;
+  if (panelAnimeVisible && recargasSuavesPendientes.length) {
+    const detalles = recargasSuavesPendientes;
+    recargasSuavesPendientes = [];
+    // Tras la transición de paneles, en tiempo ocioso: repintar la lista
+    // entera justo al deslizar era la congelación al volver a Anime.
+    setTimeout(() => detalles.forEach(aplicarRecargaSuave), 380);
+  }
+});
+function enOcioso(fn) {
+  if (typeof requestIdleCallback === "function") requestIdleCallback(fn, { timeout: 1200 });
+  else setTimeout(fn, 60);
+}
+function aplicarRecargaSuave(detalle = {}) {
+  if (edicionEnCurso()) { recargaExternaPendiente = true; return; }
+  const serie = detalle?.serie;
+  const destino = detalle?.listaId || listaCargadaId;
+  // Alta en la lista que se está viendo: se inserta en memoria y se
+  // repinta en ocioso, sin releer Sheets/D1 ni recargar la página.
+  if (serie && destino && destino === listaCargadaId && todosLosAnimes.length) {
+    enOcioso(() => {
+      if (!buscarDuplicado({ url: serie.url, title: serie.title })) {
+        todosLosAnimes.push({
+          row: Number.isInteger(detalle.row) ? detalle.row : Math.max(1, ...todosLosAnimes.map((a) => Number(a.row) || 1)) + 1,
+          title: serie.title, url: serie.url || "", status: serie.status || "@",
+          genre: serie.genre || "", score: serie.score || "", cover: serie.cover || "",
+          lastEpisodeUrl: "", group: "", isGroup: false,
+          ...(Number.isInteger(serie.anilistId) ? { anilistId: serie.anilistId } : {}),
+        });
+        sincronizarCatalogo();
+        render();
+        guardarListaCache();
+      }
+    });
+    return;
+  }
+  // Alta en otra lista: la vista actual no cambia, nada que repintar.
+  if (serie && destino && listaCargadaId && destino !== listaCargadaId) return;
+  enOcioso(() => cargar({ sinSync: true }));
+}
+// panel-bridge lo llama tras añadir desde Descubrir. Si Anime no es el
+// panel visible, queda pendiente hasta que el usuario desliza a él.
+window.__recargarAnimeSuave = (detalle = {}) => {
+  if (!panelAnimeVisible) { recargasSuavesPendientes.push(detalle); return; }
+  setTimeout(() => aplicarRecargaSuave(detalle), 60);
+};
 function edicionEnCurso() {
   try {
     if (document.querySelector("dialog[open]")) return true;
@@ -224,7 +273,7 @@ function programarRecargaSuave(motivo) {
   }, 400);
 }
 window.addEventListener("anime:datos-externos", () => programarRecargaSuave("externo"));
-window.addEventListener("anime:recargar-suave", () => programarRecargaSuave("suave"));
+window.addEventListener("anime:recargar-suave", (e) => window.__recargarAnimeSuave(e.detail || {}));
 document.addEventListener("focusout", () => { if (recargaExternaPendiente) programarRecargaSuave("pendiente"); });
 document.addEventListener("close", () => { if (recargaExternaPendiente) programarRecargaSuave("pendiente"); }, true);
 document.addEventListener("visibilitychange", () => {
