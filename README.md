@@ -1,4 +1,4 @@
-# AnimeAV1 Biblioteca 1.3.2
+# AnimeAV1 Biblioteca 1.4.0
 
 Una sola PWA instalable con tres paneles, en este orden al deslizar:
 
@@ -11,11 +11,17 @@ Una sola PWA instalable con tres paneles, en este orden al deslizar:
    de tu Worker de Cloudflare: **para Manhwaweb hace falta redesplegar
    `worker-completo.js`** (v1.3.1 añade manhwaweb.com a su lista
    blanca); sin redesplegar, AnimeAV1 sigue funcionando y Manhwaweb
-   avisa de que el Worker no está actualizado. Con «＋ Fuente» puedes añadir tus
-   propias fuentes con nombre, URL de novedades, tipo y una receta de
-   selectores CSS (cada novedad, título, enlace, portada, capítulo y
-   cuándo) con prueba previa; se guardan en este dispositivo, se pueden
-   editar, borrar y reordenar (≣) y viajan con el JSON de ajustes.
+   avisa de que el Worker no está actualizado. Con «＋ Fuente» un
+   asistente guiado en 4 pasos añade tus propias fuentes: pegas la URL
+   de novedades, eliges visualmente el grupo de tarjetas detectado,
+   ajustas título/enlace/portada/capítulo con vista previa (selectores
+   CSS avanzados plegados) y pruebas antes de guardar; opcionalmente
+   una IA con tu propia clave puede proponer los selectores (solo se
+   le envía un extracto limpio del HTML público, la clave queda en tu
+   dispositivo y nunca viaja en la exportación de ajustes). En gestión
+   (≣) puedes reordenar, editar y eliminar cualquier fuente, también
+   AnimeAV1 y Manhwaweb, con deshacer y restauración desde gestión o
+   ⚙; todo viaja con el JSON de ajustes.
    Cada tarjeta lleva portada, título, episodio/capítulo y «hace X» si la
    fuente lo da; lo que ya tienes sale con ✓ y tu nombre de la lista,
    las temporadas con «Ya tienes…» y el botón «+» deja elegir a qué
@@ -118,7 +124,7 @@ consultas públicas; Sheets/Drive/D1/push solo si los activas.
   — Biblioteca (Pdf Reader).
 - `panel-bridge.js` — gesto de borde y mensajes entre paneles.
 - `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v10).
-- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.3.2
+- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.4.0
   **no exige redesplegarlo**: es compatible con el Worker v1.3.1 ya
   redesplegado (el arreglo va solo en la PWA). Si aún no redesplegaste
   el de la v1.3.1, hazlo para que la pestaña Manhwaweb funcione; tus

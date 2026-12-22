@@ -301,3 +301,52 @@ h2{font-size:13px}
   .tarjeta.esqueleto{animation:esqueleto-pulso 1.2s ease-in-out infinite alternate}
   @keyframes esqueleto-pulso{from{opacity:.55}to{opacity:1}}
 }
+
+/* --- v1.4.0: eliminar/restaurar fuentes y asistente guiado con IA opcional --- */
+#toast{display:flex;align-items:center;gap:12px}
+.toast-accion{flex:none;min-height:40px;padding:0 14px;border-radius:999px;border:0;
+  background:var(--grad);color:#fff;font-weight:750}
+.vacio-fuentes{grid-column:1/-1;padding:20px;text-align:center}
+.vacio-fuentes p{margin:4px 0;color:var(--muted)}
+.vacio-fuentes .fuente-botones{justify-content:center}
+.gestion-fila .selector-nombre{min-width:0;overflow-wrap:anywhere}
+.btn-mini.peligro{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,var(--border))}
+.asistente-pasos{display:flex;gap:4px;list-style:none;margin:0 0 14px;padding:4px;
+  background:var(--glass);border:1px solid color-mix(in srgb,var(--accent-3) 22%,var(--border));
+  border-radius:999px;overflow-x:auto;scrollbar-width:none}
+.asistente-pasos::-webkit-scrollbar{display:none}
+.asistente-pasos li{flex:1 0 auto;padding:7px 10px;border-radius:999px;text-align:center;
+  font-size:11.5px;font-weight:700;color:var(--muted);white-space:nowrap}
+.asistente-pasos li.activo{background:var(--grad);color:#fff;
+  box-shadow:0 5px 16px color-mix(in srgb,var(--accent-2) 45%,transparent)}
+.fuente-aviso{margin:8px 0;padding:10px 12px;border-radius:12px;font-size:12.5px;
+  border:1px solid color-mix(in srgb,var(--accent-2) 45%,var(--border));background:var(--glass)}
+.fuente-aviso button{margin-left:6px;font:inherit;font-weight:750;color:var(--accent-2);
+  background:none;border:0;padding:0;cursor:pointer;text-decoration:underline}
+.candidatos{display:flex;flex-direction:column;gap:10px;margin:10px 0}
+.candidato{display:block;width:100%;text-align:left;padding:12px;border-radius:16px;cursor:pointer;
+  background:var(--glass);border:1px solid color-mix(in srgb,var(--accent-3) 22%,var(--border));
+  color:var(--text);box-shadow:inset 0 1px 0 var(--borde-luz)}
+.candidato.elegido{border-color:var(--accent-2);
+  background:linear-gradient(120deg,color-mix(in srgb,var(--accent) 12%,transparent),
+  color-mix(in srgb,var(--accent-3) 12%,transparent)),var(--glass-strong)}
+.candidato-cabecera{display:flex;justify-content:space-between;gap:10px;font-weight:750;font-size:13px}
+.candidato-detalle{color:var(--muted);font-size:12px;margin-top:2px}
+.asistente-previa{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
+.previa-tarjeta{min-width:0;border-radius:12px;overflow:hidden;background:var(--glass);
+  border:1px solid color-mix(in srgb,var(--accent-3) 20%,var(--border))}
+.previa-tarjeta .previa-portada{aspect-ratio:2/3;background:var(--field)}
+.previa-tarjeta img{width:100%;height:100%;object-fit:cover;display:block}
+.previa-info{padding:6px;font-size:11px;line-height:1.3}
+.previa-titulo{font-weight:700;display:-webkit-box;-webkit-line-clamp:2;
+  -webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.previa-meta{color:var(--muted)}
+.asistente-subtitulo{font-size:13px;margin:14px 0 4px}
+.ia-panel,.fuente-receta-detalle{margin:12px 0;padding:10px 12px;border-radius:14px;
+  border:1px solid var(--border);background:var(--glass)}
+.ia-panel summary,.fuente-receta-detalle summary{font-weight:750;cursor:pointer;min-height:32px}
+.fuente-check{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:var(--muted);margin:10px 0}
+.fuente-check input{width:20px;height:20px;flex:none}
+.asistente-botones{position:sticky;bottom:-18px;padding:10px 0 2px;
+  background:linear-gradient(transparent,var(--glass-strong) 28%)}
+@media (max-width:420px){.asistente-previa{grid-template-columns:repeat(3,1fr)}}

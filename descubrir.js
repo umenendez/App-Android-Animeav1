@@ -505,6 +505,137 @@
     }
     return items;
   }
+
+  // --- v1.4.0: estado de fuentes, asistente guiado e IA opcional (puro) ---
+  const IDS_DEFECTO = ['animeav1', 'manhwaweb'];
+  // Migración desde v1.3.2: el objeto antiguo no traía «ocultas» (las de
+  // serie no se podían eliminar); todo lo demás se conserva tal cual.
+  function normalizarEstadoFuentes(o) {
+    const base = { manuales: [], orden: [], activa: '', ocultas: [] };
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return base;
+    return {
+      manuales: (Array.isArray(o.manuales) ? o.manuales : [])
+        .map(validarFuente).filter(Boolean).slice(0, 30),
+      orden: (Array.isArray(o.orden) ? o.orden : [])
+        .filter((x) => typeof x === 'string').slice(0, 40),
+      activa: typeof o.activa === 'string' ? o.activa.slice(0, 40) : '',
+      ocultas: [...new Set((Array.isArray(o.ocultas) ? o.ocultas : [])
+        .filter((x) => IDS_DEFECTO.includes(x)))],
+    };
+  }
+  function detectarTipoFuente(url) {
+    const u = String(url || '').toLowerCase();
+    if (/manhwa|webtoon/.test(u)) return 'MANHWA';
+    if (/novel|novela/.test(u)) return 'NOVELA';
+    if (/manga|comic|cómic/.test(u)) return 'MANGA';
+    if (/anime|donghua/.test(u)) return 'ANIME';
+    return '';
+  }
+  // ¿La URL parece una ficha/capítulo en vez de la página de novedades?
+  function avisoUrlFuente(url) {
+    const valida = urlFuenteValida(url);
+    if (!valida) return { esFicha: false, sugerencia: '', aviso: '' };
+    const x = new URL(valida);
+    const ruta = x.pathname.replace(/\/+$/, '');
+    const segmentos = ruta.split('/').filter(Boolean);
+    const ultimo = segmentos[segmentos.length - 1] || '';
+    const esCapitulo = /(capitulo|capítulo|chapter|episodio|episode|leer|read|ver)[-_ ]?\d+/i.test(ruta)
+      || /\/\d+(?:[.,]\d+)?$/.test(ruta) && segmentos.length >= 2
+      || /[-_]\d+(?:[.,]\d+)?(?:_\d+)?$/.test(ultimo) && segmentos.length >= 2;
+    const esFicha = !esCapitulo && segmentos.length >= 2
+      && /^(media|anime|manga|manhwa|novela|serie|series|title|obra|ficha)$/i.test(segmentos[0] || '');
+    if (!esCapitulo && !esFicha) return { esFicha: false, sugerencia: '', aviso: '' };
+    // Sugerencia: la sección padre si existe, si no la raíz del sitio.
+    const seccion = /^(novedades|ultimos|últimos|latest|updates?|recientes)$/i.test(segmentos[0] || '')
+      ? '/' + segmentos[0] + '/' : '/';
+    const padre = seccion;
+    return {
+      esFicha: true,
+      sugerencia: x.origin + padre,
+      aviso: esCapitulo
+        ? 'Esa dirección parece un capítulo concreto, no la página de novedades.'
+        : 'Esa dirección parece la ficha de una serie, no la página de novedades.',
+    };
+  }
+  function sugerirNombreFuente(url, tituloPagina = '') {
+    const t = String(tituloPagina || '').replace(/\s+/g, ' ').trim()
+      .split(/\s*[|–—·]\s*/)[0].split(/\s+-\s+/)[0].trim();
+    if (t && t.length >= 2 && t.length <= 60
+      && !/^(inicio|home|novedades|últimos|ultimos|latest|updates?)$/i.test(t)) return t;
+    try {
+      const host = new URL(String(url || '')).hostname.replace(/^www\./, '');
+      const base = host.split('.')[0].replace(/[-_]+/g, ' ').trim();
+      return base ? base.replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 60) : '';
+    } catch (e) { return ''; }
+  }
+  // Extracto limpio para la IA opcional: sin scripts/estilos/svg ni
+  // comentarios, recortado. Nunca lleva lista, cuenta ni cookies.
+  function limpiarHtmlParaIA(html, max = 30000) {
+    return String(html || '')
+      .replace(/<!--[\s\S]*?-->/g, ' ')
+      .replace(/<(script|style|svg|noscript|iframe|form)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+      .replace(/\s(?:on\w+|style)\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, Math.max(1000, max));
+  }
+  const selectorSeguro = (v) => {
+    const s = String(v || '').trim().slice(0, 200);
+    return s && !/[{};<>\\]/.test(s) && !/javascript:|expression\s*\(/i.test(s) ? s : '';
+  };
+  // La IA solo propone selectores: se validan y se prueban localmente.
+  function validarRecetaIA(o) {
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+    const receta = {};
+    for (const k of ['item', 'titulo', 'enlace', 'portada', 'capitulo', 'cuando']) {
+      const v = selectorSeguro(o[k]);
+      if (v) receta[k] = v;
+    }
+    if (!receta.item) return null;
+    return { receta, explicacion: String(o.explicacion || '').replace(/\s+/g, ' ').trim().slice(0, 300) };
+  }
+  function extraerJsonIA(texto) {
+    const t = String(texto || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+    try { return JSON.parse(t); } catch (e) {}
+    const ini = t.indexOf('{'), fin = t.lastIndexOf('}');
+    if (ini < 0 || fin <= ini) return null;
+    try { return JSON.parse(t.slice(ini, fin + 1)); } catch (e) { return null; }
+  }
+  function endpointChatIA(endpoint) {
+    const limpio = String(endpoint || '').trim().replace(/\/+$/, '');
+    if (!limpio) return '';
+    let x;
+    try { x = new URL(limpio); } catch (e) { return ''; }
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(x.hostname);
+    if (x.protocol !== 'https:' && !(local && x.protocol === 'http:')) return '';
+    if (x.username || x.password) return '';
+    return /\/chat\/completions$/i.test(x.pathname) ? x.href : x.href + '/chat/completions';
+  }
+  // Puntuación de un grupo candidato a novedades (asistente heurístico).
+  function puntuarCandidato(c) {
+    if (!c || typeof c !== 'object') return -Infinity;
+    const n = Math.min(Number(c.total) || 0, 40);
+    if (n < 2) return -Infinity;
+    let p = n * 2
+      + (Number(c.conPortada) || 0) * 3
+      + (Number(c.conCapitulo) || 0) * 4
+      + (Number(c.titulosDistintos) || 0) * 2
+      + (Number(c.urlsDistintas) || 0);
+    if (/nav|menu|footer|header|sidebar|social|login|comentario|comment/i.test(String(c.selector || ''))) p -= 60;
+    if ((Number(c.textoMedio) || 0) > 400) p -= 25;
+    return p;
+  }
+  function resumenPruebaFuente(items) {
+    const lista = Array.isArray(items) ? items : [];
+    const urls = lista.map((i) => i?.url).filter(Boolean);
+    return {
+      total: lista.length,
+      duplicados: urls.length - new Set(urls).size,
+      sinCapitulo: lista.filter((i) => !i?.capitulo).length,
+      sinPortada: lista.filter((i) => !i?.portada).length,
+      titulosVacios: lista.filter((i) => !String(i?.titulo || '').trim()).length,
+    };
+  }
   /*__PURE_END__*/
 
   const $ = (id) => document.getElementById(id);
@@ -521,9 +652,21 @@
   const fechaCorta = (ts) => new Date(ts).toLocaleString('es-ES',
     { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   let toastTimer = 0;
-  function toast(msg) {
-    const t = $('toast'); t.textContent = msg; t.hidden = false;
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 4000);
+  function toast(msg, accion = null) {
+    const t = $('toast');
+    t.textContent = '';
+    const texto = document.createElement('span');
+    texto.textContent = msg;
+    t.append(texto);
+    if (accion?.texto && typeof accion.fn === 'function') {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'toast-accion'; b.textContent = accion.texto;
+      b.addEventListener('click', () => { t.hidden = true; clearTimeout(toastTimer); accion.fn(); });
+      t.append(b);
+    }
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { t.hidden = true; }, accion ? 7000 : 4000);
   }
   function estado(msg) { $('estado').textContent = msg || ''; }
   function estadoConReintento(msg, alReintentar, urlFuente = '') {
@@ -555,23 +698,15 @@
   ];
   const CLAVE_FUENTES = 'descubrirFuentesV1';
   let estadoFuentes = (() => {
-    try {
-      const o = JSON.parse(localStorage.getItem(CLAVE_FUENTES) || 'null');
-      if (o && typeof o === 'object') {
-        return {
-          manuales: (Array.isArray(o.manuales) ? o.manuales : []).map(validarFuente).filter(Boolean).slice(0, 30),
-          orden: Array.isArray(o.orden) ? o.orden.filter((x) => typeof x === 'string') : [],
-          activa: typeof o.activa === 'string' ? o.activa : '',
-        };
-      }
-    } catch (e) {}
-    return { manuales: [], orden: [], activa: '' };
+    try { return normalizarEstadoFuentes(JSON.parse(localStorage.getItem(CLAVE_FUENTES) || 'null')); }
+    catch (e) { return normalizarEstadoFuentes(null); }
   })();
   const guardarFuentes = () => {
     try { localStorage.setItem(CLAVE_FUENTES, JSON.stringify(estadoFuentes)); } catch (e) {}
   };
   function fuentes() {
-    const todas = [...FUENTES_DEFECTO, ...estadoFuentes.manuales];
+    const todas = [...FUENTES_DEFECTO.filter((f) => !estadoFuentes.ocultas.includes(f.id)),
+      ...estadoFuentes.manuales];
     const pos = (id) => {
       const i = estadoFuentes.orden.indexOf(id);
       return i < 0 ? 1000 + todas.findIndex((f) => f.id === id) : i;
@@ -581,8 +716,11 @@
   const PrefsDesc = window.AnimeBibliotecaPrefs;
   let prefsDesc = PrefsDesc ? PrefsDesc.leer() : null;
   let fuenteActivaId = estadoFuentes.activa || prefsDesc?.descubrir?.fuente || 'animeav1';
-  if (!fuentes().some((f) => f.id === fuenteActivaId)) fuenteActivaId = 'animeav1';
-  const fuenteActiva = () => fuentes().find((f) => f.id === fuenteActivaId) || FUENTES_DEFECTO[0];
+  if (!fuentes().some((f) => f.id === fuenteActivaId)) {
+    fuenteActivaId = fuentes()[0]?.id || '';
+  }
+  // Puede ser null si el usuario eliminó todas las fuentes.
+  const fuenteActiva = () => fuentes().find((f) => f.id === fuenteActivaId) || null;
   const menuActivo = () => !!prefsDesc?.menus.contextual
     && (prefsDesc.menus.anadir || prefsDesc.menus.fuente || prefsDesc.menus.copiar);
 
@@ -941,6 +1079,14 @@
   }
   async function cargarFuente(forzar = false) {
     const fuente = fuenteActiva();
+    if (!fuente) {
+      cargaSeq++; cargaCtrl?.abort();
+      itemsActuales = [];
+      pintarMenuFuentes();
+      pintarItems();
+      estado('');
+      return;
+    }
     const seq = ++cargaSeq;
     cargaCtrl?.abort();
     cargaCtrl = new AbortController();
@@ -1084,7 +1230,7 @@
     const meta = [etiquetaCapitulo(item), item.cuando].filter(Boolean).join(' · ');
     return `<article class="tarjeta">
       <a class="portada" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer"
-        aria-label="Abrir ${esc(t)} en ${esc(fuenteActiva().nombre)}">
+        aria-label="Abrir ${esc(t)} en ${esc(fuenteActiva()?.nombre || 'la fuente')}">
       ${item.portada ? `<img src="${esc(item.portada)}" alt="" width="200" height="300" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer">` : ''}
       <span class="tipo-badge">${esc(item.tipo === 'ANIME' ? 'Anime' : item.tipo === 'NOVELA' ? 'Novela' : item.tipo === 'MANHWA' ? 'Manhwa' : 'Manga')}</span></a>
       <div class="info"><h3 class="titulo"><a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(t)}</a></h3>
@@ -1119,7 +1265,8 @@
     if (!caja) return;
     pintarSeq++;
     porId.clear();
-    $('titFuente').textContent = 'Últimas novedades · ' + fuenteActiva().nombre;
+    $('titFuente').textContent = fuenteActiva()
+      ? 'Últimas novedades · ' + fuenteActiva().nombre : 'Últimas novedades';
     caja.innerHTML = Array.from({ length: n }, () =>
       '<article class="tarjeta esqueleto" aria-hidden="true">'
       + '<div class="portada"></div><div class="info">'
@@ -1135,8 +1282,23 @@
     const q = normFuerte(filtroTexto);
     const visibles = itemsActuales.filter((it) => !q
       || normFuerte(it.titulo).includes(q) || normFuerte(it.capitulo).includes(q));
-    $('titFuente').textContent = 'Últimas novedades · ' + fuenteActiva().nombre;
+    $('titFuente').textContent = fuenteActiva()
+      ? 'Últimas novedades · ' + fuenteActiva().nombre : 'Últimas novedades';
     if (!visibles.length) {
+      if (!fuenteActiva()) {
+        caja.innerHTML = `<div class="vacio vacio-fuentes">
+          <p><strong>No tienes ninguna fuente en Descubrir.</strong></p>
+          <p>Añade una página de novedades o restaura las de serie.</p>
+          <div class="fuente-botones">
+            <button type="button" class="fuente-guardar" data-vacio-anadir>＋ Añadir fuente</button>
+            <button type="button" class="selector-cancelar" data-vacio-restaurar>Restaurar AnimeAV1 y Manhwaweb</button>
+          </div></div>`;
+        caja.querySelector('[data-vacio-anadir]')?.addEventListener('click',
+          () => abrirFormularioFuente(null));
+        caja.querySelector('[data-vacio-restaurar]')?.addEventListener('click',
+          () => restaurarFuentesDefecto());
+        return;
+      }
       caja.innerHTML = `<p class="vacio">${itemsActuales.length
         ? 'Nada coincide con ese filtro en esta fuente.'
         : 'Todavía no hay novedades cargadas de esta fuente.'}</p>`;
@@ -1365,88 +1527,684 @@
   $('vincularBuscador').addEventListener('input', (e) => pintarVincular(e.target.value));
   $('vincularCancelar').addEventListener('click', () => $('vincularDialogo').close());
 
-  // --- Fuentes manuales: formulario con prueba previa y gestión ---
-  let fuenteEditandoId = null;
-  function leerFormularioFuente() {
-    return validarFuente({
-      id: fuenteEditandoId || 'manual-' + hashTexto($('fuenteNombre').value + $('fuenteUrl').value),
-      nombre: $('fuenteNombre').value, url: $('fuenteUrl').value,
-      tipo: $('fuenteTipo').value, manual: true,
-      receta: {
-        item: $('recetaItem').value, titulo: $('recetaTitulo').value,
-        enlace: $('recetaEnlace').value, portada: $('recetaPortada').value,
-        capitulo: $('recetaCapitulo').value, cuando: $('recetaCuando').value,
+  // --- Eliminar y restaurar fuentes (también las de serie) ---
+  const guardarCacheNovedades = () => {
+    try { localStorage.setItem(CLAVE_CACHE, JSON.stringify(cacheNovedades)); } catch (e) {}
+  };
+  function restaurarFuentesDefecto() {
+    if (!estadoFuentes.ocultas.length) { toast('AnimeAV1 y Manhwaweb ya están en Descubrir'); return; }
+    estadoFuentes.ocultas = [];
+    if (!fuentes().some((f) => f.id === fuenteActivaId)) {
+      fuenteActivaId = 'animeav1';
+      estadoFuentes.activa = fuenteActivaId;
+    }
+    guardarFuentes();
+    pintarMenuFuentes();
+    pintarGestionFuentes();
+    cargarFuente();
+    toast('Fuentes de serie restauradas');
+  }
+  function eliminarFuente(fuente) {
+    if (!fuente) return;
+    if (!confirm(`¿Eliminar la fuente «${fuente.nombre}» de Descubrir?\n\n`
+      + 'No se toca tu lista ni tu biblioteca; solo se quita su pestaña y su caché de novedades.')) return;
+    const antes = JSON.parse(JSON.stringify(estadoFuentes));
+    const cacheAntes = cacheNovedades[fuente.id]
+      ? JSON.parse(JSON.stringify(cacheNovedades[fuente.id])) : null;
+    const activaAntes = fuenteActivaId;
+    const listaAntes = fuentes();
+    const indiceAntes = listaAntes.findIndex((f) => f.id === fuente.id);
+    if (fuente.manual) {
+      estadoFuentes.manuales = estadoFuentes.manuales.filter((f) => f.id !== fuente.id);
+    } else if (!estadoFuentes.ocultas.includes(fuente.id)) {
+      estadoFuentes.ocultas.push(fuente.id);
+    }
+    estadoFuentes.orden = estadoFuentes.orden.filter((id) => id !== fuente.id);
+    delete cacheNovedades[fuente.id];
+    guardarCacheNovedades();
+    if (fuenteActivaId === fuente.id) {
+      const restantes = fuentes();
+      fuenteActivaId = restantes[Math.min(indiceAntes, restantes.length - 1)]?.id || '';
+      estadoFuentes.activa = fuenteActivaId;
+    }
+    guardarFuentes();
+    pintarMenuFuentes();
+    pintarGestionFuentes();
+    cargarFuente();
+    toast(`Fuente «${fuente.nombre}» eliminada`, {
+      texto: 'Deshacer',
+      fn: () => {
+        estadoFuentes = normalizarEstadoFuentes(antes);
+        if (cacheAntes) cacheNovedades[fuente.id] = cacheAntes;
+        guardarCacheNovedades();
+        fuenteActivaId = activaAntes;
+        guardarFuentes();
+        pintarMenuFuentes();
+        pintarGestionFuentes();
+        cargarFuente();
+        toast(`Fuente «${fuente.nombre}» restaurada`);
       },
     });
   }
+
+  // --- Asistente guiado para añadir/editar fuentes (+ IA opcional) ---
+  let fuenteEditandoId = null;
+  let pasoAsistente = 1;
+  let htmlAnalizado = '';
+  let docAnalizado = null;
+  let candidatosFuente = [];
+  let candidatoElegido = -1;
+  let itemsPruebaAsistente = [];
+  let avisoUrlAceptado = '';
+  let lecturaFallidaUrl = '';
+  const CLAVE_IA = 'descubrirIAV1';
+  const CLAVE_IA_CLAVE = 'descubrirIAClaveV1';
+  const leerFormularioFuente = () => validarFuente({
+    id: fuenteEditandoId
+      || 'manual-' + hashTexto($('fuenteNombre').value + $('fuenteUrl').value),
+    nombre: $('fuenteNombre').value, url: $('fuenteUrl').value,
+    tipo: $('fuenteTipo').value, manual: true,
+    receta: {
+      item: $('recetaItem').value, titulo: $('recetaTitulo').value,
+      enlace: $('recetaEnlace').value, portada: $('recetaPortada').value,
+      capitulo: $('recetaCapitulo').value, cuando: $('recetaCuando').value,
+    },
+  });
+  const fuenteTemporal = () => validarFuente({
+    id: fuenteEditandoId || 'manual-temporal',
+    nombre: $('fuenteNombre').value.trim() || 'Fuente nueva',
+    url: $('fuenteUrl').value, tipo: $('fuenteTipo').value, manual: true,
+    receta: {
+      item: $('recetaItem').value, titulo: $('recetaTitulo').value,
+      enlace: $('recetaEnlace').value, portada: $('recetaPortada').value,
+      capitulo: $('recetaCapitulo').value, cuando: $('recetaCuando').value,
+    },
+  });
+  function irPasoAsistente(n) {
+    pasoAsistente = Math.max(1, Math.min(4, n));
+    document.querySelectorAll('.asistente-paso').forEach((sec) => {
+      sec.hidden = Number(sec.dataset.paso) !== pasoAsistente;
+    });
+    document.querySelectorAll('#asistentePasos li').forEach((li) => {
+      li.classList.toggle('activo', Number(li.dataset.indicador) === pasoAsistente);
+    });
+    $('asistenteAtras').hidden = pasoAsistente === 1;
+    $('asistenteSiguiente').hidden = pasoAsistente === 4;
+    $('asistenteSiguiente').textContent = pasoAsistente === 1
+      ? (lecturaFallidaUrl === $('fuenteUrl').value.trim()
+        ? 'Continuar con receta manual' : 'Analizar página')
+      : pasoAsistente === 2 ? 'Continuar' : 'Probar y revisar';
+    $('fuenteProbar').hidden = pasoAsistente !== 4;
+    $('fuenteGuardar').hidden = pasoAsistente !== 4;
+    $('fuenteDialogo').scrollTop = 0;
+  }
   function abrirFormularioFuente(fuente) {
     fuenteEditandoId = fuente?.id || null;
+    htmlAnalizado = ''; docAnalizado = null;
+    candidatosFuente = []; candidatoElegido = -1; itemsPruebaAsistente = [];
+    avisoUrlAceptado = ''; lecturaFallidaUrl = '';
     $('fuenteTituloDialogo').textContent = fuente ? 'Editar fuente' : 'Añadir fuente';
     $('fuenteNombre').value = fuente?.nombre || '';
     $('fuenteUrl').value = fuente?.url || '';
     $('fuenteTipo').value = fuente?.tipo || 'MANHWA';
-    $('recetaItem').value = fuente?.receta?.item || '';
-    $('recetaTitulo').value = fuente?.receta?.titulo || '';
-    $('recetaEnlace').value = fuente?.receta?.enlace || '';
-    $('recetaPortada').value = fuente?.receta?.portada || '';
-    $('recetaCapitulo').value = fuente?.receta?.capitulo || '';
-    $('recetaCuando').value = fuente?.receta?.cuando || '';
+    for (const [id, k] of [['recetaItem', 'item'], ['recetaTitulo', 'titulo'],
+      ['recetaEnlace', 'enlace'], ['recetaPortada', 'portada'],
+      ['recetaCapitulo', 'capitulo'], ['recetaCuando', 'cuando']]) {
+      $(id).value = fuente?.receta?.[k] || '';
+    }
+    $('candidatos').textContent = '';
+    $('candidatosEstado').textContent = '';
+    $('asistentePrevia').textContent = '';
+    $('asistentePreviaFinal').textContent = '';
     $('fuentePrueba').textContent = '';
     $('fuenteError').textContent = '';
+    $('fuenteGuardarIgual').checked = false;
     $('fuenteBorrar').hidden = !fuente;
+    cargarConfigIA();
+    revisarAvisoUrl();
+    poblarCamposAsistente(null);
+    irPasoAsistente(1);
     const dlg = $('fuenteDialogo');
-    if (typeof dlg.showModal === 'function') dlg.showModal();
+    if (typeof dlg.showModal === 'function' && !dlg.open) dlg.showModal();
     else dlg.setAttribute('open', '');
-    $('fuenteNombre').focus();
+    $('fuenteUrl').focus();
   }
-  $('fuenteProbar').addEventListener('click', async () => {
-    const fuente = leerFormularioFuente();
-    const caja = $('fuentePrueba');
-    if (!fuente) { $('fuenteError').textContent = 'Pon un nombre y una URL http/https válida.'; return; }
+  function revisarAvisoUrl() {
+    const url = $('fuenteUrl').value.trim();
+    const tipo = detectarTipoFuente(url);
+    if (tipo && !fuenteEditandoId) $('fuenteTipo').value = tipo;
+    const aviso = avisoUrlFuente(url);
+    const caja = $('fuenteAvisoUrl');
+    caja.textContent = '';
+    caja.hidden = !aviso.aviso;
+    if (!aviso.aviso) return;
+    caja.append(document.createTextNode(
+      aviso.aviso + ' Suele funcionar mejor la página de novedades.'));
+    if (aviso.sugerencia) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = 'Usar ' + aviso.sugerencia;
+      b.addEventListener('click', () => {
+        $('fuenteUrl').value = aviso.sugerencia;
+        avisoUrlAceptado = '';
+        revisarAvisoUrl();
+      });
+      caja.append(b);
+    }
+  }
+  $('fuenteUrl').addEventListener('input', () => {
+    lecturaFallidaUrl = '';
+    revisarAvisoUrl();
+    if (pasoAsistente === 1) irPasoAsistente(1);
+  });
+  const cederHilo = () => new Promise((res) => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(res, { timeout: 50 });
+    else setTimeout(res, 0);
+  });
+  const selectorDeElemento = (el) => {
+    const clases = [...(el.classList || [])]
+      .filter((c) => /^[a-zA-Z][\w-]*$/.test(c)
+        && !/^(active|selected|hover|hidden|open|closed)$/i.test(c))
+      .slice(0, 3);
+    return el.tagName.toLowerCase() + (clases.length ? '.' + clases.join('.') : '');
+  };
+  function itemsDeElementos(elementos, fuente) {
+    const vistos = new Set(), items = [];
+    for (const el of elementos.slice(0, 300)) {
+      const item = extraerDeElemento(el, fuente, fuente.url);
+      if (!item || vistos.has(item.url)) continue;
+      vistos.add(item.url);
+      items.push(item);
+      if (items.length >= 60) break;
+    }
+    return items;
+  }
+  // Grupos repetidos de tarjetas/enlaces que parecen novedades.
+  async function detectarCandidatos(html, fuente) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    docAnalizado = doc;
+    const grupos = new Map();
+    const anadirGrupo = (selector, el) => {
+      if (!selector) return;
+      if (!grupos.has(selector)) grupos.set(selector, []);
+      const g = grupos.get(selector);
+      if (g.length < 80 && !g.includes(el)) g.push(el);
+    };
+    const elementos = [...doc.querySelectorAll('article, li, [class]')].slice(0, 900);
+    let procesados = 0;
+    for (const el of elementos) {
+      if (++procesados % 120 === 0) await cederHilo();
+      if (el.closest('nav, footer, header, aside, form')) continue;
+      if (!el.querySelector?.('a[href]')) continue;
+      if (!el.querySelector?.('img, h1, h2, h3, h4')) continue;
+      if (el.querySelectorAll('a[href]').length > 4) continue;
+      if (textoLimpio(el.textContent).length > 600) continue;
+      anadirGrupo(selectorDeElemento(el), el);
+    }
+    // Grupo por patrón de enlace (p. ej. a[href*="/media/"]).
+    for (const a of [...doc.querySelectorAll('a[href]')].slice(0, 600)) {
+      const href = a.getAttribute('href') || '';
+      const m = href.match(/\/([a-z0-9-]{2,40})\//i);
+      if (m && !a.closest('nav, footer, header, aside')) {
+        anadirGrupo(`a[href*="/${m[1]}/"]`, a);
+      }
+    }
+    const candidatos = [];
+    let revisados = 0;
+    for (const [selector, els] of grupos) {
+      if (els.length < 2) continue;
+      if (++revisados % 6 === 0) await cederHilo();
+      let items = [];
+      try { items = itemsDeElementos(els, { ...fuente, receta: {} }); } catch (e) { continue; }
+      if (items.length < 2) continue;
+      const stats = {
+        total: items.length,
+        conPortada: items.filter((i) => i.portada).length,
+        conCapitulo: items.filter((i) => i.capitulo).length,
+        titulosDistintos: new Set(items.map((i) => i.titulo)).size,
+        urlsDistintas: new Set(items.map((i) => i.url)).size,
+        textoMedio: els.reduce((n, el) => n + textoLimpio(el.textContent).length, 0) / els.length,
+        selector,
+      };
+      candidatos.push({
+        id: 'heuristico-' + candidatos.length,
+        nombre: 'Grupo detectado ' + (candidatos.length + 1),
+        receta: { item: selector }, items, elementos: els,
+        puntos: puntuarCandidato(stats), stats,
+      });
+    }
+    candidatos.sort((a, b) => b.puntos - a.puntos);
+    // Fuera casi duplicados: mismo conjunto de URLs que uno mejor.
+    const unicos = [];
+    for (const c of candidatos) {
+      const urls = new Set(c.items.map((i) => i.url));
+      const repetido = unicos.some((u) => {
+        const comunes = u.items.filter((i) => urls.has(i.url)).length;
+        return comunes >= Math.min(u.items.length, c.items.length) * 0.8;
+      });
+      if (!repetido) unicos.push(c);
+      if (unicos.length >= 5) break;
+    }
+    unicos.forEach((c, i) => { c.nombre = 'Grupo ' + (i + 1); });
+    return unicos;
+  }
+  function pintarPrevia(caja, items) {
+    caja.textContent = '';
+    for (const item of items.slice(0, 6)) {
+      const tarjeta = document.createElement('div');
+      tarjeta.className = 'previa-tarjeta';
+      const portada = document.createElement('div');
+      portada.className = 'previa-portada';
+      if (item.portada) {
+        const img = document.createElement('img');
+        img.src = item.portada; img.alt = ''; img.loading = 'lazy';
+        img.decoding = 'async'; img.referrerPolicy = 'no-referrer';
+        portada.append(img);
+      }
+      const info = document.createElement('div');
+      info.className = 'previa-info';
+      const titulo = document.createElement('div');
+      titulo.className = 'previa-titulo'; titulo.textContent = item.titulo;
+      const meta = document.createElement('div');
+      meta.className = 'previa-meta';
+      meta.textContent = [item.capitulo ? 'Cap. ' + item.capitulo : 'Sin capítulo',
+        item.cuando].filter(Boolean).join(' · ');
+      info.append(titulo, meta);
+      tarjeta.append(portada, info);
+      caja.append(tarjeta);
+    }
+    if (!items.length) {
+      const p = document.createElement('p');
+      p.className = 'selector-obra';
+      p.textContent = 'Sin tarjetas en la vista previa.';
+      caja.append(p);
+    }
+  }
+  function pintarCandidatos() {
+    const caja = $('candidatos');
+    caja.textContent = '';
+    candidatosFuente.forEach((c, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'candidato' + (i === candidatoElegido ? ' elegido' : '');
+      b.setAttribute('aria-pressed', String(i === candidatoElegido));
+      const cab = document.createElement('span');
+      cab.className = 'candidato-cabecera';
+      const nombre = document.createElement('span');
+      nombre.textContent = c.nombre + (i === candidatoElegido ? ' ✓' : '');
+      const cuenta = document.createElement('span');
+      cuenta.textContent = c.items.length + ' novedades';
+      cab.append(nombre, cuenta);
+      const detalle = document.createElement('span');
+      detalle.className = 'candidato-detalle';
+      detalle.textContent = (c.explicacion ? c.explicacion + ' · ' : '')
+        + c.items.slice(0, 3).map((it) => it.titulo).join(' · ');
+      const previa = document.createElement('span');
+      previa.className = 'asistente-previa';
+      b.append(cab, detalle, previa);
+      pintarPrevia(previa, c.items);
+      b.addEventListener('click', () => elegirCandidato(i));
+      caja.append(b);
+    });
+  }
+  const CAMPOS_ASISTENTE = [
+    ['titulo', 'campoTitulo', 'recetaTitulo'],
+    ['enlace', 'campoEnlace', 'recetaEnlace'],
+    ['portada', 'campoPortada', 'recetaPortada'],
+    ['capitulo', 'campoCapitulo', 'recetaCapitulo'],
+    ['cuando', 'campoCuando', 'recetaCuando'],
+  ];
+  function alternativasCampo(candidato, campo) {
+    const selectores = {
+      titulo: 'h1, h2, h3, h4, [class*="title" i], [class*="titulo" i], [class*="name" i], a',
+      enlace: 'a[href]',
+      portada: 'img',
+      capitulo: '[class*="chapter" i], [class*="capitulo" i], [class*="episode" i], [class*="episodio" i]',
+      cuando: 'time, [class*="date" i], [class*="fecha" i], [class*="time" i]',
+    }[campo];
+    const vistos = new Map();
+    for (const el of (candidato?.elementos || []).slice(0, 12)) {
+      let encontrados = [];
+      try { encontrados = [...el.querySelectorAll(selectores)]; } catch (e) {}
+      if (el.matches?.(selectores)) encontrados.unshift(el);
+      for (const n of encontrados.slice(0, 4)) {
+        const sel = selectorDeElemento(n);
+        if (!vistos.has(sel)) {
+          const muestra = campo === 'portada'
+            ? (n.getAttribute?.('alt') || 'imagen')
+            : textoLimpio(n.textContent || n.getAttribute?.('href') || '').slice(0, 42);
+          vistos.set(sel, muestra);
+        }
+      }
+    }
+    return [...vistos].slice(0, 6).map(([valor, muestra]) => ({ valor, muestra }));
+  }
+  function poblarCamposAsistente(candidato) {
+    for (const [campo, idSelect, idReceta] of CAMPOS_ASISTENTE) {
+      const sel = $(idSelect);
+      const actual = $(idReceta).value.trim();
+      sel.textContent = '';
+      const auto = document.createElement('option');
+      auto.value = ''; auto.textContent = 'Automático';
+      sel.append(auto);
+      for (const alt of alternativasCampo(candidato, campo)) {
+        const op = document.createElement('option');
+        op.value = alt.valor;
+        op.textContent = alt.valor + (alt.muestra ? ' · «' + alt.muestra + '»' : '');
+        sel.append(op);
+      }
+      if (actual && ![...sel.options].some((o) => o.value === actual)) {
+        const op = document.createElement('option');
+        op.value = actual; op.textContent = actual + ' · personalizado';
+        sel.append(op);
+      }
+      sel.value = actual;
+    }
+  }
+  function itemsConRecetaActual() {
+    const fuente = fuenteTemporal();
+    if (!fuente || !htmlAnalizado) return [];
+    try { return parsearFuente(htmlAnalizado, fuente); } catch (e) { return []; }
+  }
+  function refrescarPreviaAsistente() {
+    itemsPruebaAsistente = itemsConRecetaActual();
+    pintarPrevia($('asistentePrevia'), itemsPruebaAsistente);
+  }
+  function elegirCandidato(i) {
+    candidatoElegido = i;
+    const c = candidatosFuente[i];
+    if (!c) return;
+    $('recetaItem').value = c.receta.item || '';
+    for (const [campo, , idReceta] of CAMPOS_ASISTENTE) {
+      if (c.receta[campo] !== undefined) $(idReceta).value = c.receta[campo] || '';
+    }
+    poblarCamposAsistente(c);
+    pintarCandidatos();
+    refrescarPreviaAsistente();
+  }
+  async function analizarPaginaAsistente() {
+    const url = $('fuenteUrl').value.trim();
+    if (!urlFuenteValida(url)) {
+      $('fuenteError').textContent = 'Pon una URL http/https válida de la página de novedades.';
+      return false;
+    }
+    const aviso = avisoUrlFuente(url);
+    if (aviso.aviso && avisoUrlAceptado !== url) {
+      avisoUrlAceptado = url;
+      $('fuenteError').textContent = aviso.aviso
+        + ' Pulsa «Analizar página» otra vez si quieres usarla igualmente.';
+      return false;
+    }
     $('fuenteError').textContent = '';
-    caja.textContent = 'Probando la fuente…';
+    $('asistenteSiguiente').disabled = true;
+    $('asistenteSiguiente').textContent = 'Leyendo la página…';
     try {
-      const html = await traerTexto(fuente.url);
-      const items = parsearFuente(html, fuente);
-      caja.textContent = items.length
-        ? `Detectadas ${items.length} novedades. Primeras: `
-          + items.slice(0, 5).map((it) => `«${it.titulo}»${it.capitulo ? ' cap. ' + it.capitulo : ''}`).join(' · ')
-        : 'No se detectó ninguna novedad. Ajusta el selector de elementos (cada tarjeta/enlace de la lista) y vuelve a probar.';
+      htmlAnalizado = await traerTexto(url);
+      lecturaFallidaUrl = '';
+      const fuente = fuenteTemporal() || validarFuente({
+        nombre: 'Fuente nueva', url, tipo: $('fuenteTipo').value, manual: true, receta: {},
+      });
+      candidatosFuente = await detectarCandidatos(htmlAnalizado, fuente);
+      if (!candidatosFuente.length) {
+        // RSS/Atom o receta automática como único candidato.
+        const items = parsearFuente(htmlAnalizado, fuente);
+        if (items.length) {
+          candidatosFuente = [{
+            id: 'automatico', nombre: 'Grupo 1', receta: {}, items,
+            elementos: [], puntos: 0, stats: {},
+          }];
+        }
+      }
+      if (!$('fuenteNombre').value.trim()) {
+        $('fuenteNombre').value = sugerirNombreFuente(url, docAnalizado?.title || '');
+      }
+      candidatoElegido = candidatosFuente.length ? 0 : -1;
+      irPasoAsistente(2);
+      $('candidatosEstado').textContent = candidatosFuente.length
+        ? `Se han detectado ${candidatosFuente.length} grupo${candidatosFuente.length === 1 ? '' : 's'} posible${candidatosFuente.length === 1 ? '' : 's'}. El primero es el que mejor encaja.`
+        : 'No se ha detectado ningún grupo claro. Puedes mejorar con IA, continuar con receta manual en el paso siguiente o revisar la URL.';
+      pintarCandidatos();
+      if (candidatoElegido >= 0) elegirCandidato(0);
+      else { poblarCamposAsistente(null); refrescarPreviaAsistente(); }
+      return true;
     } catch (e) {
-      caja.textContent = '';
+      lecturaFallidaUrl = url;
+      $('fuenteError').textContent = (e?.message || 'No se pudo leer la fuente.')
+        + ' Si la web bloquea la lectura o no da CORS, puedes abrirla en otra pestaña para comprobar la URL y continuar con una receta manual.';
+      irPasoAsistente(1);
+      return false;
+    } finally {
+      $('asistenteSiguiente').disabled = false;
+      irPasoAsistente(pasoAsistente);
+    }
+  }
+  function probarAsistente() {
+    const fuente = fuenteTemporal();
+    if (!fuente) {
+      $('fuenteError').textContent = 'Pon un nombre y una URL http/https válida.';
+      return [];
+    }
+    $('fuenteError').textContent = '';
+    itemsPruebaAsistente = htmlAnalizado ? itemsConRecetaActual() : [];
+    const r = resumenPruebaFuente(itemsPruebaAsistente);
+    const avisos = [];
+    if (r.duplicados) avisos.push(r.duplicados + ' duplicadas');
+    if (r.sinCapitulo) avisos.push(r.sinCapitulo + ' sin capítulo detectado');
+    if (r.sinPortada) avisos.push(r.sinPortada + ' sin portada');
+    if (r.titulosVacios) avisos.push(r.titulosVacios + ' con título vacío');
+    $('fuentePrueba').textContent = r.total
+      ? `Detectadas ${r.total} novedades${avisos.length ? ' (' + avisos.join(', ') + ')' : ''}. Primeras: `
+        + itemsPruebaAsistente.slice(0, 5)
+          .map((it) => `«${it.titulo}»${it.capitulo ? ' cap. ' + it.capitulo : ''}`).join(' · ')
+      : 'No se detectó ninguna novedad útil. Vuelve atrás, elige otro grupo o ajusta los selectores.';
+    pintarPrevia($('asistentePreviaFinal'), itemsPruebaAsistente);
+    actualizarBotonGuardar();
+    return itemsPruebaAsistente;
+  }
+  function actualizarBotonGuardar() {
+    $('fuenteGuardar').disabled = !(itemsPruebaAsistente.length
+      || $('fuenteGuardarIgual').checked);
+  }
+  $('fuenteGuardarIgual').addEventListener('change', actualizarBotonGuardar);
+  for (const [, idSelect, idReceta] of CAMPOS_ASISTENTE) {
+    $(idSelect).addEventListener('change', (e) => {
+      $(idReceta).value = e.target.value;
+      refrescarPreviaAsistente();
+    });
+    $(idReceta).addEventListener('input', () => {
+      poblarCamposAsistente(candidatosFuente[candidatoElegido] || null);
+      refrescarPreviaAsistente();
+    });
+  }
+  $('recetaItem').addEventListener('input', refrescarPreviaAsistente);
+  $('asistenteAtras').addEventListener('click', () => irPasoAsistente(pasoAsistente - 1));
+  $('asistenteSiguiente').addEventListener('click', async () => {
+    if (pasoAsistente === 1) {
+      if (lecturaFallidaUrl === $('fuenteUrl').value.trim()) {
+        poblarCamposAsistente(null);
+        irPasoAsistente(3);
+        return;
+      }
+      await analizarPaginaAsistente();
+    } else if (pasoAsistente === 2) {
+      if (candidatoElegido < 0 && !$('recetaItem').value.trim()) {
+        $('fuenteError').textContent = 'Elige un grupo o continúa: en el paso siguiente puedes escribir la receta a mano.';
+      }
+      $('fuenteError').textContent = '';
+      refrescarPreviaAsistente();
+      irPasoAsistente(3);
+    } else if (pasoAsistente === 3) {
+      if (!$('fuenteNombre').value.trim()) {
+        $('fuenteNombre').value = sugerirNombreFuente($('fuenteUrl').value, docAnalizado?.title || '');
+      }
+      irPasoAsistente(4);
+      probarAsistente();
+    }
+  });
+  $('fuenteProbar').addEventListener('click', async () => {
+    $('fuentePrueba').textContent = 'Probando la fuente…';
+    try {
+      htmlAnalizado = await traerTexto($('fuenteUrl').value.trim());
+      await detectarCandidatos(htmlAnalizado, fuenteTemporal());
+      probarAsistente();
+    } catch (e) {
+      $('fuentePrueba').textContent = '';
       $('fuenteError').textContent = e?.message || 'No se pudo leer la fuente.';
+      actualizarBotonGuardar();
     }
   });
   $('fuenteGuardar').addEventListener('click', () => {
     const fuente = leerFormularioFuente();
     if (!fuente) { $('fuenteError').textContent = 'Pon un nombre y una URL http/https válida.'; return; }
+    if (!itemsPruebaAsistente.length && !$('fuenteGuardarIgual').checked) {
+      $('fuenteError').textContent = 'La prueba no detectó novedades útiles. Ajusta la receta o marca guardar igualmente.';
+      return;
+    }
+    const duplicada = estadoFuentes.manuales.find((f) => f.id !== fuente.id
+      && f.url === fuente.url);
+    if (duplicada) {
+      $('fuenteError').textContent = `Ya tienes una fuente con esa URL: «${duplicada.nombre}». Edítala desde gestión en vez de duplicarla.`;
+      return;
+    }
     const i = estadoFuentes.manuales.findIndex((f) => f.id === fuente.id);
     if (i >= 0) estadoFuentes.manuales[i] = fuente;
     else estadoFuentes.manuales.push(fuente);
     guardarFuentes();
     $('fuenteDialogo').close();
     pintarMenuFuentes();
-    cambiarFuente(fuente.id);
+    if (fuenteActivaId === fuente.id) cargarFuente(true);
+    else cambiarFuente(fuente.id);
     toast(`Fuente «${fuente.nombre}» guardada`);
   });
   $('fuenteBorrar').addEventListener('click', () => {
-    if (!fuenteEditandoId) return;
-    estadoFuentes.manuales = estadoFuentes.manuales.filter((f) => f.id !== fuenteEditandoId);
-    estadoFuentes.orden = estadoFuentes.orden.filter((id) => id !== fuenteEditandoId);
-    delete cacheNovedades[fuenteEditandoId];
-    try { localStorage.setItem(CLAVE_CACHE, JSON.stringify(cacheNovedades)); } catch (e) {}
-    guardarFuentes();
+    const fuente = estadoFuentes.manuales.find((f) => f.id === fuenteEditandoId);
+    if (!fuente) return;
     $('fuenteDialogo').close();
-    if (fuenteActivaId === fuenteEditandoId) fuenteActivaId = 'animeav1';
-    pintarMenuFuentes();
-    cargarFuente();
-    toast('Fuente borrada');
+    eliminarFuente(fuente);
   });
   $('fuenteCancelar').addEventListener('click', () => $('fuenteDialogo').close());
+
+  // --- IA opcional: clave propia, solo en este dispositivo ---
+  function cargarConfigIA() {
+    let cfg = {};
+    try { cfg = JSON.parse(localStorage.getItem(CLAVE_IA) || '{}') || {}; } catch (e) {}
+    $('iaEndpoint').value = typeof cfg.endpoint === 'string' ? cfg.endpoint : '';
+    $('iaModelo').value = typeof cfg.modelo === 'string' ? cfg.modelo : '';
+    let clave = '';
+    try { clave = localStorage.getItem(CLAVE_IA_CLAVE) || ''; } catch (e) {}
+    $('iaClave').value = clave;
+    $('iaEstado').textContent = clave
+      ? 'Hay una clave guardada solo en este dispositivo.'
+      : 'Sin clave: el asistente normal sigue funcionando.';
+  }
+  function guardarConfigIA() {
+    try {
+      localStorage.setItem(CLAVE_IA, JSON.stringify({
+        endpoint: $('iaEndpoint').value.trim().slice(0, 300),
+        modelo: $('iaModelo').value.trim().slice(0, 100),
+      }));
+      const clave = $('iaClave').value.trim();
+      if (clave) localStorage.setItem(CLAVE_IA_CLAVE, clave);
+      else localStorage.removeItem(CLAVE_IA_CLAVE);
+    } catch (e) {}
+  }
+  $('iaBorrarClave').addEventListener('click', () => {
+    $('iaClave').value = '';
+    try { localStorage.removeItem(CLAVE_IA_CLAVE); } catch (e) {}
+    guardarConfigIA();
+    $('iaEstado').textContent = 'Clave borrada de este dispositivo.';
+  });
+  async function llamarIA() {
+    const endpoint = endpointChatIA($('iaEndpoint').value);
+    const modelo = $('iaModelo').value.trim();
+    const clave = $('iaClave').value.trim();
+    if (!endpoint) throw new Error('Pon una dirección https válida del servicio de IA (compatible con OpenAI).');
+    if (!modelo) throw new Error('Pon el nombre del modelo, por ejemplo gpt-4o-mini.');
+    if (!clave) throw new Error('Falta tu clave de IA. Sin clave, usa el asistente normal.');
+    if (!htmlAnalizado) throw new Error('Primero analiza la página en el paso 1.');
+    guardarConfigIA();
+    if (MOCK && endpoint.includes('ejemplo-ia.test')) {
+      if (modelo === 'invalido') return { item: '!!!', explicacion: 'respuesta de prueba inválida' };
+      return {
+        item: '.novedad', titulo: 'h3', enlace: 'a', portada: 'img',
+        capitulo: 'span', cuando: 'time',
+        explicacion: 'Tarjetas .novedad con título y capítulo (IA simulada)',
+      };
+    }
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 30000);
+    try {
+      const r = await fetch(endpoint, {
+        method: 'POST', signal: ctrl.signal, credentials: 'omit',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + clave },
+        body: JSON.stringify({
+          model: modelo, temperature: 0,
+          messages: [
+            { role: 'system', content: 'Eres un experto en scraping. Responde SOLO con un objeto JSON, sin markdown ni código.' },
+            { role: 'user', content:
+              'De este HTML público de una página de novedades de anime/manga, '
+              + 'devuelve selectores CSS para extraer cada novedad: '
+              + '{"item":"selector de cada tarjeta","titulo":"selector dentro de la tarjeta",'
+              + '"enlace":"selector del enlace","portada":"selector de la imagen",'
+              + '"capitulo":"selector del capítulo/episodio","cuando":"selector de la fecha",'
+              + '"explicacion":"una frase"}. '
+              + 'URL: ' + $('fuenteUrl').value.trim() + '\nHTML:\n'
+              + limpiarHtmlParaIA(htmlAnalizado) },
+          ],
+        }),
+      });
+      if (!r.ok) throw new Error('El servicio de IA respondió ' + r.status + '. Revisa dirección, modelo y clave.');
+      const datos = await r.json();
+      const contenido = datos?.choices?.[0]?.message?.content;
+      const json = extraerJsonIA(contenido);
+      if (!json) throw new Error('La IA no devolvió un JSON válido; se sigue con el asistente normal.');
+      return json;
+    } catch (e) {
+      if (e?.name === 'AbortError') throw new Error('La IA tardó demasiado; se sigue con el asistente normal.');
+      throw e;
+    } finally { clearTimeout(t); }
+  }
+  $('iaMejorar').addEventListener('click', async () => {
+    const btn = $('iaMejorar');
+    btn.disabled = true;
+    $('iaEstado').textContent = 'Preguntando a la IA…';
+    try {
+      const propuesta = validarRecetaIA(await llamarIA());
+      if (!propuesta) throw new Error('La IA devolvió selectores no válidos; se sigue con el asistente normal.');
+      const fuente = fuenteTemporal();
+      if (!fuente) throw new Error('Revisa la URL de la fuente antes de usar la IA.');
+      const items = parsearFuente(htmlAnalizado,
+        { ...fuente, receta: propuesta.receta });
+      if (items.length < 2) {
+        throw new Error('La propuesta de la IA solo detecta ' + items.length
+          + ' novedades al probarla aquí, así que no se aplica.');
+      }
+      candidatosFuente = [{
+        id: 'ia', nombre: 'Propuesta de la IA', receta: propuesta.receta,
+        explicacion: propuesta.explicacion, items, elementos: [], puntos: Infinity, stats: {},
+      }, ...candidatosFuente.filter((c) => c.id !== 'ia')];
+      $('iaEstado').textContent = 'La IA propone un grupo que detecta '
+        + items.length + ' novedades. Revísalo en la vista previa antes de guardar.';
+      pintarCandidatos();
+      elegirCandidato(0);
+    } catch (e) {
+      $('iaEstado').textContent = e?.message || 'La IA falló; se sigue con el asistente normal.';
+    } finally { btn.disabled = false; }
+  });
+
   function pintarGestionFuentes() {
     const caja = $('gestionListas');
     caja.textContent = '';
-    fuentes().forEach((f, idx, todas) => {
+    $('gestionRestaurar').hidden = !estadoFuentes.ocultas.length;
+    const todas = fuentes();
+    if (!todas.length) {
+      const p = document.createElement('p');
+      p.className = 'selector-obra';
+      p.textContent = 'No tienes ninguna fuente. Añade una o restaura AnimeAV1 y Manhwaweb.';
+      caja.append(p);
+      return;
+    }
+    todas.forEach((f, idx) => {
       const fila = document.createElement('div');
       fila.className = 'gestion-fila';
       const nombre = document.createElement('span');
@@ -1481,6 +2239,12 @@
         editar.addEventListener('click', () => { $('gestionDialogo').close(); abrirFormularioFuente(f); });
         acciones.append(editar);
       }
+      const eliminar = document.createElement('button');
+      eliminar.type = 'button'; eliminar.className = 'btn-mini peligro';
+      eliminar.textContent = 'Eliminar';
+      eliminar.setAttribute('aria-label', 'Eliminar la fuente ' + f.nombre);
+      eliminar.addEventListener('click', () => eliminarFuente(f));
+      acciones.append(eliminar);
       fila.append(nombre, acciones);
       caja.append(fila);
     });
@@ -1496,6 +2260,8 @@
     $('gestionDialogo').close();
     abrirFormularioFuente(null);
   });
+  $('gestionRestaurar').addEventListener('click', restaurarFuentesDefecto);
+
 
   // --- Buscador local, actualizar, personalización y menú de tarjeta ---
   $('buscador').addEventListener('input', (e) => {
@@ -1561,7 +2327,7 @@
     }
     if (prefsDesc.menus.fuente && /^https?:\/\//.test(m._item.url)) {
       acciones.push({
-        texto: 'Abrir en ' + fuenteActiva().nombre + ' ↗',
+        texto: 'Abrir en ' + (fuenteActiva()?.nombre || 'la fuente') + ' ↗',
         fn: () => window.open(m._item.url, '_blank', 'noopener,noreferrer'),
       });
     }
@@ -1639,6 +2405,18 @@
           img: 'https://img1mw.xyz/manhwas/tempal/cover_1.webp',
           id_rel: 'tempal-item-no-chikara_456', _tipo: 'manhwa' },
       ], _manhwas: [], manhwas_raw: [] } }));
+    }
+    if (url.includes('bloqueada')) {
+      const e = new Error('No se pudo leer la fuente desde la app (puede bloquear la lectura o no tener CORS)');
+      e.code = 'FUENTE_ILEGIBLE';
+      return Promise.reject(e);
+    }
+    if (url.includes('otra')) {
+      return Promise.resolve(`<html><head><title>Otra Web | Novedades</title></head><body><nav><a href="/">Inicio</a></nav>
+        <article class="post-card"><a href="https://otra.test/manga/alpha/capitulo-9"><img src="https://otra.test/alpha.jpg" alt="Alpha"><h2 class="post-title">Alpha</h2><span class="chapter">Capítulo 9</span><time>hace 2 horas</time></a></article>
+        <article class="post-card"><a href="https://otra.test/manga/beta/capitulo-4"><img src="https://otra.test/beta.jpg" alt="Beta"><h2 class="post-title">Beta</h2><span class="chapter">Capítulo 4</span><time>hace 3 horas</time></a></article>
+        <article class="post-card"><a href="https://otra.test/manga/gamma/capitulo-21"><img src="https://otra.test/gamma.jpg" alt="Gamma"><h2 class="post-title">Gamma</h2><span class="chapter">Capítulo 21</span><time>hace 5 horas</time></a></article>
+      </body></html>`);
     }
     if (url.includes('ejemplo')) {
       return Promise.resolve(`<html><body><div class="novedad">

@@ -1,5 +1,40 @@
 # Cambios
 
+## 1.4.0 — diciembre de 2026
+
+- **Eliminar fuentes en Descubrir, también las de serie.** En gestión
+  (≣) cada fuente —AnimeAV1, Manhwaweb y manuales— tiene «Eliminar»
+  visible, además de reordenar y editar las manuales. Eliminar pide
+  confirmación, ofrece «Deshacer» unos segundos y solo quita la pestaña
+  y su caché de novedades: no toca tu lista ni tu biblioteca. Si
+  eliminas la activa pasas a la siguiente; si las eliminas todas, un
+  estado vacío ofrece añadir una o restaurar AnimeAV1 y Manhwaweb.
+  Restaurar también está en gestión y en ⚙ → Descubrir, sin duplicar.
+  La elección persiste y viaja con el JSON de ajustes; las fuentes
+  manuales y vínculos de la v1.3.2 se migran sin pérdida.
+- **Añadir fuentes con asistente guiado** en 4 pasos: dirección y tipo
+  (con aviso si pegas una ficha o un capítulo y sugerencia de la
+  página de novedades), grupos de tarjetas detectados en la página
+  para elegir visualmente con vista previa real, ajuste de título,
+  enlace, portada, capítulo y cuándo con alternativas en desplegables
+  y selectores CSS avanzados plegados, y prueba final con avisos de
+  duplicados, títulos vacíos o capítulos no detectados antes de
+  guardar. Al guardar aparece su pestaña y se abre en ella. El
+  análisis va en tandas en tiempo ocioso, sin congelar.
+- **IA opcional para elegir bien las series.** En el paso de grupos,
+  «Mejorar con IA» puede conectar con un servicio compatible con
+  OpenAI usando tu propia clave, guardada solo en este dispositivo
+  (nunca en el repo, nunca en la exportación de ajustes, nunca a tu
+  Worker), con dirección y modelo configurables y botón de borrar la
+  clave. Solo se envía un extracto limpio y recortado del HTML
+  público de novedades, sin tu lista, cuenta ni cookies; la respuesta
+  se valida y se prueba localmente antes de guardar, y si falla se
+  sigue con el asistente normal. Sin IA todo funciona igual.
+- Versión visible 1.4.0 y caché del service worker
+  `anime-biblioteca-v11`. **No hace falta redesplegar el Worker**: es
+  compatible con el v1.3.1 ya redesplegado. Sin cambios de datos ni
+  formatos de tus listas ni de Biblioteca.
+
 ## 1.3.2 — diciembre de 2026
 
 - **Sin congelación al cambiar de fuente en Descubrir.** La causa era

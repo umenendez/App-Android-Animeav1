@@ -1,6 +1,6 @@
 # Política de privacidad de AnimeAV1 Biblioteca
 
-Última actualización: diciembre de 2026 (versión 1.3.2).
+Última actualización: diciembre de 2026 (versión 1.4.0).
 
 AnimeAV1 Biblioteca es una aplicación web personal con tres paneles:
 Descubrir (últimas novedades), AnimeAV1 Tracker y Biblioteca (lector de PDFs).
@@ -37,6 +37,12 @@ exporta tus listas y tu biblioteca a JSON si quieres una copia.
   Cloudflare, porque no dan CORS; de Manhwaweb se consulta su API
   pública de últimos capítulos). No se envía tu lista ni tus datos a
   esas fuentes.
+- **IA opcional del asistente de fuentes** (solo si la conectas tú con
+  tu clave): se envía a ese servicio un extracto limpio y recortado
+  del HTML público de la página de novedades que estés añadiendo, sin
+  tu lista, tu cuenta ni cookies. Tu clave se guarda solo en este
+  dispositivo, no va en la exportación de ajustes y puedes borrarla
+  en el propio asistente.
 
 - **Google Sheets** (AnimeAV1, si conectas una hoja): con tu permiso, la
   app lee y escribe únicamente en la hoja cuyo enlace le indicas.

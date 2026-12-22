@@ -51,57 +51,126 @@
 </dialog>
 <dialog id="fuenteDialogo" aria-labelledby="fuenteTituloDialogo">
   <h2 id="fuenteTituloDialogo">Añadir fuente</h2>
-  <p class="selector-obra">Página pública de novedades de la fuente. La receta dice qué parte de la página es cada novedad; usa «Probar» antes de guardar.</p>
-  <label class="fuente-campo">Nombre
-    <input id="fuenteNombre" type="text" placeholder="Ej.: Mi fuente" autocomplete="off" />
-  </label>
-  <label class="fuente-campo">URL de novedades
-    <input id="fuenteUrl" type="url" placeholder="https://ejemplo.com/novedades" autocomplete="off" />
-  </label>
-  <label class="fuente-campo">Tipo
-    <select id="fuenteTipo">
-      <option value="ANIME">Anime</option>
-      <option value="MANGA">Manga</option>
-      <option value="MANHWA" selected>Manhwa</option>
-      <option value="NOVELA">Novela</option>
-    </select>
-  </label>
-  <fieldset class="fuente-receta">
-    <legend>Receta (selectores CSS, opcionales)</legend>
-    <label class="fuente-campo">Cada novedad
-      <input id="recetaItem" type="text" placeholder=".novedad, article, li" autocomplete="off" />
+  <ol id="asistentePasos" class="asistente-pasos" aria-label="Pasos para añadir una fuente">
+    <li data-indicador="1" class="activo">1 · Dirección</li>
+    <li data-indicador="2">2 · Elegir tarjetas</li>
+    <li data-indicador="3">3 · Ajustar</li>
+    <li data-indicador="4">4 · Probar y guardar</li>
+  </ol>
+
+  <section class="asistente-paso" data-paso="1">
+    <p class="selector-obra">Pega la dirección de la página donde esa web muestra sus últimas novedades (no una ficha ni un capítulo).</p>
+    <label class="fuente-campo">URL de novedades
+      <input id="fuenteUrl" type="url" placeholder="https://ejemplo.com/novedades" autocomplete="off" inputmode="url" />
+    </label>
+    <p id="fuenteAvisoUrl" class="fuente-aviso" role="status" hidden></p>
+    <label class="fuente-campo">Tipo de contenido
+      <select id="fuenteTipo">
+        <option value="ANIME">Anime</option>
+        <option value="MANGA">Manga</option>
+        <option value="MANHWA" selected>Manhwa</option>
+        <option value="NOVELA">Novela</option>
+      </select>
+    </label>
+    <p class="selector-obra">El tipo se intenta detectar de la dirección; cámbialo si no acierta. Solo páginas públicas: no se salta ningún inicio de sesión ni bloqueo.</p>
+  </section>
+
+  <section class="asistente-paso" data-paso="2" hidden>
+    <p class="selector-obra">La app ha leído la página y ha agrupado lo que parecen novedades. Elige el grupo que se parezca a las tarjetas de esa web.</p>
+    <p id="candidatosEstado" class="fuente-prueba" role="status"></p>
+    <div id="candidatos" class="candidatos"></div>
+    <details id="iaPanel" class="ia-panel">
+      <summary>Mejorar con IA (opcional)</summary>
+      <p class="selector-obra">Sin IA el asistente ya funciona. Si conectas una, se le envía <strong>solo un extracto limpio y recortado del HTML público</strong> de esa página de novedades: ni tu lista, ni tu cuenta, ni cookies. La clave se guarda solo en este dispositivo, nunca en el repo ni en la exportación de ajustes, y la respuesta se prueba aquí antes de guardar nada.</p>
+      <label class="fuente-campo">Dirección del servicio (compatible con OpenAI)
+        <input id="iaEndpoint" type="url" placeholder="https://api.openai.com/v1" autocomplete="off" />
+      </label>
+      <label class="fuente-campo">Modelo
+        <input id="iaModelo" type="text" placeholder="gpt-4o-mini" autocomplete="off" />
+      </label>
+      <label class="fuente-campo">Tu clave
+        <input id="iaClave" type="password" placeholder="sk-…" autocomplete="off" />
+      </label>
+      <div class="fuente-botones">
+        <button type="button" id="iaMejorar" class="fuente-guardar">Mejorar con IA</button>
+        <button type="button" id="iaBorrarClave" class="selector-cancelar">Borrar clave</button>
+      </div>
+      <p id="iaEstado" class="fuente-prueba" role="status"></p>
+    </details>
+  </section>
+
+  <section class="asistente-paso" data-paso="3" hidden>
+    <p class="selector-obra">Ajusta qué se lee de cada tarjeta y mira la vista previa. «Automático» suele bastar.</p>
+    <label class="fuente-campo">Nombre de la fuente
+      <input id="fuenteNombre" type="text" placeholder="Ej.: Mi fuente" autocomplete="off" />
     </label>
     <label class="fuente-campo">Título
-      <input id="recetaTitulo" type="text" placeholder="h3, .titulo" autocomplete="off" />
+      <select id="campoTitulo"></select>
     </label>
     <label class="fuente-campo">Enlace
-      <input id="recetaEnlace" type="text" placeholder="a" autocomplete="off" />
+      <select id="campoEnlace"></select>
     </label>
     <label class="fuente-campo">Portada
-      <input id="recetaPortada" type="text" placeholder="img" autocomplete="off" />
+      <select id="campoPortada"></select>
     </label>
     <label class="fuente-campo">Capítulo
-      <input id="recetaCapitulo" type="text" placeholder=".capitulo" autocomplete="off" />
+      <select id="campoCapitulo"></select>
     </label>
     <label class="fuente-campo">Cuándo
-      <input id="recetaCuando" type="text" placeholder="time, .fecha" autocomplete="off" />
+      <select id="campoCuando"></select>
     </label>
-  </fieldset>
-  <p id="fuentePrueba" class="fuente-prueba" role="status"></p>
+    <h3 class="asistente-subtitulo">Vista previa</h3>
+    <div id="asistentePrevia" class="asistente-previa"></div>
+    <details class="fuente-receta-detalle">
+      <summary>Selectores CSS avanzados</summary>
+      <fieldset class="fuente-receta">
+        <legend>Receta (selectores CSS)</legend>
+        <label class="fuente-campo">Cada novedad
+          <input id="recetaItem" type="text" placeholder=".novedad, article, li" autocomplete="off" />
+        </label>
+        <label class="fuente-campo">Título
+          <input id="recetaTitulo" type="text" placeholder="h3, .titulo" autocomplete="off" />
+        </label>
+        <label class="fuente-campo">Enlace
+          <input id="recetaEnlace" type="text" placeholder="a" autocomplete="off" />
+        </label>
+        <label class="fuente-campo">Portada
+          <input id="recetaPortada" type="text" placeholder="img" autocomplete="off" />
+        </label>
+        <label class="fuente-campo">Capítulo
+          <input id="recetaCapitulo" type="text" placeholder=".capitulo" autocomplete="off" />
+        </label>
+        <label class="fuente-campo">Cuándo
+          <input id="recetaCuando" type="text" placeholder="time, .fecha" autocomplete="off" />
+        </label>
+      </fieldset>
+    </details>
+  </section>
+
+  <section class="asistente-paso" data-paso="4" hidden>
+    <p class="selector-obra">Última comprobación con la página real antes de guardar.</p>
+    <p id="fuentePrueba" class="fuente-prueba" role="status"></p>
+    <div id="asistentePreviaFinal" class="asistente-previa"></div>
+    <label class="fuente-check"><input id="fuenteGuardarIgual" type="checkbox" /> Guardar aunque la prueba no detecte novedades útiles</label>
+  </section>
+
   <p id="fuenteError" class="fuente-error" role="alert"></p>
-  <div class="fuente-botones">
-    <button type="button" id="fuenteProbar" class="selector-cancelar">Probar</button>
-    <button type="button" id="fuenteGuardar" class="fuente-guardar">Guardar fuente</button>
-    <button type="button" id="fuenteBorrar" class="selector-cancelar peligro" hidden>Borrar</button>
+  <div class="fuente-botones asistente-botones">
+    <button type="button" id="asistenteAtras" class="selector-cancelar" hidden>Atrás</button>
+    <button type="button" id="asistenteSiguiente" class="fuente-guardar">Analizar página</button>
+    <button type="button" id="fuenteProbar" class="selector-cancelar" hidden>Probar de nuevo</button>
+    <button type="button" id="fuenteGuardar" class="fuente-guardar" hidden>Guardar fuente</button>
+    <button type="button" id="fuenteBorrar" class="selector-cancelar peligro" hidden>Eliminar</button>
     <button type="button" id="fuenteCancelar" class="selector-cancelar">Cancelar</button>
   </div>
 </dialog>
 <dialog id="gestionDialogo" aria-labelledby="gestionTitulo">
   <h2 id="gestionTitulo">Fuentes de Descubrir</h2>
-  <p class="selector-obra">Orden de las pestañas y fuentes manuales. Las de por defecto no se pueden borrar.</p>
+  <p class="selector-obra">Orden de las pestañas, edición y eliminación. Eliminar una fuente no toca tu lista ni tu biblioteca, solo quita su pestaña y su caché de novedades.</p>
   <div id="gestionListas" class="selector-listas"></div>
   <div class="fuente-botones">
     <button type="button" id="gestionAnadir" class="fuente-guardar">＋ Añadir fuente</button>
+    <button type="button" id="gestionRestaurar" class="selector-cancelar" hidden>Restaurar AnimeAV1 y Manhwaweb</button>
     <button type="button" id="gestionCerrar" class="selector-cancelar">Cerrar</button>
   </div>
 </dialog>

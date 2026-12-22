@@ -908,7 +908,20 @@
   $p('persExportar').addEventListener('click', () => {
     let aliasDesc = {}, fuentesDesc = null;
     try { aliasDesc = JSON.parse(localStorage.getItem('descubrirAliasV1') || '{}') || {}; } catch (e) {}
-    try { fuentesDesc = JSON.parse(localStorage.getItem('descubrirFuentesV1') || 'null'); } catch (e) {}
+    try {
+      const f = JSON.parse(localStorage.getItem('descubrirFuentesV1') || 'null');
+      // Solo fuentes/orden/ocultas: la clave de IA opcional vive en otra
+      // clave local y jamás viaja en la exportación de ajustes.
+      if (f && typeof f === 'object') {
+        fuentesDesc = {
+          manuales: Array.isArray(f.manuales) ? f.manuales : [],
+          orden: Array.isArray(f.orden) ? f.orden : [],
+          activa: typeof f.activa === 'string' ? f.activa : '',
+          ocultas: (Array.isArray(f.ocultas) ? f.ocultas : [])
+            .filter((x) => ['animeav1', 'manhwaweb'].includes(x)),
+        };
+      }
+    } catch (e) {}
     const blob = new Blob([JSON.stringify({ ...prefs, descubrirAlias: aliasDesc, descubrirFuentes: fuentesDesc }, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -956,15 +969,26 @@
           }));
         const orden = (Array.isArray(entrada.descubrirFuentes.orden)
           ? entrada.descubrirFuentes.orden : []).filter((x) => typeof x === 'string').slice(0, 40);
+        const ocultas = [...new Set((Array.isArray(entrada.descubrirFuentes.ocultas)
+          ? entrada.descubrirFuentes.ocultas : [])
+          .filter((x) => ['animeav1', 'manhwaweb'].includes(x)))];
         try {
           localStorage.setItem('descubrirFuentesV1',
-            JSON.stringify({ manuales, orden, activa: '' }));
+            JSON.stringify({ manuales, orden, activa: '', ocultas }));
         } catch (e) {}
       }
       estadoPers('Ajustes importados y aplicados.');
     } catch (err) {
       estadoPers('No se pudo importar: el fichero no es un JSON de ajustes válido.');
     }
+  });
+  $p('persRestaurarFuentes')?.addEventListener('click', () => {
+    let f = {};
+    try { f = JSON.parse(localStorage.getItem('descubrirFuentesV1') || '{}') || {}; } catch (e) {}
+    f.ocultas = [];
+    try { localStorage.setItem('descubrirFuentesV1', JSON.stringify(f)); } catch (e) {}
+    if (cargados.has(0)) cargarPanel(0, true);
+    estadoPers('AnimeAV1 y Manhwaweb restauradas en Descubrir.');
   });
   $p('persRestablecer').addEventListener('click', () => {
     if (!confirm('¿Restablecer el aspecto y la navegación a los valores de AnimeAV1? Tu lista y tu biblioteca no se tocan.')) return;

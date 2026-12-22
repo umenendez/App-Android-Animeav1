@@ -11,7 +11,7 @@
 </head>
 <body>
 <h1>Política de privacidad de AnimeAV1 Biblioteca</h1>
-<p>Última actualización: diciembre de 2026 (versión 1.3.2).</p>
+<p>Última actualización: diciembre de 2026 (versión 1.4.0).</p>
 
 <h2>Qué es esta app</h2>
 <p>AnimeAV1 Biblioteca es una aplicación web personal con tres paneles: Descubrir (últimas novedades), AnimeAV1 Tracker (el registro de los animes que ves) y Biblioteca (lector de PDFs de manga/manhwa/novelas). No hay analíticas ni publicidad, y no se venden datos. Cada servicio externo solo se usa si tú lo activas.</p>
@@ -22,6 +22,7 @@
 <h2>Servicios externos</h2>
 <ul>
   <li><strong>Fuentes de Descubrir</strong> (AnimeAV1, Manhwaweb y las que añadas): la app lee las novedades públicas de cada fuente desde tu navegador (AnimeAV1 y Manhwaweb a través del proxy de tu propio Worker de Cloudflare, porque no dan CORS; de Manhwaweb se consulta su API pública de últimos capítulos). No se envía tu lista ni tus datos a esas fuentes.</li>
+  <li><strong>IA opcional del asistente de fuentes</strong> (solo si la conectas tú con tu clave): se envía a ese servicio un extracto limpio y recortado del HTML público de la página de novedades que estés añadiendo, sin tu lista, tu cuenta ni cookies. Tu clave se guarda solo en este dispositivo, no va en la exportación de ajustes y puedes borrarla en el propio asistente.</li>
   <li><strong>Google Sheets</strong> (si conectas una hoja): con tu permiso, la app lee y escribe únicamente en la hoja cuyo enlace le indicas.</li>
   <li><strong>Google Drive</strong> (Biblioteca, si lo conectas): con tu permiso, la app lista y descarga los PDFs de las carpetas raíz que configures y guarda en tu Drive el progreso de lectura para sincronizarlo. Los PDFs locales no se suben a Drive salvo que tú los pongas allí.</li>
   <li><strong>Nube de la app</strong> (Worker de Cloudflare con base de datos D1, solo si creas o añades una lista en la nube o activas las notificaciones): tu cuenta (correo y nombre de Google), tus listas y series de la nube, con quién las compartes y con qué permiso, el enlace público de solo lectura si lo generas, y tu suscripción de notificaciones push (la dirección de envío que crea tu navegador, sus claves y qué series sigues). Si compartes una lista, las personas que invites ven (y según el permiso, editan) esa lista. Si generas un enlace público, cualquiera que tenga el enlace puede ver esa lista (título, portada, nota, estado y géneros) hasta que lo desactives o lo renueves.</li>
