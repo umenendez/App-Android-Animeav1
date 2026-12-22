@@ -796,11 +796,12 @@
     alCambiar(id, (el) => guardarPrefs({ ...prefs, gestos: { ...prefs.gestos, [k]: el.checked } }));
   });
   // Sliders en vivo con un pequeño debounce (no saturar storage/difusión).
-  let timerRango = 0;
+  const timersRango = new Map(); // un timer por slider: mover dos
+  // seguidos no cancela el guardado del primero
   const alMoverRango = (id, fn) => $p(id).addEventListener('input', (e) => {
-    clearTimeout(timerRango);
+    clearTimeout(timersRango.get(id));
     const valor = Number(e.target.value);
-    timerRango = setTimeout(() => fn(valor), 120);
+    timersRango.set(id, setTimeout(() => fn(valor), 120));
   });
   alMoverRango('persSensibilidad', (v) => guardarPrefs({ ...prefs, sensibilidad: v }));
   [['persPortadaDescubrir', 'descubrir'], ['persPortadaAnime', 'anime'],
@@ -977,6 +978,7 @@
             JSON.stringify({ manuales, orden, activa: '', ocultas }));
         } catch (e) {}
       }
+      if (cargados.has(0)) cargarPanel(0, true); // fuentes/alias importados
       estadoPers('Ajustes importados y aplicados.');
     } catch (err) {
       estadoPers('No se pudo importar: el fichero no es un JSON de ajustes válido.');

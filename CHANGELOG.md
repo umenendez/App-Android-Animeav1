@@ -1,5 +1,45 @@
 # Cambios
 
+## 1.4.1 — diciembre de 2026
+
+Auditoría completa de la v1.4.0: correcciones de errores confirmados,
+sin funciones nuevas y sin redesplegar el Worker.
+
+- **Biblioteca: los borrados ya no resucitan.** Quitar todas las rutas
+  de Drive, borrar una obra/volumen, desfijar un PDF o vaciar la caché
+  automática se deshacía al recargar porque al guardar se fusionaba por
+  unión con lo almacenado. Ahora esas escrituras reemplazan; la fusión
+  queda solo para progreso concurrente entre pestañas. Importar una
+  copia en modo «Reemplazar» ahora reemplaza de verdad en este
+  dispositivo.
+- **Anime: un cambio ya no parece revertido.** Si la lista de red era
+  igual que la caché pintada, las tarjetas quedaban ligadas a objetos
+  viejos y el siguiente repintado mostraba el estado anterior. La
+  recuperación de datos corruptos ahora detecta también corrupción de
+  forma (JSON válido con forma inválida). Importar acepta títulos
+  largos como los que exporta Sheets.
+- **Descubrir: reconocimiento y caché más fiables.** Otra temporada o
+  una película ya no cuentan como exacta por parecido («One Piece
+  Film Red» no es «One Piece»); «Frieren 2», «One Punch Man 3» y
+  temporadas con subtítulo se reconocen como franquicia. La caché de
+  Manhwaweb conserva el tipo por obra (manga/manhwa/novela) y editar
+  una fuente invalida su caché. Si una lista falla al leerse se avisa
+  en vez de darla por vacía. Ids de fuente importados duplicados o
+  reservados se renombran. La semilla de reconocimiento desde caché
+  vuelve a funcionar.
+- **Lector: gesto de borde y teclado.** Deslizar desde el borde para
+  cambiar de panel ya no pasa página a la vez; Ctrl+←/→, Ctrl+F y
+  Ctrl+B ya no disparan también acciones del lector. En scroll
+  vertical, corregir la altura de una página sobre el viewport ya no
+  hace saltar la lectura.
+- **IA opcional:** el extracto enviado ya no lleva meta/input ni
+  atributos o parámetros con token; los selectores propuestos se
+  validan de verdad antes de probarlos.
+- Importar ajustes recarga Descubrir para aplicar fuentes y vínculos;
+  los sliders de personalización guardan cada uno por su cuenta.
+- Versión visible 1.4.1 y caché del service worker
+  `anime-biblioteca-v12`. **No hace falta redesplegar el Worker.**
+
 ## 1.4.0 — diciembre de 2026
 
 - **Eliminar fuentes en Descubrir, también las de serie.** En gestión

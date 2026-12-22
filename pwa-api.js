@@ -176,7 +176,7 @@
     const n = Number(directo);
     if (Number.isInteger(n) && n > 0) return n;
     for (const u of [s?.url, s?.siteUrl]) {
-      const m = String(u || "").match(/anilist\.co\/anime\/(\d+)(?:[/?#]|$)/i);
+      const m = String(u || "").match(/anilist\.co\/(?:anime|manga)\/(\d+)(?:[/?#]|$)/i);
       if (m) return Number(m[1]);
     }
     return null;
@@ -1298,15 +1298,15 @@
     const listas = obtenerListasParaUI();
     const salida = [];
     for (const l of listas) {
-      let series = [];
+      let series = [], error = false;
       try {
         if (l.tipo === "local" || l.tipo === "nube") {
           const d = leerDatosLocal(l.id);
-          if (!d.corrupto) series = d.items;
+          if (d.corrupto) error = true; else series = d.items;
         } else {
           series = await conLista(l.id, () => obtenerListaCompleta({ sinSync: true }));
         }
-      } catch (e) { series = []; }
+      } catch (e) { series = []; error = true; }
       const limpias = (series || []).filter((a) => a && typeof a.title === "string").map((a) => ({
         title: a.title, url: a.url || "", status: a.status || "", genre: a.genre || "",
         score: a.score || "", isGroup: a.isGroup === true, group: a.group || "",
@@ -1315,6 +1315,7 @@
       salida.push({
         id: l.id, name: l.name || "Mi lista", tipo: l.tipo || "hoja",
         activa: !!l.activa, total: limpias.filter((a) => !a.isGroup).length, series: limpias,
+        ...(error ? { error: true } : {}),
       });
     }
     return salida;
@@ -3324,10 +3325,10 @@
     if (typeof crudo !== "string" || !crudo) return false;
     try {
       const v = JSON.parse(crudo);
-      if (clave === "listas") return !!validarListasArray(v);
+      if (clave === "listas") return validarListasArray(v).ok === true;
       if (clave === "config") return esObjetoPlano(v);
       if (clave === "fuentes") return Array.isArray(v);
-      if (clave.startsWith("datosLista:")) return !!validarDatosLocalObjeto(v);
+      if (clave.startsWith("datosLista:")) return validarDatosLocalObjeto(v).ok === true;
       if (clave.startsWith("vinculoBase2:")) return esObjetoPlano(v) && Object.values(v).every((x) => typeof x === "string");
     } catch (e) {}
     return false;

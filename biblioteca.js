@@ -114,8 +114,11 @@ const kvSet = (k, v) => idbTx('kv', 'readwrite', (o) => o.put(v, k));
 // y en IndexedDB como mucho cada 250 ms por clave.
 const kvTimers = new Map();
 const kvPending = new Map();
-function saveKV(key, value) {
-  kvPending.set(key, value);
+// replace=true: escritura autoritativa (sync completo, borrado explícito,
+ // importar reemplazando). Sin él, flushKV fusiona por unión con lo
+ // almacenado y los borrados resucitaban al recargar.
+function saveKV(key, value, replace = false) {
+  kvPending.set(key, { value, replace });
   clearTimeout(kvTimers.get(key));
   kvTimers.set(key, setTimeout(() => flushKV(key), 250));
 }
@@ -133,13 +136,15 @@ const mergeLibUnion = (a, b) => {
 };
 async function flushKV(key) {
   if (!kvPending.has(key)) return;
-  let value = kvPending.get(key);
+  const pendiente = kvPending.get(key);
+  let value = pendiente?.value;
+  const replace = !!pendiente?.replace;
   kvPending.delete(key);
   try {
     // Dos pestañas: re-leer y fusionar antes de persistir para no pisar
     // lo que la otra guardó mientras esta tenía datos viejos en memoria.
     const stored = await kvGet(key);
-    if (stored !== undefined) {
+    if (stored !== undefined && !replace) {
       if (key === 'db') { mergeDb(value, stored); if (value === db) renderSoon(); }
       else if (key === 'lib' || key === 'localLib') {
         value = mergeLibUnion(value, stored);
@@ -719,7 +724,7 @@ async function doSync(interactive) {
     if (res.length || !warnings.length) {
       const rootIds = new Set(cfg.roots.map((r) => r.id));
       driveLib = res.filter((x) => !x.rootId || rootIds.has(x.rootId)).sort(nat);
-      saveKV('lib', driveLib);
+      saveKV('lib', driveLib, true);
       refreshLib();
     }
     await pull(interactive);
@@ -882,8 +887,8 @@ addEventListener('online', () => {
 
 // Guardar progreso/metadatos: memoria + IndexedDB al instante,
 // Drive agrupado cada 6 s como mucho.
-function persist() {
-  saveKV('db', db);
+function persist(replaceDb = false) {
+  saveKV('db', db, replaceDb);
   if (cfg.roots.length || pfid) schedulePush();
 }
 
@@ -1386,10 +1391,10 @@ async function delLocal(sid, vid, { keepProgress = false } = {}) {
   else if (del.some((v) => v.id === sm(sid).cv)) setMeta(sid, { cv: '', cover: '' });
   persist();
   saveKV('localDeleted', localDeleted);
-  saveKV('localLib', localLib);
+  saveKV('localLib', localLib, true);
   saveKV('localManifest', localManifest(localLib));
-  saveKV('dx', [...DX]);
-  saveKV('ac', AC);
+  saveKV('dx', [...DX], true);
+  saveKV('ac', AC, true);
   refreshLib();
 }
 
@@ -2082,6 +2087,10 @@ const endPointer = (e) => {
   if (p.m || e.type === 'pointercancel' || !R) return;
   const dx = cxOf(e) - p.x0;
   const dy = e.clientY - p.y0;
+  // Gesto que empieza en la franja de borde: es cambio de panel de la
+  // carcasa, no paso de página (antes hacía las dos cosas).
+  const enBorde = p.x0 <= 16 || p.x0 >= stg.clientWidth - 16;
+  if (enBorde && Math.abs(dx) > 50) return;
   if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
     if (box.offsetWidth * Z.s <= stg.clientWidth + 1) side(dx < 0 ? 1 : -1);
     return;
@@ -2301,10 +2310,14 @@ async function paintScrollPage(d, my) {
       if (Math.abs(oh / ow - v0.height / v0.width) > 0.01) {
         const before = stg.scrollTop;
         const oldTop = me.tops[i - 1];
+        const deltaAlto = me.Wc * (v0.height / v0.width - oh / ow);
         me.sz[i - 1] = [v0.width, v0.height];
         d.style.height = me.Wc * v0.height / v0.width + 'px';
         recomputeTops(me);
-        if (oldTop < before) stg.scrollTop = before + (me.tops[i - 1] - oldTop);
+        // Compensar el cambio de altura de ESTA página si está sobre el
+        // viewport (su top no cambia con su propia altura: antes el
+        // ajuste era 0 y la lectura saltaba).
+        if (oldTop < before) stg.scrollTop = before + deltaAlto;
       } else {
         me.sz[i - 1] = [v0.width, v0.height];
       }
@@ -2803,6 +2816,9 @@ $('#reader').addEventListener('click', (e) => {
 
 addEventListener('keydown', (e) => {
   if (!R || $('#reader').hidden) return;
+  // Ctrl+←/→ cambia de panel y Ctrl+F/B son del navegador: el lector
+  // no debe reaccionar además a esas combinaciones.
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
   const k = e.key;
   if (k === ' ' && e.target.closest?.('button')) return; // activación nativa
@@ -3261,7 +3277,7 @@ $('#sheetDlg').addEventListener('click', async (e) => {
       await pdfDel(v).catch(() => {});
       off.delete(v);
       DX.delete(v);
-      saveKV('dx', [...DX]);
+      saveKV('dx', [...DX], true);
     } else {
       return downloadVol(v, b);
     }
@@ -3394,10 +3410,16 @@ function reloadExternal(key) {
       const storedDb = await kvGet('db');
       if (storedDb !== undefined) mergeDb(db, storedDb);
       const storedLib = await kvGet('lib');
-      if (storedLib !== undefined) driveLib = mergeLibUnion(driveLib, storedLib);
+      if (storedLib !== undefined) {
+        // Si la otra pestaña sincronizó/borró, su lib es la buena: unir
+        // resucitaba obras borradas. Solo se une si cambió otra clave.
+        driveLib = key === 'lib' ? sanitizeLib(storedLib)
+          : mergeLibUnion(driveLib, storedLib);
+      }
       const storedLocal = await kvGet('localLib');
       if (storedLocal !== undefined) {
-        localLib = mergeLibUnion(localLib, storedLocal)
+        localLib = (key === 'localLib' ? sanitizeLib(storedLocal)
+          : mergeLibUnion(localLib, storedLocal))
           .filter((x) => !db.deleted?.sagas?.[x.id] || db.sagas[x.id]);
       }
       const [ac, dx, pend, ldel] = await Promise.all(
@@ -3408,8 +3430,8 @@ function reloadExternal(key) {
           .map((x) => ({ ...x, vols: x.vols.filter((v) => !localDeleted[v.id]) }))
           .filter((x) => x.vols.length && !localDeleted[x.id]);
       }
-      if (Array.isArray(ac)) AC = [...new Set([...AC, ...ac])];
-      if (Array.isArray(dx)) DX = new Set([...DX, ...dx]);
+      if (Array.isArray(ac)) AC = key === 'ac' ? [...ac] : [...new Set([...AC, ...ac])];
+      if (Array.isArray(dx)) DX = key === 'dx' ? new Set(dx) : new Set([...DX, ...dx]);
       if (pend !== undefined) pendingSync = pendingSync || !!pend;
       try { off = new Set(await pdfKeys()); offKnown = true; } catch { /* se conserva */ }
       pruneCacheLists();
@@ -3597,7 +3619,7 @@ $('#save').addEventListener('click', () => {
     // Quitar todas las rutas: la biblioteca de Drive se vacía aquí,
     // el progreso y los PDFs locales se conservan.
     driveLib = [];
-    saveKV('lib', driveLib);
+    saveKV('lib', driveLib, true);
     refreshLib();
   }
   for (const k in SEL) {
@@ -3699,7 +3721,7 @@ $('#backupIn').addEventListener('change', async (e) => {
       for (const m of valid.localManifest) byKey.set(m.path + '|' + m.size, m);
       await kvSet('localManifest', [...byKey.values()]).catch(() => {});
     }
-    persist();
+    persist(choice.mode === 'replace');
     if (choice.applyCfg && valid.cfg) {
       cfg = sanitizeCfg(valid.cfg);
       saveCfg();
@@ -3728,7 +3750,7 @@ $('#clearCacheBtn').addEventListener('click', async () => {
     off.delete(id);
   }
   AC = AC.filter((x) => DX.has(x));
-  saveKV('ac', AC);
+  saveKV('ac', AC, true);
   updateStorageInfo();
   status(auto.length ? `Caché automática borrada (${auto.length})` : 'La caché automática ya estaba vacía');
 });

@@ -1,4 +1,4 @@
-# AnimeAV1 Biblioteca 1.4.0
+# AnimeAV1 Biblioteca 1.4.1
 
 Una sola PWA instalable con tres paneles, en este orden al deslizar:
 
@@ -71,7 +71,7 @@ navegador ni repetidas dentro del mismo panel.
 
 ## Actualizar sin perder datos
 
-Los datos viven en el navegador por origen (dominio + ruta) y en tus
+Los datos viven en el navegador por origen (dominio, sin la ruta) y en tus
 cuentas (Sheets, D1, Drive), no en los archivos de la app:
 
 1. **Antes de actualizar** (recomendado): exporta tu lista de AnimeAV1 a
@@ -81,15 +81,19 @@ cuentas (Sheets, D1, Drive), no en los archivos de la app:
 2. Sube los archivos nuevos **al mismo sitio** (mismo repositorio/ruta).
    No borres los datos del sitio en el navegador.
 3. Abre la app: el service worker detecta la versión nueva y ofrece
-   «Recargar». La caché de la app pasa a `anime-biblioteca-v9`; las
+   «Recargar». La caché de la app pasa a `anime-biblioteca-v12`; las
    cachés de portadas y tus datos locales no se tocan.
 4. Comprueba lista, biblioteca y personalización. Si algo se ve raro,
    recarga una vez más (puede quedar un panel con la versión anterior
    hasta recargar).
 
-**Si lo publicas en un repositorio nuevo** es un origen distinto y ambas
-apps empiezan vacías en ese sitio; no hay migración automática entre
-orígenes. Para llevarte los datos: importa en AnimeAV1 el JSON exportado
+**Ojo con el origen:** en GitHub Pages el origen es
+`https://tuusuario.github.io`, compartido por TODOS tus repositorios
+publicados ahí (la ruta no separa los datos locales). Otro proyecto tuyo
+bajo el mismo origen puede leer el almacenamiento local de esta app, y
+publicar en otro repo del mismo origen conserva lista y sesión. Solo un
+dominio distinto es un origen distinto, y ahí ambas apps empiezan
+vacías; no hay migración automática entre orígenes. Para llevarte los datos: importa en AnimeAV1 el JSON exportado
 (o conecta la misma hoja/nube) y en Biblioteca importa la copia JSON y
 reconecta Drive con las mismas carpetas raíz. Los PDFs locales y portadas
 manuales no viajan solos entre orígenes. Si lo publicas en el mismo sitio
@@ -123,8 +127,8 @@ consultas públicas; Sheets/Drive/D1/push solo si los activas.
 - `biblioteca.html/css/js`, `utils.js`, `pdf.min.js`, `pdf.worker.min.js`
   — Biblioteca (Pdf Reader).
 - `panel-bridge.js` — gesto de borde y mensajes entre paneles.
-- `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v10).
-- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.4.0
+- `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v12).
+- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.4.1
   **no exige redesplegarlo**: es compatible con el Worker v1.3.1 ya
   redesplegado (el arreglo va solo en la PWA). Si aún no redesplegaste
   el de la v1.3.1, hazlo para que la pestaña Manhwaweb funcione; tus

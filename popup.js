@@ -5174,7 +5174,7 @@ function analizarImportacion(datos, existentes = todosLosAnimes) {
   const ordenadas = [...series].sort((a, b) => Number(!!b?.isGroup) - Number(!!a?.isGroup));
   for (const x of ordenadas) {
     const title = typeof x?.title === "string" ? x.title.trim() : "";
-    if (!x || typeof x !== "object" || Array.isArray(x) || !title || title.length > 300) { invalidas++; continue; }
+    if (!x || typeof x !== "object" || Array.isArray(x) || !title || title.length > 5000) { invalidas++; continue; }
     const camposTexto = ["url", "siteUrl", "genre", "status", "cover", "lastEpisodeUrl", "group"];
     if (camposTexto.some((c) => x[c] !== undefined && x[c] !== null && typeof x[c] !== "string")) { invalidas++; continue; }
     if (String(x.url || "").length > 2000 || String(x.cover || "").length > 2000 || String(x.genre || "").length > 300) { invalidas++; continue; }
@@ -6332,7 +6332,10 @@ async function cargarInterno(opciones = {}) {
   if (res.nube?.pendiente) esperarSyncNube(res.nube.id); else avisoNube(res.nube);
   sincronizarVinculoSilencioso();
   const igual = cache && JSON.stringify(cache.lista) === JSON.stringify(res.lista);
-  todosLosAnimes = res.lista;
+  // Si es igual que la caché pintada, se conservan ESOS objetos: las
+  // tarjetas visibles tienen closures sobre ellos y sustituir el array
+  // hacía que un cambio guardado pareciera revertido al repintar.
+  if (!igual) todosLosAnimes = res.lista;
   listaCargadaId = listaIdPedida;
   sincronizarCatalogo();
   lanzarCompararPendiente();

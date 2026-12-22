@@ -30,6 +30,11 @@
       try { return decodeURIComponent(p); } catch (e) { return p; }
     }).filter(Boolean);
     let slug = partes[partes.length - 1] || '';
+    // Episodio/capítulo numérico al final (/media/<slug>/8): el slug es
+    // el segmento anterior.
+    if (/^\d+(?:[.,]\d+)?$/.test(slug) && partes.length > 1) {
+      slug = partes[partes.length - 2];
+    }
     // Segmentos genéricos de capítulo/episodio no son el título.
     if (/^(capitulo|cap|episodio|episode|ver|leer|watch|read)[-_]?\d*$/i.test(slug)
       && partes.length > 1) slug = partes[partes.length - 2];
@@ -79,9 +84,17 @@
       .replace(/\s+\d+\s+(?:part|parte|cour)\s+\d+$/, '')
       .replace(/\s+(?:part|parte|cour)\s+\d+$/, '')
       .replace(/\s+(?:final\s+season|season\s+final)$/, '');
+    // «Solo Leveling Season 2 -Arise from the Shadow-»: temporada con
+    // subtítulo detrás.
+    t = t.replace(/\s+(?:season|temporada)\s+\d+\s+.*$/, '');
     if (t === antes) {
       const m = t.match(/^(.*\S)\s+(ii|iii|iv|v|vi)$/);
       if (m && m[1].split(' ').length >= 2) t = m[1];
+      // Número final de temporada («Frieren 2», «One Punch Man 3»): solo
+      // 2-12 y con base de 2+ palabras, para no tocar «Mob Psycho 100».
+      const n = t.match(/^(.*\S)\s+(\d{1,2})$/);
+      if (n && Number(n[2]) >= 2 && Number(n[2]) <= 12
+        && n[1].split(' ').length >= 2) t = n[1];
     }
     return t.trim();
   }
@@ -113,6 +126,7 @@
     if (/manga|manhwa|manhua/.test(generos)) return 'MANGA';
     const url = String(serie?.url || '');
     if (/anilist\.co\/manga\//i.test(url)) return 'MANGA';
+    if (/manhwaweb\.com\//i.test(url)) return 'LECTURA';
     if (/anilist\.co\/anime\//i.test(url) || /animeav1\.com\//i.test(url)) return 'ANIME';
     const nombreLista = norm(lista?.name || '');
     if (/manga|manhwa|manhua|novela/.test(nombreLista) && !/anime/.test(nombreLista)) return 'LECTURA';
@@ -266,11 +280,20 @@
         });
         for (const { ns, tokens: ta, sig: sigEntrada, compacto: ca } of senales) {
           for (const { nt, tokens: tb, sig: sigMedia, compacto: cb } of datosMedia) {
-            if (nt !== ns && baseFranquicia(nt) === ns) continue;
+            // Otra temporada/película de la misma franquicia nunca es
+            // exacta por parecido, en ninguna dirección.
+            if (nt !== ns && (baseFranquicia(nt) === ns
+              || baseFranquicia(ns) === nt)) continue;
             const comunes = [...ta].filter((x) => tb.has(x)).length;
             const jaccard = comunes / new Set([...ta, ...tb]).size;
+            // Contenido de tokens solo es exacto si lo que sobra son
+            // palabras vacías; si sobran palabras con significado
+            // («One Piece» vs «One Piece Film Red») es otra obra.
+            const sobran = [...ta, ...tb].filter((x) => !(ta.has(x) && tb.has(x)));
             const contenido = comunes === Math.min(ta.size, tb.size)
-              && Math.min(ta.size, tb.size) >= 2 ? 0.9 : 0;
+              && Math.min(ta.size, tb.size) >= 2
+              && sobran.every((x) => PALABRAS_VACIAS.has(x) || x.length <= 2)
+              ? 0.9 : 0;
             // Distancia de edición solo si las longitudes ya se parecen
             // (con umbral 0,88 no puede casar si difieren más del 12 %).
             const edicion = Math.min(ca.length, cb.length) >= 6
@@ -452,8 +475,11 @@
       capitulo: String(crudo.capitulo || extraerCapitulo(crudo.texto || '', url)).slice(0, 20),
       cuando: String(crudo.cuando || '').replace(/\s+/g, ' ').trim().slice(0, 60),
       url, fichaUrl,
-      portada: portada && /\.(jpe?g|png|webp|avif)(\?|$)/i.test(portada) ? portada : '',
-      tipo: fuente?.tipo || 'ANIME',
+      portada: portada || '',
+      // El tipo por item manda (Manhwaweb mezcla manga/manhwa/novela y
+      // la caché lo perdía al renormalizar con el tipo de la fuente).
+      tipo: TIPOS_FUENTE.includes(crudo.tipo) ? crudo.tipo
+        : (fuente?.tipo || 'ANIME'),
       fuenteId: fuente?.id || '',
     };
   }
@@ -513,9 +539,21 @@
   function normalizarEstadoFuentes(o) {
     const base = { manuales: [], orden: [], activa: '', ocultas: [] };
     if (!o || typeof o !== 'object' || Array.isArray(o)) return base;
+    const idsVistos = new Set(IDS_DEFECTO);
+    const manuales = [];
+    for (const f of (Array.isArray(o.manuales) ? o.manuales : [])
+      .map(validarFuente).filter(Boolean)) {
+      if (idsVistos.has(f.id)) {
+        let n = 2;
+        while (idsVistos.has(f.id + '-' + n)) n++;
+        f.id = (f.id + '-' + n).slice(0, 40);
+      }
+      idsVistos.add(f.id);
+      manuales.push(f);
+      if (manuales.length >= 30) break;
+    }
     return {
-      manuales: (Array.isArray(o.manuales) ? o.manuales : [])
-        .map(validarFuente).filter(Boolean).slice(0, 30),
+      manuales,
       orden: (Array.isArray(o.orden) ? o.orden : [])
         .filter((x) => typeof x === 'string').slice(0, 40),
       activa: typeof o.activa === 'string' ? o.activa.slice(0, 40) : '',
@@ -574,14 +612,20 @@
     return String(html || '')
       .replace(/<!--[\s\S]*?-->/g, ' ')
       .replace(/<(script|style|svg|noscript|iframe|form)\b[\s\S]*?<\/\1\s*>/gi, ' ')
-      .replace(/\s(?:on\w+|style)\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+      .replace(/<(meta|input|link|base)\b[^>]*>/gi, ' ')
+      .replace(/\s(?:on\w+|style|data-[\w-]*(?:token|csrf|key|secret|auth)[\w-]*)\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+      .replace(/([?&](?:token|key|secret|auth|signature|sig)=)[^"'&\s]+/gi, '$1…')
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, Math.max(1000, max));
   }
   const selectorSeguro = (v) => {
     const s = String(v || '').trim().slice(0, 200);
-    return s && !/[{};<>\\]/.test(s) && !/javascript:|expression\s*\(/i.test(s) ? s : '';
+    if (!s || /[{};<>\\]/.test(s) || /javascript:|expression\s*\(/i.test(s)) return '';
+    if (typeof document !== 'undefined') {
+      try { document.createElement('div').querySelector(s); } catch (e) { return ''; }
+    } else if (/^[^a-zA-Z.#\[*:]/.test(s)) return '';
+    return s;
   };
   // La IA solo propone selectores: se validan y se prueban localmente.
   function validarRecetaIA(o) {
@@ -812,8 +856,14 @@
     } catch (e) { return null; }
   };
   try {
-    const sembrada = validarListaCache(
-      JSON.parse(localStorage.getItem('listaCache') || 'null'), claveListaEsperada());
+    const cacheCruda = JSON.parse(localStorage.getItem('listaCache') || 'null');
+    // Anime guarda la clave como listaId|tipo|url|hoja; aquí solo se
+    // conoce url|hoja de config: vale si la clave termina en eso.
+    const esperada = claveListaEsperada();
+    const claveOk = !esperada || cacheCruda?.clave === esperada
+      || String(cacheCruda?.clave || '').endsWith('|' + esperada);
+    const sembrada = claveOk
+      ? validarListaCache(cacheCruda, cacheCruda?.clave ?? null) : null;
     if (sembrada) {
       miLista = sembrada;
       misListas = [{ id: '', name: 'Mi lista', activa: true,
@@ -831,7 +881,10 @@
       };
       const r = await pedirAAnime('anime-listas');
       if (r?.ok && Array.isArray(r.listas) && r.listas.length) {
-        listaCargada = true; misListas = r.listas;
+        // Una lista que falló al leerse no es una lista vacía: se avisa
+        // para no ofrecer + en series que ya tiene.
+        listaCargada = !r.listas.some((l) => l.error);
+        misListas = r.listas;
         miLista = (r.listas.find((l) => l.activa) || r.listas[0]).series || [];
         return listo(true);
       }
@@ -849,7 +902,8 @@
     return promesaLista;
   }
   const enTodasLasListas = (m) => misListas.length > 0
-    && reconocer(m).exacta.length >= misListas.length;
+    && new Set(reconocer(m).exacta.map((r) => r.lista?.id || '')).size
+      >= misListas.length;
 
   // --- Lectura de la fuente: directo, o proxy del Worker si el dominio
   // está en HOSTS_PROXY (AnimeAV1 y Manhwaweb no dan CORS) ---
@@ -929,11 +983,14 @@
       .replace(/\bhace\s+(un|una|\d+)\s+(minuto|hora|día|dia|semana)s?\b/gi, ' ')
       .replace(/\b(episodio|cap[ií]tulo|cap\.?)\s*\d+(?:[.,]\d+)?\b/gi, ' ')
       .replace(/\s*[-–:·]\s*$/g, '').replace(/^\s*[-–:·]\s*/g, '')
-      .replace(/^\d+\s+/, '')
-      // Número final suelto fuera, salvo si es temporada/parte
-      // («Ao Ashi Season 2», «… Part 2» son parte del título).
-      .replace(/\s+\d+$/, (m, _off, todo) =>
-        /\b(season|temporada|part|parte|cour)\s+\d+$/i.test(todo) ? m : '')
+      // Número inicial solo fuera si parece enumeración de lista y
+      // quedan 3+ palabras («86 -Eighty Six-» conserva su 86).
+      .replace(/^\d+\s+/, (m, _off, todo) =>
+        todo.trim().split(/\s+/).length >= 4 ? '' : m)
+      // Número final suelto fuera solo si es pequeño (capítulo suelto);
+      // «Mob Psycho 100» y temporadas conservan el suyo.
+      .replace(/\s+(\d+)$/, (m, n, _off, todo) =>
+        Number(n) >= 20 || /\b(season|temporada|part|parte|cour)\s+\d+$/i.test(todo) ? m : '')
       .replace(/\s+/g, ' ').trim();
     if (!x || /^(episodio|cap[ií]tulo)\s*\d+$/i.test(x)) x = tituloDesdeSlug(item?.fichaUrl || item?.url || '');
     return x;
@@ -1071,9 +1128,14 @@
   let itemsActuales = [];
   let filtroTexto = '';
   let cargaSeq = 0, cargaCtrl = null;
+  const huellaFuente = (fuente) => hashTexto(
+    (fuente.api || fuente.url || '') + '|' + (fuente.tipo || '')
+    + '|' + JSON.stringify(fuente.receta || {}));
   function itemsDeCache(fuente) {
     const c = cacheNovedades[fuente.id];
     if (!c || !Array.isArray(c.items)) return null;
+    // Si editaste URL/receta/tipo, la caché vieja ya no es de esta fuente.
+    if (c.huella !== undefined && c.huella !== huellaFuente(fuente)) return null;
     const items = c.items.map((it) => normalizarItemFuente(it, fuente)).filter(Boolean);
     return items.length ? { ts: c.ts, items } : null;
   }
@@ -1113,7 +1175,7 @@
         throw e;
       }
       itemsActuales = items;
-      cacheNovedades[fuente.id] = { ts: Date.now(), items };
+      cacheNovedades[fuente.id] = { ts: Date.now(), huella: huellaFuente(fuente), items };
       try { localStorage.setItem(CLAVE_CACHE, JSON.stringify(cacheNovedades)); } catch (e) {}
       estado(`Últimas novedades de ${fuente.nombre} · actualizado ${fechaCorta(Date.now())}.`);
       pintarItems();
@@ -2067,7 +2129,11 @@
       return;
     }
     const i = estadoFuentes.manuales.findIndex((f) => f.id === fuente.id);
-    if (i >= 0) estadoFuentes.manuales[i] = fuente;
+    if (i >= 0) {
+      estadoFuentes.manuales[i] = fuente;
+      delete cacheNovedades[fuente.id]; // URL/receta pueden haber cambiado
+      try { localStorage.setItem(CLAVE_CACHE, JSON.stringify(cacheNovedades)); } catch (e) {}
+    }
     else estadoFuentes.manuales.push(fuente);
     guardarFuentes();
     $('fuenteDialogo').close();
