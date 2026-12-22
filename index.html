@@ -16,8 +16,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
 <meta name="apple-mobile-web-app-title" content="AnimeAV1" />
 <title>AnimeAV1 Biblioteca</title>
-<script src="theme.js"></script>
-<link rel="stylesheet" href="shell.css" />
+<script src="theme.js?v=173"></script>
+<link rel="stylesheet" href="shell.css?v=173" />
 </head>
 <body>
 <header id="tabs" role="tablist" aria-label="Paneles">
@@ -35,7 +35,7 @@
 <main id="viewport">
   <div id="track">
     <section class="panel" id="panel-descubrir" role="tabpanel" aria-labelledby="tab-descubrir">
-      <iframe id="frame-descubrir" title="Descubrir: últimas novedades" data-src="descubrir.html"></iframe>
+      <iframe id="frame-descubrir" title="Descubrir: últimas novedades" data-src="descubrir.html?v=173"></iframe>
       <div class="cargando" hidden>
         <span>Cargando Descubrir…</span>
         <button type="button" class="reintentar" hidden>Reintentar</button>
@@ -49,7 +49,7 @@
       </div>
     </section>
     <section class="panel" id="panel-biblioteca" role="tabpanel" aria-labelledby="tab-biblioteca">
-      <iframe id="frame-biblioteca" title="Biblioteca" data-src="biblioteca.html"></iframe>
+      <iframe id="frame-biblioteca" title="Biblioteca" data-src="biblioteca.html?v=173"></iframe>
       <div class="cargando" hidden>
         <span>Cargando Biblioteca…</span>
         <button type="button" class="reintentar" hidden>Reintentar</button>
@@ -72,7 +72,7 @@
 <dialog id="personalizacion" aria-labelledby="persTitulo">
   <div class="pers-cabecera">
     <h2 id="persTitulo">Personalizar</h2>
-    <span class="pers-nota">AnimeAV1 Biblioteca 1.7.2</span>
+    <span class="pers-nota">AnimeAV1 Biblioteca 1.7.3</span>
     <button type="button" id="persCerrar" class="nav-btn" aria-label="Cerrar personalización">✕</button>
   </div>
   <p class="pers-nota">Los cambios se aplican al momento y se guardan en este dispositivo. No tocan tu lista ni tu biblioteca.</p>
@@ -278,6 +278,6 @@
   <button type="button" id="btnAhoraNo">Ahora no</button>
 </div>
 <div id="toast" role="status" aria-live="polite" hidden></div>
-<script src="shell.js"></script>
+<script src="shell.js?v=173"></script>
 </body>
 </html>

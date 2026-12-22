@@ -1766,10 +1766,19 @@
           // vez de enseñar «No se pudo cargar más» a la primera.
           if (esManhwawebFuente(fuente)
             && !esBibliotecaManhwaweb(urlLecturaFuente(fuente))
-            && err?.name !== 'AbortError' && err?.code !== 'FUENTE_429'
-            && e.estrategia < ESTRATEGIAS_MANHWAWEB.length - 1) {
-            e.estrategia++;
-            continue;
+            && err?.name !== 'AbortError' && err?.code !== 'FUENTE_429') {
+            if (e.estrategia < ESTRATEGIAS_MANHWAWEB.length - 1) {
+              e.estrategia++;
+              continue;
+            }
+            // Comprobado en directo (22-12-2026): /latest/new-manhwa
+            // ignora page/p y /latest/new-manhwa/2 da 404. Es el final
+            // real de las novedades, no un error de carga.
+            e.fin = true;
+            e.finMotivo = 'Manhwaweb solo publica las últimas novedades '
+              + 'en una tanda; no hay página siguiente. Para seguir '
+              + 'explorando, añade su biblioteca como fuente.';
+            break;
           }
           throw err;
         }
@@ -1804,7 +1813,12 @@
           continue;
         }
         e.fin = true;
-        e.finMotivo = `Has llegado al final de las novedades de ${fuente.nombre}.`;
+        e.finMotivo = esManhwawebFuente(fuente)
+          && !esBibliotecaManhwaweb(urlLecturaFuente(fuente))
+          ? 'Manhwaweb solo publica las últimas novedades en una tanda; '
+            + 'no hay página siguiente. Para seguir explorando, añade '
+            + 'su biblioteca como fuente.'
+          : `Has llegado al final de las novedades de ${fuente.nombre}.`;
         break;
       }
       return { ok: true };
@@ -3977,33 +3991,26 @@
     }
     if (url.includes('manhwaweb')) {
       const ahora = Date.now();
-      // Su API de novedades cuenta páginas desde 0, como la de
-      // biblioteca: sin parámetro es la 0 y page=1 es la segunda.
-      const pagina = Number(new URL(url).searchParams.get('page')
-        ?? new URL(url).searchParams.get('p') ?? 0);
+      // Fiel a la API real comprobada el 22-12-2026: /latest/new-manhwa
+      // NO pagina —page/p se ignoran y devuelve siempre la misma tanda—
+      // y /latest/new-manhwa/2 da 404. El mock anterior inventaba
+      // páginas y enmascaró el fallo real dos veces.
+      if (/\/latest\/new-manhwa\//.test(url)) {
+        const e = new Error('La fuente respondió 404');
+        e.code = 'FUENTE_ILEGIBLE';
+        return Promise.reject(e);
+      }
       const serie = (nombre, cap, horas, id, tipo) => ({
         name_manhwa: nombre, chapter: cap, create: ahora - horas * 3600e3,
         img: `https://img2mw.xyz/manhwas/${id}/cover_1.webp`,
         id_rel: id, _tipo: tipo,
       });
-      const paginas = {
-        0: [
+      return Promise.resolve(JSON.stringify({ manhwas: {
+        manhwas_esp: [
           serie('Overgeared', 310, 2, 'overgeared_1741374576975', 'manhwa'),
           serie('Kusuriya no Hitorigoto', 80, 5, 'kusuriya-no-hitorigoto_123', 'manga'),
           serie('Tempal: Item no Chikara', 12.5, 26, 'tempal-item-no-chikara_456', 'manhwa'),
-        ],
-        1: [
-          // Repetida de la página 0 (la lista se movió): debe deduplicarse.
-          serie('Tempal: Item no Chikara', 12.5, 26, 'tempal-item-no-chikara_456', 'manhwa'),
-          serie('Serie Tardía Manhwa', 44, 50, 'serie-tardia_789', 'manhwa'),
-          serie('Novela Tardía', 101, 70, 'novela-tardia_321', 'novela'),
-        ],
-        2: [
-          serie('Última Serie Manhwa', 7, 120, 'ultima-serie_654', 'manga'),
-        ],
-      };
-      return Promise.resolve(JSON.stringify({ manhwas: {
-        manhwas_esp: paginas[pagina] || [], _manhwas: [], manhwas_raw: [],
+        ], _manhwas: [], manhwas_raw: [],
       } }));
     }
     if (url.includes('falla')) {

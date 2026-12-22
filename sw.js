@@ -4,26 +4,26 @@
 // Offline: se precarga TODO lo necesario para abrir los tres paneles y leer
 // un PDF local, incluido pdf.js (pdf.min.js ~0,4 MB + pdf.worker.min.js
 // ~1,4 MB; es el coste de que Biblioteca abra y lea sin conexión). La
-// precarga es tolerante: cada archivo se pide con cache:'reload' y un fallo
-// no aborta la instalación; lo que falte se guardará en el primer uso online.
-const CACHE = 'anime-biblioteca-v17'; // 1.7.2
+// precarga es atómica (v1.7.3): todo o nada, con URLs versionadas
+// (?v=NNN) para que un CDN a medias no mezcle piezas de dos versiones.
+const CACHE = 'anime-biblioteca-v18'; // 1.7.3
 const COVER_CACHE = 'anime-covers-v3'; // se conserva: portadas ya guardadas
 const COVER_CACHE_LECTOR = 'lector-covers-v1';
 const COVER_META = 'anime-covers-meta-v1';
 const MW = /(^|\.)img\d+mw\.xyz$/i; // imágenes de capítulos: nunca se cachean
 const PRECACHE = [
-  './', './index.html', './shell.css', './shell.js', './theme.js',
-  './descubrir.html', './descubrir.css', './descubrir.js', './panel-bridge.js',
-  './anime.html', './config.js', './pwa-api.js', './popup.js',
-  './biblioteca.html', './biblioteca.css', './biblioteca.js', './utils.js',
-  './pdf.min.js', './pdf.worker.min.js',
-  './manifest.webmanifest', './privacy.html',
+  './index.html?v=173', './shell.css?v=173', './shell.js?v=173', './theme.js?v=173',
+  './descubrir.html?v=173', './descubrir.css?v=173', './descubrir.js?v=173', './panel-bridge.js?v=173',
+  './anime.html?v=173', './config.js?v=173', './pwa-api.js?v=173', './popup.js?v=173',
+  './biblioteca.html?v=173', './biblioteca.css?v=173', './biblioteca.js?v=173', './utils.js?v=173',
+  './pdf.min.js?v=173', './pdf.worker.min.js?v=173',
+  './manifest.webmanifest?v=173', './privacy.html?v=173',
   './icon.svg', './icon-192.png', './icon-512.png', './icon-maskable-512.png',
   './apple-touch-icon.png', './icon48.png', './icon192.png',
 ];
 // Solo estos archivos propios se guardan en runtime (allowlist). El resto de
 // GET del mismo origen va a red sin tocar la caché.
-const PERMITIDOS = new Set(PRECACHE.map((u) => u.replace(/^\.\//, '')));
+const PERMITIDOS = new Set(PRECACHE.map((u) => u.replace(/^\.\//, '').split('?')[0]));
 PERMITIDOS.add(''); // raíz del scope
 // Archivos grandes y estables entre versiones: caché primero (se renuevan
 // con la precarga de cada versión del SW), no red primero en cada apertura.
@@ -49,29 +49,36 @@ const rutaDe = (url) => {
 };
 const claveCache = (url) => {
   const limpia = new URL(url.href);
-  limpia.search = '';
+  const v = limpia.searchParams.get('v');
+  limpia.search = v ? '?v=' + encodeURIComponent(v) : '';
   limpia.hash = '';
   return limpia.href;
 };
 
 self.addEventListener('install', (event) => {
+  // Actualización atómica (v1.7.3): la precarga es todo o nada. Si un
+  // solo archivo falla o llega viejo de un CDN a medias, la instalación
+  // fracasa y sigue mandando la versión anterior completa, en vez de
+  // activar una mezcla (index nuevo con descubrir.js viejo, que fue lo
+  // que vio Unax en la v1.7.2). Tampoco hay skipWaiting automático: la
+  // versión nueva espera a que el usuario pulse «Recargar».
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE);
     const cola = [...PRECACHE];
-    const fallos = [];
     const trabajador = async () => {
       while (cola.length) {
         const u = cola.shift();
-        try {
-          const res = await fetch(u, { cache: 'reload' });
-          if (res.ok) await cache.put(u, res);
-          else fallos.push(u + ' (' + res.status + ')');
-        } catch (e) { fallos.push(u); }
+        const res = await fetch(u, { cache: 'reload' });
+        if (!res.ok) throw new Error('Precarga fallida: ' + u + ' (' + res.status + ')');
+        await cache.put(u, res);
       }
     };
-    await Promise.all([trabajador(), trabajador(), trabajador(), trabajador()]);
-    if (fallos.length) console.warn('[SW] Precarga incompleta:', fallos.join(', '));
-    await self.skipWaiting();
+    try {
+      await Promise.all([trabajador(), trabajador(), trabajador(), trabajador()]);
+    } catch (e) {
+      await caches.delete(CACHE).catch(() => {});
+      throw e;
+    }
   })());
 });
 
@@ -169,8 +176,15 @@ async function servirPortada(request, url, event) {
 async function servirPropio(request, url, ruta, event) {
   const cache = await caches.open(CACHE);
   const clave = claveCache(url);
-  const guardada = await cache.match(clave);
-  if (CACHE_PRIMERO.has(ruta) && guardada) return guardada;
+  let guardada = await cache.match(clave);
+  if (!guardada && (ruta === '' || ruta === 'index.html')) {
+    guardada = await cache.match('./index.html?v=173');
+  }
+  // Assets versionados (?v=NNN) y precargados: caché primero siempre.
+  // La red primero por archivo con timeout permitía mezclar piezas de
+  // dos versiones si una petición tardaba (v1.7.2 en el Chrome de Unax).
+  if (guardada && (url.searchParams.has('v') || CACHE_PRIMERO.has(ruta)
+    || ruta.endsWith('.html') || ruta === '')) return guardada;
   // Red primero con timeout: si la red tarda, se sirve la copia y la
   // respuesta (cuando llegue) actualiza la caché para la próxima vez.
   const red = fetch(request).then(async (res) => {
@@ -196,7 +210,7 @@ async function respaldoNavegacion(request, ruta, cache) {
   // propio HTML guardado, nunca el index (evita carcasa dentro de carcasa).
   if (request.mode === 'navigate') {
     if (ruta === '' || ruta === 'index.html') {
-      const principal = await cache.match('./index.html') || await cache.match('./');
+      const principal = await cache.match('./index.html?v=173') || await cache.match('./');
       if (principal) return principal;
     } else if (PERMITIDOS.has(ruta)) {
       const propia = await cache.match(claveCache(new URL(request.url)));

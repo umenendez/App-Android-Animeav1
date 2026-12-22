@@ -1,5 +1,31 @@
 # Cambios
 
+## 1.7.3 — diciembre de 2026
+
+Corrección de la prueba real de la 1.7.2 en Chrome: lo publicado
+coincidía byte a byte con la fuente, pero el navegador mezclaba
+piezas de dos versiones. Sin redesplegar el Worker.
+
+- **Actualización atómica**: todos los archivos propios van
+  versionados (`?v=173`), la precarga del service worker es todo o
+  nada —si un archivo falla, sigue mandando la versión anterior
+  completa—, no hay activación automática a medias y lo versionado
+  se sirve de caché. Ya no puede quedar el index nuevo con el
+  `descubrir.js` viejo, que era lo que ignoraba el enlace de
+  populares y las correcciones del asistente.
+- **Novedades de Manhwaweb**: comprobado en directo que su API
+  `/latest/new-manhwa` no pagina (`page` se ignora y la ruta da
+  404). Al llegar al final ya no sale «No se pudo cargar más»:
+  dice que Manhwaweb solo publica una tanda y sugiere añadir su
+  biblioteca como fuente, que sí pagina. El mock de pruebas ahora
+  es fiel a eso y ya no inventa páginas.
+- **Tarjeta de ejemplo** en horizontal y contenida: título,
+  portada y capítulo visibles sin desplazar en PC y móvil.
+- Versión visible 1.7.3 y caché `anime-biblioteca-v18`.
+  **No hace falta redesplegar el Worker**: comprobado que el suyo
+  ya permite `api.manhwaweb.com` y la biblioteca por popularidad
+  responde a través de él.
+
 ## 1.7.2 — diciembre de 2026
 
 La biblioteca de Manhwaweb ya funciona como fuente, también ordenada

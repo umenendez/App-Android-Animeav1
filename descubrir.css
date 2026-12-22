@@ -474,3 +474,16 @@ h2{font-size:13px}
   background:color-mix(in srgb,var(--accent-2) 16%,transparent)}
 .opciones-siguiente button.elegida{border-color:var(--accent-2);outline:3px solid var(--accent-2);
   background:color-mix(in srgb,var(--accent-2) 14%,var(--glass))}
+
+/* v1.7.3: ejemplo en horizontal, título/portada/capítulo a la vista
+   sin desplazar en PC (1280x800) ni en móvil */
+.ejemplo-ampliado{max-width:520px}
+.ejemplo-ampliado article,.ejemplo-ampliado li{display:grid;
+  grid-template-columns:110px 1fr;column-gap:14px;align-items:start}
+.ejemplo-ampliado .portada-wrap{grid-row:1/span 4;margin:0;max-height:165px}
+.ejemplo-ampliado img{max-height:165px;height:165px;object-fit:cover}
+.ejemplo-ampliado .portada-wrap img{height:165px;max-height:165px}
+.ejemplo-ampliado h3,.ejemplo-ampliado .titulo{margin:2px 0 6px;font-size:17px;line-height:1.3}
+@media (max-width:480px){.ejemplo-ampliado article,.ejemplo-ampliado li{grid-template-columns:88px 1fr}
+  .ejemplo-ampliado .portada-wrap{max-height:132px}
+  .ejemplo-ampliado img,.ejemplo-ampliado .portada-wrap img{height:132px;max-height:132px}}

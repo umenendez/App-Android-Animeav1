@@ -1,4 +1,4 @@
-# AnimeAV1 Biblioteca 1.7.2
+# AnimeAV1 Biblioteca 1.7.3
 
 Una sola PWA instalable con tres paneles, en este orden al deslizar:
 
@@ -160,7 +160,7 @@ consultas públicas; Sheets/Drive/D1/push solo si los activas.
   — Biblioteca (Pdf Reader).
 - `panel-bridge.js` — gesto de borde y mensajes entre paneles.
 - `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v13).
-- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.7.2
+- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.7.3
   **no exige redesplegarlo**: es compatible con el Worker v1.3.1 ya
   redesplegado (el arreglo va solo en la PWA). Si aún no redesplegaste
   el de la v1.3.1, hazlo para que la pestaña Manhwaweb funcione; tus
