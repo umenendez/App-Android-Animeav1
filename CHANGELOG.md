@@ -1,5 +1,29 @@
 # Cambios
 
+## 1.9.1 — diciembre de 2026
+
+Arreglo del botón de siguiente capítulo en Manhwaweb. **No hace falta
+redesplegar el Worker.**
+
+- **⏭ en series de Manhwaweb**: el último capítulo visto se registraba,
+  pero el botón de siguiente no aparecía aunque hubiera capítulo nuevo.
+  Manhwaweb viene integrado en Descubrir, pero el botón solo funcionaba
+  si además tenías importada su receta de la extensión, y la
+  confirmación leía el HTML de la página del capítulo, que en Manhwaweb
+  es una cáscara vacía que responde igual exista o no el capítulo.
+  Ahora Manhwaweb es una fuente integrada también para el siguiente
+  capítulo y se confirma contra su API pública
+  (`chapters/seeprevpost`), que devuelve la dirección exacta del
+  siguiente —con su sufijo `_01`, decimales o especiales tal cual— o
+  dice que aún no hay. Si no se puede comprobar, sale el ↻ discreto
+  para reintentar, sin darlo por no publicado.
+- Las series de Manhwaweb (y de otras fuentes) con siguiente confirmado
+  cuentan ya en «Pendientes», en el orden «Con capítulo nuevo primero»
+  y en el contador de avisos, igual que las de AnimeAV1.
+
+Versión visible 1.9.1, archivos versionados `?v=191` y caché
+`anime-biblioteca-v23`.
+
 ## 1.9.0 — diciembre de 2026
 
 Descubrir avisa de lo nuevo, lector más accesible y deshacer que

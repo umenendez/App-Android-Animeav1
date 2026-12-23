@@ -2430,7 +2430,10 @@ function tieneCapituloPendiente(a) {
   if (a.status !== "-") return false;
   const inf = infoUltimo(a.lastEpisodeUrl);
   const max = inf ? epsCache[inf.slug]?.max : undefined;
-  return Number.isFinite(max) && max > inf.n;
+  if (Number.isFinite(max) && max > inf.n) return true;
+  // Fuentes externas (Manhwaweb integrado y recetas): confirmado en caché.
+  const sig = siguienteCapitulo(a.lastEpisodeUrl);
+  return !!sig && !!fuenteDe(a.lastEpisodeUrl) && sigFuenteInfo(sig).existe === true;
 }
 // Con el filtro «Pendientes» hay que conocer los capítulos de todas las series en «Viendo», no solo de las que se dibujan
 function prepararPendientes() {
@@ -2438,6 +2441,11 @@ function prepararPendientes() {
     if (a.status !== "-") continue;
     const inf = infoUltimo(a.lastEpisodeUrl);
     if (inf && !capsInfo(inf.slug, inf.n + 1).fresco) solicitarCapitulos(inf.slug);
+    const f = fuenteDe(a.lastEpisodeUrl);
+    if (f) {
+      const sig = siguienteCapitulo(a.lastEpisodeUrl);
+      if (sig && !sigFuenteInfo(sig).fresco) solicitarSigFuente(sig, a.url, f.patron, a.lastEpisodeUrl);
+    }
   }
 }
 let tmrPendientes = null;
@@ -2767,7 +2775,27 @@ function urlCapituloSiguiente(urlStr, ref) {
 // Otras webs (páginas fuente): se suma 1 al último número de la dirección del capítulo y se comprueba con el
 // patrón de la fuente (así /serie/1/ -> /serie/2/ y /leer/x-12 -> /leer/x-13, pero no se inventa nada raro)
 let fuentesCache = [];
-function fuenteDe(u) { return fuentesCache.find((x) => x.activa !== false && String(u || "").startsWith(x.origen + "/")); }
+// Manhwaweb viene integrado en Descubrir, pero sus series en «Viendo» no
+// dependen de una receta importada de la extensión: sin esta fuente virtual
+// siguienteCapitulo() devolvía "" y nunca salía el ⏭ (bug v1.9.0). La
+// confirmación la hace pwa-api contra su API (seeprevpost), no contra el
+// HTML SPA, que responde 200 con la misma cáscara exista o no el capítulo.
+const FUENTE_MANHWAWEB = { id: "manhwaweb-integrada", nombre: "Manhwaweb",
+  origen: "https://manhwaweb.com", patron: "^/leer(?:_18)?/[^/]+/?$", capitulo: null, activa: true };
+function esCapituloManhwaweb(u) {
+  try {
+    const x = new URL(String(u || ""));
+    return /^(?:www\.)?manhwaweb\.com$/i.test(x.hostname) && /^\/leer(?:_18)?\/[^/]+\/?$/.test(x.pathname);
+  } catch (e) { return false; }
+}
+function fuenteDe(u) {
+  if (esCapituloManhwaweb(u)) {
+    const receta = fuentesCache.find((x) => /manhwaweb\.com$/i.test(String(x.origen || "").replace(/^https?:\/\//i, "")));
+    if (receta && receta.activa === false) return undefined; // desactivada a mano en Opciones
+    return FUENTE_MANHWAWEB;
+  }
+  return fuentesCache.find((x) => x.activa !== false && String(u || "").startsWith(x.origen + "/"));
+}
 function urlSiguienteFuente(u) {
   const f = fuenteDe(u);
   if (!f) return "";
@@ -2793,9 +2821,9 @@ const enSig = new Set();
 const sigReevaluadasAlAbrir = new Set();
 function sigFuenteInfo(sig) {
   const c = sigCache[sig];
-  if (!c || typeof c !== "object") return { existe: undefined, fresco: false };
+  if (!c || typeof c !== "object") return { existe: undefined, fresco: false, url: "" };
   const ttl = c.e === true ? SIG_FUENTE_TTL_CONFIRMADO : SIG_FUENTE_TTL_SIN_CONFIRMAR;
-  return { existe: c.e, fresco: Date.now() - c.ts < ttl };
+  return { existe: c.e, fresco: Date.now() - c.ts < ttl, url: typeof c.url === "string" ? c.url : "" };
 }
 function debeSolicitarSigFuente(clave, existe, fresco) {
   if (existe === true) {
@@ -2820,10 +2848,10 @@ function textoDiagnosticoFuente(f) {
 }
 const colaSig = [];
 let activasSig = 0;
-function solicitarSigFuente(sig, serie, patron) {
+function solicitarSigFuente(sig, serie, patron, actual) {
   if (enSig.has(sig)) return;
   enSig.add(sig);
-  colaSig.push({ sig, serie, patron });
+  colaSig.push({ sig, serie, patron, actual });
   siguienteSigFuente();
 }
 function siguienteSigFuente() {
@@ -2833,10 +2861,12 @@ function guardarSigCache() {
   podarCacheCapitulos(sigCache, { maxEntradas: 600, conservar: 500, maxEdadMs: 40 * 864e5 });
   try { localStorage.setItem(SIG_FUENTE_CACHE, JSON.stringify(sigCache)); } catch (e) {}
 }
-function consultarSigFuente({ sig, serie, patron }) {
-  enviarMensaje({ type: "CAP_EXISTE", url: sig, serie, patron })
+function consultarSigFuente({ sig, serie, patron, actual }) {
+  enviarMensaje({ type: "CAP_EXISTE", url: sig, serie, patron, actual })
     .then((r) => {
-      sigCache[sig] = { e: r?.ok && typeof r.existe === "boolean" ? r.existe : null, ts: Date.now() };
+      const urlExacta = r?.ok && r.existe === true ? urlSegura(r.url) : "";
+      sigCache[sig] = { e: r?.ok && typeof r.existe === "boolean" ? r.existe : null, ts: Date.now(),
+        ...(urlExacta ? { url: urlExacta } : {}) };
       guardarSigCache();
       (botonesSiguiente.get(sig) || []).forEach((redibujar) => redibujar());
       volverAFiltrarPendientes();
@@ -2859,18 +2889,22 @@ function urlSiguienteCap(u) {
 // Estado del capítulo siguiente de una serie, ya resuelto con las cachés:
 // { sig, fuenteWeb, inf, estado, mostrar } (estado de estadoSiguienteCapitulo).
 function infoSiguienteCapitulo(anime) {
-  const sig = anime?.status === "-" ? urlSegura(siguienteCapitulo(anime.lastEpisodeUrl)) : "";
-  const fuenteWeb = sig ? fuenteDe(anime.lastEpisodeUrl) : null;
-  const inf = sig && !fuenteWeb ? slugYNumero(sig) : null;
+  const sigClave = anime?.status === "-" ? urlSegura(siguienteCapitulo(anime.lastEpisodeUrl)) : "";
+  const fuenteWeb = sigClave ? fuenteDe(anime.lastEpisodeUrl) : null;
+  const inf = sigClave && !fuenteWeb ? slugYNumero(sigClave) : null;
+  const infoFuente = fuenteWeb ? sigFuenteInfo(sigClave) : null;
+  // La URL exacta confirmada (Manhwaweb: puede ser decimal o con otro
+  // sufijo) manda sobre la provisional construida sumando 1.
+  const sig = infoFuente?.existe === true && infoFuente.url ? infoFuente.url : sigClave;
   const { estado, mostrar } = estadoSiguienteCapitulo({
     status: anime?.status,
     sig,
     esFuenteExterna: !!fuenteWeb,
-    existeFuente: fuenteWeb ? sigFuenteInfo(sig).existe : undefined,
+    existeFuente: infoFuente ? infoFuente.existe : undefined,
     max: inf ? capsInfo(inf.slug, inf.n).max : undefined,
     n: inf ? inf.n : undefined,
   });
-  return { sig, fuenteWeb, inf, estado, mostrar };
+  return { sig, sigClave, fuenteWeb, inf, estado, mostrar };
 }
 // Fuerza una nueva comprobación del siguiente capítulo (botón ↻ y menú):
 // borra la caché de ese slug/URL y vuelve a consultar, sin abrir nada.
@@ -2878,10 +2912,10 @@ function reintentarComprobacionSiguiente(anime) {
   const info = infoSiguienteCapitulo(anime);
   if (info.estado !== "sin-comprobar") return false;
   if (info.fuenteWeb) {
-    delete sigCache[info.sig];
+    delete sigCache[info.sigClave];
     guardarSigCache();
-    sigReevaluadasAlAbrir.add(info.sig); // ya se pide aquí: que el redibujo no la repita
-    solicitarSigFuente(info.sig, anime.url, info.fuenteWeb.patron);
+    sigReevaluadasAlAbrir.add(info.sigClave); // ya se pide aquí: que el redibujo no la repita
+    solicitarSigFuente(info.sigClave, anime.url, info.fuenteWeb.patron, anime.lastEpisodeUrl);
   } else if (info.inf) {
     delete epsCache[info.inf.slug];
     guardarEpsCache();
@@ -2909,7 +2943,7 @@ function invalidarCacheSiguiente(anime, sig) {
     delete sigCache[proximo];
     sigReevaluadasAlAbrir.add(proximo);
     const fuente = fuenteDe(sig);
-    if (fuente) solicitarSigFuente(proximo, anime?.url, fuente.patron);
+    if (fuente) solicitarSigFuente(proximo, anime?.url, fuente.patron, sig);
   }
   guardarSigCache();
 }
@@ -3505,11 +3539,11 @@ function renderItem(anime, cargarPortadaInmediata = false, enGrupo = false) {
     // nada si se sabe que aún no está publicado (estadoSiguienteCapitulo).
     const info = infoSiguienteCapitulo(anime);
     if (info.fuenteWeb) {
-      const clave = info.sig;
+      const clave = info.sigClave;
       const { existe, fresco } = sigFuenteInfo(clave);
       if (!botonesSiguiente.has(clave)) botonesSiguiente.set(clave, new Set());
       botonesSiguiente.get(clave).add(actualizarBotonUltimoCap);
-      if (debeSolicitarSigFuente(clave, existe, fresco)) solicitarSigFuente(clave, anime.url, info.fuenteWeb.patron);
+      if (debeSolicitarSigFuente(clave, existe, fresco)) solicitarSigFuente(clave, anime.url, info.fuenteWeb.patron, anime.lastEpisodeUrl);
     } else if (info.inf) {
       const { fresco } = capsInfo(info.inf.slug, info.inf.n);
       if (!botonesSiguiente.has(info.inf.slug)) botonesSiguiente.set(info.inf.slug, new Set());

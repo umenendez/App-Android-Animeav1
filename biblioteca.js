@@ -6,9 +6,9 @@ let pdfjsLib = null;
 let pdfjsPromesa = null;
 async function cargarPdfjs() {
   if (pdfjsLib) return pdfjsLib;
-  pdfjsPromesa ??= import('./pdf.min.js?v=190').then((m) => {
+  pdfjsPromesa ??= import('./pdf.min.js?v=191').then((m) => {
     pdfjsLib = m;
-    pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js?v=190', import.meta.url).href;
+    pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js?v=191', import.meta.url).href;
     return m;
   });
   return pdfjsPromesa;
@@ -22,7 +22,7 @@ import {
   pruneTombstones, quotaCheck,
   relinkManifest, sanitizeDb, sanitizeLib, shortcutMatches, spread,
   stampCfg, stampPatch, validateBackup,
-} from './utils.js?v=190';
+} from './utils.js?v=191';
 
 const VERSION = '2.2.0';
 // Recursos de pdf.js que solo hacen falta en algunos PDFs (CJK, fuentes

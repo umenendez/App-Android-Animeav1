@@ -2346,11 +2346,57 @@
   // imágenes de lectura…) -> lo que diga; 5) la página de la serie lista capítulos y no incluye ese -> no existe. Sin
   // poder confirmarlo -> null y no se muestra ⏭. Cada comprobación actualiza capsEscaneos[origen].ultimoEscaneo y, si
   // confirma que existe por cualquier vía, registra la ruta en capsConocidos[origen] (unión, tope 2000).
-  async function capituloSiguienteExiste({ url, serie, patron }) {
+  // Manhwaweb (integrado, sin receta): su frontend confirma el siguiente con
+  // GET api.manhwaweb.com/chapters/seeprevpost/<id-del-capítulo-actual>, que
+  // devuelve { chapterSiguiente: "<url exacta>" } o "no_hay" (comprobado
+  // contra la API real el 23-12-2026: 239 -> ...-240_01, 353 -> no_hay,
+  // id inexistente -> 404). El HTML de /leer/... es una cáscara SPA que
+  // responde 200 igual exista o no el capítulo, así que por esa vía nunca
+  // se confirmaba y el ⏭ no salía. Devuelve { existe, url? }.
+  function interpretarSiguienteManhwaweb(datos, actualUrl) {
+    const sig = datos && typeof datos === "object" ? datos.chapterSiguiente : null;
+    if (sig === "no_hay") return { existe: false };
+    if (typeof sig !== "string" || !sig) return { existe: null };
+    try {
+      const x = new URL(sig);
+      if (!/^(?:www\.)?manhwaweb\.com$/i.test(x.hostname)) return { existe: null };
+      if (!/^\/leer(?:_18)?\/[^/]+\/?$/.test(x.pathname)) return { existe: null };
+      if (actualUrl && x.href.replace(/\/+$/, "") === String(actualUrl).replace(/\/+$/, "")) return { existe: null };
+      return { existe: true, url: x.href };
+    } catch (e) { return { existe: null }; }
+  }
+  async function siguienteManhwaweb(actualUrl) {
+    let a;
+    try { a = new URL(actualUrl); } catch (e) { return { existe: null }; }
+    const m = a.pathname.match(/^\/leer(?:_18)?\/([^/]+)\/?$/);
+    if (!/^(?:www\.)?manhwaweb\.com$/i.test(a.hostname) || !m) return { existe: null };
+    let id = m[1];
+    try { id = decodeURIComponent(id); } catch (e) {}
+    try {
+      const api = "https://api.manhwaweb.com/chapters/seeprevpost/" + encodeURIComponent(id);
+      const r = await fetch(`${WORKER_URL}/leer?url=${encodeURIComponent(api)}`);
+      const up = Number(r.headers.get("X-Proxy-Upstream-Status") || 0);
+      if (!r.ok || up >= 500 || up === 429) return { existe: null }; // no comprobable: ↻, sin cachear como definitivo
+      if (up === 404 || up === 410) return { existe: false }; // el capítulo actual ya no consta: sin siguiente que ofrecer
+      if (up >= 400) return { existe: null };
+      return interpretarSiguienteManhwaweb(await r.json().catch(() => null), a.href);
+    } catch (e) { return { existe: null }; }
+  }
+
+  async function capituloSiguienteExiste({ url, serie, patron, actual }) {
     let u;
-    try { u = new URL(url); } catch (e) { return null; }
+    try { u = new URL(url); } catch (e) { return { existe: null }; }
+    // Manhwaweb integrado: no exige receta importada ni pasa por el HTML SPA.
+    if (/^(?:www\.)?manhwaweb\.com$/i.test(u.hostname)) {
+      const r = await siguienteManhwaweb(actual || url);
+      // Sin «actual» solo se sabe si ese capítulo concreto existe; un 404 ahí
+      // no descarta un especial decimal intermedio, así que no se da por
+      // no publicado (queda sin comprobar, con ↻).
+      if (!actual && r.existe === false) return { existe: null };
+      return r;
+    }
     const f = leerFuentes().find((x) => x.origen === u.origin && x.activa !== false);
-    if (!f) return null;
+    if (!f) return { existe: null };
     let re = null;
     try { re = new RegExp(patron || f.patron); } catch (e) {}
     const decodificarSeguro = (p) => { try { return decodeURIComponent(p); } catch (e) { return p; } };
@@ -2388,7 +2434,7 @@
     const rutasConocidas = leerCapsConocidos()[u.origin];
     if (Array.isArray(rutasConocidas) && rutasConocidas.some(coincideRutaConocida)) {
       registrarComprobacion(true);
-      return true; // ya confirmado antes: sin red
+      return { existe: true }; // ya confirmado antes: sin red
     }
     let hayLista = false, resultado = null;
     try {
@@ -2429,7 +2475,7 @@
       } catch (e) { resultado = null; }
     }
     registrarComprobacion(resultado);
-    return resultado;
+    return { existe: resultado };
   }
 
   async function registrarDesdeFuente(url, f) {
@@ -3762,7 +3808,7 @@
       case "GET_CAPITULOS": { const i=await infoCapitulos(msg.slug); return {ok:true,max:i?.max??null,emision:i?.emision??null,error:i?.error??null}; }
       case "REGISTER_ANIME": return {ok:true,...await conLista(msg.listaId,()=>registrarAnime(msg.url))};
       case "RESOLVER_SECUELA": return {ok:true,...await conLista(msg.listaId,()=>resolverSecuela(msg))};
-      case "CAP_EXISTE": return {ok:true,existe:await capituloSiguienteExiste(msg)};
+      case "CAP_EXISTE": { const r=await capituloSiguienteExiste(msg); return {ok:true,existe:r.existe,...(r.url?{url:r.url}:{})}; }
       case "GET_FUENTES": return {ok:true,fuentes:leerFuentesConDiagnostico()};
       case "IMPORTAR_FUENTES": return {ok:true,total:importarFuentes(msg.texto)};
       case "ACTUALIZAR_FUENTE": actualizarFuente(msg.id,msg); return {ok:true};

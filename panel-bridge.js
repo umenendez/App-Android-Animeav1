@@ -125,7 +125,7 @@
   // que también reciba tema/acento/variables --ab-* sin tocar su código.
   if (!window.AnimeBibliotecaPrefs) {
     const guion = document.createElement('script');
-    guion.src = 'theme.js?v=190';
+    guion.src = 'theme.js?v=191';
     guion.addEventListener('load', () => engancharPrefs());
     (document.head || document.documentElement).append(guion);
   }

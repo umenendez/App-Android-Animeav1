@@ -241,9 +241,9 @@
   const srcDe = (i) => {
     if (i === 1) {
       const q = paramsAnime(params).toString();
-      return 'anime.html?v=190' + (q ? '&' + q : '');
+      return 'anime.html?v=191' + (q ? '&' + q : '');
     }
-    if (i === 2 && params.has('continue') && !params.get('url')) return 'biblioteca.html?v=190&continue=1';
+    if (i === 2 && params.has('continue') && !params.get('url')) return 'biblioteca.html?v=191&continue=1';
     return frames[i].dataset.src;
   };
   function cargarPanel(i, forzar = false) {
@@ -1327,7 +1327,7 @@
       if (document.visibilityState === 'visible') revisarActualizacion();
     });
     addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js?v=190').then((reg) => {
+      navigator.serviceWorker.register('./sw.js?v=191').then((reg) => {
         registro = reg;
         if (reg.waiting && navigator.serviceWorker.controller) mostrarAviso();
         reg.addEventListener('updatefound', () => {
