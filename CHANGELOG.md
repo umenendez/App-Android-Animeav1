@@ -1,5 +1,17 @@
 # Cambios
 
+## 1.7.5 — diciembre de 2026
+
+Solo textos de Descubrir, sin tocar datos, formatos ni Worker:
+cuando una fuente es de populares o un listado cualquiera (como
+«Manhwaweb populares»), la app ya no dice «novedades» ni «últimas
+novedades» en la cabecera, la carga, el final del listado, los
+avisos del asistente de fuentes ni los errores; usa el nombre de
+la fuente y «series». Las fuentes de novedades de verdad
+(AnimeAV1 y Manhwaweb) siguen igual donde el texto es específico.
+Versión visible 1.7.5, archivos versionados `?v=175` y caché
+`anime-biblioteca-v20`. **No hace falta redesplegar el Worker.**
+
 ## 1.7.4 — diciembre de 2026
 
 Los filtros de Biblioteca se ven como los del panel Anime. Sin

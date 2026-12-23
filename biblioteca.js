@@ -1,6 +1,6 @@
 // Biblioteca Drive v2 — lector PWA de PDFs desde Google Drive y del dispositivo.
 // Sin build: se sube tal cual a GitHub Pages junto al resto de archivos.
-import * as pdfjsLib from './pdf.min.js?v=174';
+import * as pdfjsLib from './pdf.min.js?v=175';
 import {
   BIG_PDF_BYTES, backoffDelay, cleanCoverName, cleanPdfName, coverSearchDue,
   dbForSync, diffLocalImport, emptyDb, esc, findOrphans, fmtBytes,
@@ -10,10 +10,10 @@ import {
   pruneTombstones, quotaCheck,
   relinkManifest, sanitizeDb, sanitizeLib, shortcutMatches, spread,
   stampCfg, stampPatch, validateBackup,
-} from './utils.js?v=174';
+} from './utils.js?v=175';
 
 const VERSION = '2.2.0';
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js?v=174', import.meta.url).href;
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js?v=175', import.meta.url).href;
 // Recursos de pdf.js que solo hacen falta en algunos PDFs (CJK, fuentes
 // estándar, decodificadores). Si no hay red, pdf.js sigue con lo demás.
 const PDFJS_RES = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/';

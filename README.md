@@ -1,4 +1,4 @@
-# AnimeAV1 Biblioteca 1.7.4
+# AnimeAV1 Biblioteca 1.7.5
 
 Una sola PWA instalable con tres paneles, en este orden al deslizar:
 
@@ -117,7 +117,7 @@ cuentas (Sheets, D1, Drive), no en los archivos de la app:
 2. Sube los archivos nuevos **al mismo sitio** (mismo repositorio/ruta).
    No borres los datos del sitio en el navegador.
 3. Abre la app: el service worker detecta la versión nueva y ofrece
-   «Recargar». La caché de la app pasa a `anime-biblioteca-v19`; las
+   «Recargar». La caché de la app pasa a `anime-biblioteca-v20`; las
    cachés de portadas y tus datos locales no se tocan.
 4. Comprueba lista, biblioteca y personalización. Si algo se ve raro,
    recarga una vez más (puede quedar un panel con la versión anterior
@@ -163,8 +163,8 @@ consultas públicas; Sheets/Drive/D1/push solo si los activas.
 - `biblioteca.html/css/js`, `utils.js`, `pdf.min.js`, `pdf.worker.min.js`
   — Biblioteca (Pdf Reader).
 - `panel-bridge.js` — gesto de borde y mensajes entre paneles.
-- `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v19).
-- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.7.4
+- `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v20).
+- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.7.5
   **no exige redesplegarlo**: es compatible con el Worker v1.3.1 ya
   redesplegado (el arreglo va solo en la PWA). Si aún no redesplegaste
   el de la v1.3.1, hazlo para que la pestaña Manhwaweb funcione; tus

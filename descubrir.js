@@ -618,8 +618,8 @@
       esFicha: true,
       sugerencia: x.origin + padre,
       aviso: esCapitulo
-        ? 'Esa dirección parece un capítulo concreto, no la página de novedades.'
-        : 'Esa dirección parece la ficha de una serie, no la página de novedades.',
+        ? 'Esa dirección parece un capítulo concreto, no la página de la fuente.'
+        : 'Esa dirección parece la ficha de una serie, no la página de la fuente.',
     };
   }
   function sugerirNombreFuente(url, tituloPagina = '') {
@@ -846,7 +846,7 @@
   // Pasos del tour: solo seleccionar. «saltable» = se puede omitir.
   const PASOS_TOUR = [
     { id: 'tarjeta', titulo: '¿Cuáles son las series?', saltable: false,
-      texto: 'Toca el conjunto que sean las novedades y pulsa «Seguir». Si no encaja ninguno, toca una tarjeta en la página de abajo.' },
+      texto: 'Toca el conjunto de series que quieres seguir y pulsa «Seguir». Si no encaja ninguno, toca una tarjeta en la página de abajo.' },
     { id: 'titulo', titulo: '¿Dónde está el título?', saltable: false,
       texto: 'Toca el nombre de la serie en esta tarjeta, o el número que lo marca, y pulsa «Seguir».' },
     { id: 'portada', titulo: '¿Dónde está la portada?', saltable: true,
@@ -854,9 +854,9 @@
     { id: 'capitulo', titulo: '¿Dónde está el capítulo?', saltable: true,
       texto: 'Toca donde pone el capítulo o episodio y pulsa «Seguir». Si no se muestra, salta este paso.' },
     { id: 'enlace', titulo: 'Confirma el enlace', saltable: false,
-      texto: 'Este es el enlace que se abrirá al tocar la novedad. Si lleva a otro sitio, toca el enlace correcto.' },
+      texto: 'Este es el enlace que se abrirá al tocar la tarjeta. Si lleva a otro sitio, toca el enlace correcto.' },
     { id: 'siguiente', titulo: '¿Hay botón para ver más antiguas?', saltable: true,
-      texto: 'Si lo hay, tócalo, pulsa «Seguir» y Descubrir seguirá cargando novedades al bajar. Si no, salta.' },
+      texto: 'Si lo hay, tócalo, pulsa «Seguir» y Descubrir seguirá cargando más al bajar. Si no, salta.' },
   ];
   // Clase con pinta de hash o generada: no sobrevivirá a un cambio de
   // la web, así que no entra en los selectores del tour.
@@ -907,9 +907,9 @@
   function avisosPreviaTour(items) {
     const r = resumenPruebaFuente(items);
     const avisos = [];
-    if (!r.total) avisos.push('No se detecta ninguna novedad con lo que has tocado.');
+    if (!r.total) avisos.push('No se detecta ninguna serie con lo que has tocado.');
     else if (r.total <= 2) avisos.push('Solo se detectan ' + r.total
-      + ' novedades: quizá tocaste algo que no son las novedades.');
+      + ' series: quizá tocaste algo que no es el listado.');
     if (r.total && r.titulosVacios > r.total / 2) {
       avisos.push('El título sale vacío en la mayoría: vuelve a tocar el título.');
     }
@@ -918,7 +918,7 @@
     if (r.total >= 4 && r.sinCapitulo > r.total / 2 && r.sinCapitulo < r.total) {
       avisos.push('El capítulo no se detecta en la mayoría: tócalo de nuevo o sáltalo si la página no lo muestra.');
     }
-    if (r.duplicados) avisos.push('Hay ' + r.duplicados + ' novedades duplicadas.');
+    if (r.duplicados) avisos.push('Hay ' + r.duplicados + ' series duplicadas.');
     return avisos;
   }
   // --- v1.7.1: el tour no se rinde con SPA ni con las fuentes de serie ---
@@ -1589,24 +1589,24 @@
     btn.setAttribute('aria-busy', String(!!e.cargandoMas));
     if (e.cargandoMas) {
       btn.textContent = 'Cargando más…';
-      txt.textContent = `Cargando más novedades de ${fuente.nombre}…`;
+      txt.textContent = `Cargando más de ${fuente.nombre}…`;
     } else if (e.errorMas) {
       btn.textContent = 'Reintentar';
       txt.textContent = e.errorMas;
     } else if (e.fin) {
       btn.hidden = true;
       txt.textContent = e.finMotivo
-        || `Has llegado al final de las novedades de ${fuente.nombre}.`;
+        || `Has llegado al final de ${fuente.nombre}.`;
       return;
     } else if (!puedeCargarMas(fuente, e)) {
       btn.hidden = true;
       txt.textContent = fuente.manual
-        ? 'Esta fuente no ofrece más páginas de novedades.'
-        : `Has llegado al final de las novedades de ${fuente.nombre}.`;
+        ? 'Esta fuente no ofrece más páginas.'
+        : `Has llegado al final de ${fuente.nombre}.`;
       return;
     } else {
       btn.textContent = 'Cargar más';
-      txt.textContent = `${itemsActuales.length} novedades cargadas. Baja para seguir viendo más.`;
+      txt.textContent = `${itemsActuales.length} series cargadas. Baja para seguir viendo más.`;
     }
     btn.hidden = false;
   }
@@ -1651,11 +1651,11 @@
       e.items = cache.items; e.pagina = 1; e.fin = false; e.finMotivo = '';
       e.primeraPagina = cache.items.length;
       pintarItems();
-      estado(`Últimas novedades de ${fuente.nombre} guardadas el ${fechaCorta(cache.ts)}; actualizando…`);
+      estado(`${fuente.nombre}: lo guardado el ${fechaCorta(cache.ts)}; actualizando…`);
     } else if (!cache && !itemsActuales.length) {
       itemsActuales = [];
       pintarEsqueletos();
-      estado(`Cargando últimas novedades de ${fuente.nombre}…`);
+      estado(`Cargando ${fuente.nombre}…`);
     }
     pintarCargarMas();
     try {
@@ -1665,8 +1665,8 @@
       const { items, siguienteUrl, hayMas } = parsearPaginaFuente(html, fuente, url1);
       if (!items.length) {
         const err = new Error(fuente.manual
-          ? 'La receta no detectó ninguna novedad en esa página. Revisa los selectores con «Probar».'
-          : `${fuente.nombre} no devolvió novedades reconocibles; puede haber cambiado su página.`);
+          ? 'La receta no detectó ninguna serie en esa página. Revisa los selectores con «Probar».'
+          : `${fuente.nombre} no devolvió series reconocibles; puede haber cambiado su página.`);
         err.code = 'SIN_ITEMS';
         throw err;
       }
@@ -1676,7 +1676,7 @@
         items: fusion.items, pagina: 1, siguienteUrl,
         fin: hayMas === false,
         finMotivo: hayMas === false
-          ? `Has llegado al final de las novedades de ${fuente.nombre}.` : '',
+          ? `Has llegado al final de ${fuente.nombre}.` : '',
         errorMas: '', estrategia: 0,
         visitadas: new Set([url1]), scrollY: 0, ts: Date.now(),
         primeraPagina: fusion.items.length,
@@ -1687,7 +1687,7 @@
         ts: Date.now(), huella: huellaFuente(fuente), items: fusion.items,
       };
       try { localStorage.setItem(CLAVE_CACHE, JSON.stringify(cacheNovedades)); } catch (err) {}
-      estado(`Últimas novedades de ${fuente.nombre} · actualizado ${fechaCorta(Date.now())}.`);
+      estado(`${fuente.nombre} · actualizado ${fechaCorta(Date.now())}.`);
       pintarItems();
       pintarCargarMas();
       guardarCacheReconocidos();
@@ -1753,8 +1753,8 @@
         if (!url || e.visitadas.has(url)) {
           e.fin = true;
           e.finMotivo = fuente.manual
-            ? 'Esta fuente no ofrece más páginas de novedades.'
-            : `Has llegado al final de las novedades de ${fuente.nombre}.`;
+            ? 'Esta fuente no ofrece más páginas.'
+            : `Has llegado al final de ${fuente.nombre}.`;
           break;
         }
         let html;
@@ -1795,11 +1795,11 @@
           e.ts = Date.now();
           if (fusion.limitado) {
             e.fin = true;
-            e.finMotivo = `Ya hay ${MAX_ITEMS_DESCUBRIR} novedades cargadas de ${fuente.nombre}; `
+            e.finMotivo = `Ya hay ${MAX_ITEMS_DESCUBRIR} series cargadas de ${fuente.nombre}; `
               + 'recarga para empezar de nuevo y cuidar la memoria.';
           } else if (!pagina.items.length || pagina.hayMas === false) {
             e.fin = true;
-            e.finMotivo = `Has llegado al final de las novedades de ${fuente.nombre}.`;
+            e.finMotivo = `Has llegado al final de ${fuente.nombre}.`;
           }
           pintarAnadidos(fusion.items.slice(desde));
           guardarCacheReconocidos();
@@ -1818,7 +1818,7 @@
           ? 'Manhwaweb solo publica las últimas novedades en una tanda; '
             + 'no hay página siguiente. Para seguir explorando, añade '
             + 'su biblioteca como fuente.'
-          : `Has llegado al final de las novedades de ${fuente.nombre}.`;
+          : `Has llegado al final de ${fuente.nombre}.`;
         break;
       }
       return { ok: true };
@@ -1996,7 +1996,7 @@
     pintarSeq++;
     porId.clear();
     $('titFuente').textContent = fuenteActiva()
-      ? 'Últimas novedades · ' + fuenteActiva().nombre : 'Últimas novedades';
+      ? fuenteActiva().nombre : 'Descubrir';
     caja.innerHTML = Array.from({ length: n }, () =>
       '<article class="tarjeta esqueleto" aria-hidden="true">'
       + '<div class="portada"></div><div class="info">'
@@ -2013,7 +2013,7 @@
     const visibles = itemsActuales.filter((it) => !q
       || normFuerte(it.titulo).includes(q) || normFuerte(it.capitulo).includes(q));
     $('titFuente').textContent = fuenteActiva()
-      ? 'Últimas novedades · ' + fuenteActiva().nombre : 'Últimas novedades';
+      ? fuenteActiva().nombre : 'Descubrir';
     if (!visibles.length) {
       if (!fuenteActiva()) {
         caja.innerHTML = `<div class="vacio vacio-fuentes">
@@ -2032,7 +2032,7 @@
       }
       caja.innerHTML = `<p class="vacio">${itemsActuales.length
         ? 'Nada coincide con ese filtro en esta fuente.'
-        : 'Todavía no hay novedades cargadas de esta fuente.'}</p>`;
+        : 'Todavía no hay series cargadas de esta fuente.'}</p>`;
       pintarCargarMas();
       return;
     }
@@ -2303,7 +2303,7 @@
   function eliminarFuente(fuente) {
     if (!fuente) return;
     if (!confirm(`¿Eliminar la fuente «${fuente.nombre}» de Descubrir?\n\n`
-      + 'No se toca tu lista ni tu biblioteca; solo se quita su pestaña y su caché de novedades.')) return;
+      + 'No se toca tu lista ni tu biblioteca; solo se quita su pestaña y su caché.')) return;
     const antes = JSON.parse(JSON.stringify(estadoFuentes));
     const cacheAntes = cacheNovedades[fuente.id]
       ? JSON.parse(JSON.stringify(cacheNovedades[fuente.id])) : null;
@@ -2479,7 +2479,7 @@
     caja.hidden = !aviso.aviso;
     if (!aviso.aviso) return;
     caja.append(document.createTextNode(
-      aviso.aviso + ' Suele funcionar mejor la página de novedades.'));
+      aviso.aviso + ' Suele funcionar mejor la página del listado.'));
     if (aviso.sugerencia) {
       const b = document.createElement('button');
       b.type = 'button';
@@ -2634,7 +2634,7 @@
       const nombre = document.createElement('span');
       nombre.textContent = c.nombre + (i === candidatoElegido ? ' ✓' : '');
       const cuenta = document.createElement('span');
-      cuenta.textContent = c.items.length + ' novedades';
+      cuenta.textContent = c.items.length + ' series';
       cab.append(nombre, cuenta);
       const detalle = document.createElement('span');
       detalle.className = 'candidato-detalle';
@@ -2804,11 +2804,11 @@
     const cuerpoVista = docAnalizado?.body;
     if (!cuerpoVista || !textoLimpio(cuerpoVista.textContent)) {
       const motivos = {
-        vacia: 'Esa página llega vacía sin JavaScript (es una app web) y no he encontrado novedades detectables en lo que devuelve.',
-        json: 'Esa dirección devuelve datos JSON, pero sin novedades reconocibles.',
+        vacia: 'Esa página llega vacía sin JavaScript (es una app web) y no he encontrado series detectables en lo que devuelve.',
+        json: 'Esa dirección devuelve datos JSON, pero sin series reconocibles.',
         feed: 'Eso es un feed RSS/Atom, pero sin entradas reconocibles.',
-        bloqueada: 'Esa página parece bloqueada o pide una comprobación anti-robots, así que no llegan sus novedades.',
-        html: 'En esa página no se ven tarjetas de novedades seleccionables.',
+        bloqueada: 'Esa página parece bloqueada o pide una comprobación anti-robots, así que no llega su contenido.',
+        html: 'En esa página no se ven tarjetas de series seleccionables.',
       };
       $('tourSinPagina').hidden = false;
       $('tourSinPaginaTexto').textContent = (motivos[clase] || motivos.html)
@@ -2975,7 +2975,7 @@
     $('recetaItem').value = selector || '';
     const items = itemsConRecetaActual();
     tourEntendido.tarjeta = `${grupo.length} tarjetas como esta`
-      + (items.length ? ` · ${items.length} novedades detectadas` : '');
+      + (items.length ? ` · ${items.length} series detectadas` : '');
     resaltarTour();
     refrescarPreviaAsistente();
     return items;
@@ -3262,7 +3262,7 @@
     if (paso.id === 'tarjeta') {
       if (enZonaProhibida(original)) {
         const sugerido = candidatosFuente[0]?.elementos || [];
-        avisoTour('Eso parece un menú, un comentario o una zona que no es de novedades. '
+        avisoTour('Eso parece un menú, un comentario o una zona que no es el listado. '
           + (sugerido.length
             ? 'Te he marcado con borde discontinuo la zona de novedades que he detectado: toca una de esas tarjetas.'
             : 'Busca la zona con las tarjetas de series y toca una.'), sugerido);
@@ -3351,7 +3351,7 @@
       tourGrupo = grupo;
       const items = itemsConRecetaActual();
       tourEntendido.tarjeta = `${grupo.length} tarjetas como esta`
-        + (items.length ? ` · ${items.length} novedades detectadas` : '');
+        + (items.length ? ` · ${items.length} series detectadas` : '');
       for (const campo of ['titulo', 'portada', 'capitulo', 'enlace']) {
         const selCampo = $(RECETA_POR_PASO[campo]).value.trim();
         if (!selCampo) { delete tourEntendido[campo]; continue; }

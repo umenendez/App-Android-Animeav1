@@ -6,18 +6,18 @@
 // ~1,4 MB; es el coste de que Biblioteca abra y lea sin conexión). La
 // precarga es atómica (v1.7.3): todo o nada, con URLs versionadas
 // (?v=NNN) para que un CDN a medias no mezcle piezas de dos versiones.
-const CACHE = 'anime-biblioteca-v19'; // 1.7.4
+const CACHE = 'anime-biblioteca-v20'; // 1.7.5
 const COVER_CACHE = 'anime-covers-v3'; // se conserva: portadas ya guardadas
 const COVER_CACHE_LECTOR = 'lector-covers-v1';
 const COVER_META = 'anime-covers-meta-v1';
 const MW = /(^|\.)img\d+mw\.xyz$/i; // imágenes de capítulos: nunca se cachean
 const PRECACHE = [
-  './index.html?v=174', './shell.css?v=174', './shell.js?v=174', './theme.js?v=174',
-  './descubrir.html?v=174', './descubrir.css?v=174', './descubrir.js?v=174', './panel-bridge.js?v=174',
-  './anime.html?v=174', './config.js?v=174', './pwa-api.js?v=174', './popup.js?v=174',
-  './biblioteca.html?v=174', './biblioteca.css?v=174', './biblioteca.js?v=174', './utils.js?v=174',
-  './pdf.min.js?v=174', './pdf.worker.min.js?v=174',
-  './manifest.webmanifest?v=174', './privacy.html?v=174',
+  './index.html?v=175', './shell.css?v=175', './shell.js?v=175', './theme.js?v=175',
+  './descubrir.html?v=175', './descubrir.css?v=175', './descubrir.js?v=175', './panel-bridge.js?v=175',
+  './anime.html?v=175', './config.js?v=175', './pwa-api.js?v=175', './popup.js?v=175',
+  './biblioteca.html?v=175', './biblioteca.css?v=175', './biblioteca.js?v=175', './utils.js?v=175',
+  './pdf.min.js?v=175', './pdf.worker.min.js?v=175',
+  './manifest.webmanifest?v=175', './privacy.html?v=175',
   './icon.svg', './icon-192.png', './icon-512.png', './icon-maskable-512.png',
   './apple-touch-icon.png', './icon48.png', './icon192.png',
 ];
@@ -178,7 +178,7 @@ async function servirPropio(request, url, ruta, event) {
   const clave = claveCache(url);
   let guardada = await cache.match(clave);
   if (!guardada && (ruta === '' || ruta === 'index.html')) {
-    guardada = await cache.match('./index.html?v=174');
+    guardada = await cache.match('./index.html?v=175');
   }
   // Assets versionados (?v=NNN) y precargados: caché primero siempre.
   // La red primero por archivo con timeout permitía mezclar piezas de
@@ -210,7 +210,7 @@ async function respaldoNavegacion(request, ruta, cache) {
   // propio HTML guardado, nunca el index (evita carcasa dentro de carcasa).
   if (request.mode === 'navigate') {
     if (ruta === '' || ruta === 'index.html') {
-      const principal = await cache.match('./index.html?v=174') || await cache.match('./');
+      const principal = await cache.match('./index.html?v=175') || await cache.match('./');
       if (principal) return principal;
     } else if (PERMITIDOS.has(ruta)) {
       const propia = await cache.match(claveCache(new URL(request.url)));
