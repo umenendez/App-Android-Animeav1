@@ -11,6 +11,7 @@
 //    anime-lista/anime-anadida {id, serie?} (solo Descubrir; se encolan
 //    hasta anime-listo), anime-respuesta {id, res} (solo Anime),
 //    install-pedir (solo Biblioteca), tema {tema},
+//    descubrir-nuevos {total} (solo Descubrir; badge en pestaña/indicador),
 //    abrir-personalizacion (cualquier panel), personalizacion {prefs}
 //    (propuesta validada por theme.js antes de guardar/difundir).
 //  carcasa -> panel: anime-lista/anime-anadida/anime-respuesta reenviados,
@@ -68,18 +69,56 @@
     return p;
   }
   const ESTADOS = new Set(['-', '✔', '✖', '📉', '@']);
+  // v1.9.0: Descubrir puede enviar el estado con nombre; se traduce al
+  // símbolo que usa Anime. El capítulo conocido viaja como campo tolerante.
+  const ESTADO_POR_NOMBRE = {
+    '-': '-', '✔': '✔', '✖': '✖', '📉': '📉', '@': '@',
+    viendo: '-', leyendo: '-', visto: '✔', vista: '✔', terminada: '✔', terminado: '✔',
+    completada: '✔', completado: '✔',
+    'sin ver': '✖', 'no visto': '✖', 'no vista': '✖',
+    dropeado: '📉', dropeada: '📉', abandonada: '📉', abandonado: '📉',
+    pausada: '📉', pausado: '📉',
+    'por ver': '@', pendiente: '@', 'sin empezar': '@', planificado: '@',
+    watching: '-', current: '-', repeating: '-', completed: '✔',
+    dropped: '📉', planning: '@', unwatched: '✖',
+  };
   function sanitizarSerie(s) {
     if (!s || typeof s !== 'object' || Array.isArray(s)) return null;
     const title = texto(s.title, 300).trim();
     if (!title) return null;
+    const estadoNombre = [s.estado, s.state, s.estadoSerie]
+      .map((v) => (typeof v === 'string'
+        ? ESTADO_POR_NOMBRE[v.trim().toLowerCase()] : undefined))
+      .find((v) => v !== undefined);
     const serie = {
       title,
       url: urlSegura(s.url),
-      status: ESTADOS.has(s.status) ? s.status : '@',
+      status: estadoNombre || (ESTADOS.has(s.status) ? s.status : '@'),
       genre: texto(s.genre, 500),
       score: texto(s.score, 10),
       cover: urlSegura(s.cover),
     };
+    if (estadoNombre) serie.estado = estadoNombre;
+    const ultimoUrl = urlSegura(s.ultimoCapituloUrl || s.lastEpisodeUrl);
+    if (ultimoUrl) {
+      serie.ultimoCapituloUrl = ultimoUrl;
+      serie.lastEpisodeUrl = ultimoUrl;
+    }
+    const capitulo = [s.ultimoCapitulo, s.capitulo, s.chapter, s.episode,
+      s.episodio, s.progreso, s.progress]
+      .find((v) => (esNum(v) && v >= 0 && v <= 100000)
+        || (typeof v === 'string' && v.trim() && v.length <= 40));
+    if (capitulo !== undefined) {
+      serie.ultimoCapitulo = capitulo;
+      serie.capitulo = capitulo;
+      serie.capituloInicial = capitulo;
+    }
+    if (esNum(s.ultimoCapituloConocido) && s.ultimoCapituloConocido >= 0) {
+      serie.ultimoCapituloConocido = s.ultimoCapituloConocido;
+    }
+    if (typeof s.estadoNombre === 'string' && s.estadoNombre.trim()) {
+      serie.estadoNombre = texto(s.estadoNombre, 30);
+    }
     if (Number.isInteger(s.anilistId) && s.anilistId > 0) serie.anilistId = s.anilistId;
     if (s.tipo === 'ANIME' || s.tipo === 'MANGA') serie.tipo = s.tipo;
     if (typeof s.format === 'string' && /^[A-Z_]{2,12}$/.test(s.format)) serie.format = s.format;
@@ -115,6 +154,13 @@
           isGroup: a.isGroup === true,
           group: texto(a.group, 300),
           anilistId: Number.isInteger(a.anilistId) ? a.anilistId : undefined,
+          // Tipo/formato y progreso: Descubrir los usa para reconocer sin
+          // adivinar; no deben perderse al pasar por la carcasa.
+          tipo: (a.tipo === 'ANIME' || a.tipo === 'MANGA') ? a.tipo : undefined,
+          format: (typeof a.format === 'string' && /^[A-Z_]{2,12}$/.test(a.format))
+            ? a.format : undefined,
+          lastEpisodeUrl: urlSegura(a.lastEpisodeUrl),
+          capitulo: esNum(a.capitulo) ? a.capitulo : undefined,
         }));
     }
     return out;
@@ -141,8 +187,27 @@
   const anuncioPanel = document.getElementById('anuncioPanel');
   let indicadorTimer = 0;
   const estadoUI = NOMBRES.map(() => ({ dialogo: false, escribiendo: false }));
+  // v1.9.0: lector modal de Biblioteca abierto: sin indicador ni botones
+  // flotantes encima y sin swipe de paneles hasta cerrarlo.
+  let lectorAbierto = false;
   function pintarIndicador() {
     indItems.forEach((el, j) => el?.classList.toggle('activo', j === actual));
+  }
+  // v1.9.0: contador de novedades de Descubrir en pestaña e indicador.
+  // Lo informa Descubrir por postMessage; si el aviso está desactivado en
+  // ⚙, no se pinta aunque llegue.
+  const NOMBRES_VISIBLES = ['Descubrir', 'Anime', 'Biblioteca'];
+  let nuevosDescubrir = 0;
+  function pintarBadgeDescubrir() {
+    const total = prefs?.descubrir?.avisosNuevos === false ? 0 : nuevosDescubrir;
+    for (const id of ['badgeDescubrir', 'badgeIndicador']) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      el.hidden = !(total > 0);
+      el.textContent = total > 99 ? '99+' : String(total);
+    }
+    tabs[0]?.setAttribute('aria-label',
+      total > 0 ? `Descubrir, ${total} novedades desde tu última visita` : 'Descubrir');
   }
   function ocultarIndicador() {
     clearTimeout(indicadorTimer);
@@ -155,6 +220,7 @@
     if (!indicador || prefs?.pestanas !== 'indicador') return;
     const dialogo = document.getElementById('personalizacion');
     if (dialogo?.open || document.visibilityState === 'hidden') return;
+    if (lectorAbierto && actual === 2) return;
     if (estadoUI[actual]?.dialogo || estadoUI[actual]?.escribiendo) return;
     pintarIndicador();
     indicador.classList.add('visible');
@@ -175,9 +241,9 @@
   const srcDe = (i) => {
     if (i === 1) {
       const q = paramsAnime(params).toString();
-      return 'anime.html?v=180' + (q ? '&' + q : '');
+      return 'anime.html?v=190' + (q ? '&' + q : '');
     }
-    if (i === 2 && params.has('continue') && !params.get('url')) return 'biblioteca.html?v=180&continue=1';
+    if (i === 2 && params.has('continue') && !params.get('url')) return 'biblioteca.html?v=190&continue=1';
     return frames[i].dataset.src;
   };
   function cargarPanel(i, forzar = false) {
@@ -190,10 +256,10 @@
     if (aviso) {
       aviso.hidden = false;
       if (boton) boton.hidden = true;
-      if (textoAviso) textoAviso.textContent = 'Cargando ' + tabs[i].textContent + '…';
+      if (textoAviso) textoAviso.textContent = 'Cargando ' + NOMBRES_VISIBLES[i] + '…';
       clearTimeout(aviso._timer);
       aviso._timer = setTimeout(() => {
-        if (textoAviso) textoAviso.textContent = tabs[i].textContent + ' tarda mucho en cargar.';
+        if (textoAviso) textoAviso.textContent = NOMBRES_VISIBLES[i] + ' tarda mucho en cargar.';
         if (boton) boton.hidden = false;
       }, 25000);
       f.addEventListener('load', () => {
@@ -327,7 +393,7 @@
     pintarInk();
     pintarIndicador();
     if (anterior !== actual && anuncioPanel) {
-      anuncioPanel.textContent = 'Menú ' + tabs[actual].textContent;
+      anuncioPanel.textContent = 'Menú ' + NOMBRES_VISIBLES[actual];
     }
     if (mostrar || anterior !== actual) mostrarIndicador();
     aplicarInert(inmediato);
@@ -492,6 +558,13 @@
     document.body.classList.toggle('pestanas-ocultas', prefs.pestanas === 'ocultas');
     document.body.classList.toggle('pestanas-indicador', prefs.pestanas === 'indicador');
     if (prefs.pestanas !== 'indicador') ocultarIndicador();
+    // Descubrir lee esta clave simple para decidir si marca lo nuevo;
+    // la preferencia de ⚙ es la fuente de verdad y se refleja aquí.
+    try {
+      localStorage.setItem('descubrirAvisarNuevos',
+        prefs.descubrir?.avisosNuevos === false ? '0' : '1');
+    } catch (e) {}
+    pintarBadgeDescubrir();
     document.body.classList.toggle('anim-fundido', prefs.animacion === 'fundido');
     document.body.classList.toggle('anim-ninguna', prefs.animacion === 'ninguna');
     // Orden visual sin mover iframes: flex order en el track y pestañas
@@ -506,7 +579,8 @@
     document.getElementById('btnSiguiente').hidden = !botones;
     document.getElementById('btnAnteriorFlotante').hidden = !botones;
     document.getElementById('btnSiguienteFlotante').hidden = !botones;
-    document.getElementById('flotantes').hidden = !['ocultas', 'indicador'].includes(prefs.pestanas);
+    document.getElementById('flotantes').hidden = lectorAbierto
+      || !['ocultas', 'indicador'].includes(prefs.pestanas);
     if (navegar) ir(actual, { inmediato: true }); // recolocar sin cambiar de panel
     sincronizarDialogo();
     frames.forEach((f, i) => enviarPrefsA(i));
@@ -736,6 +810,7 @@
     pintarLista($p('persOrdenPaneles'), prefs.orden.map((id) => ({ id })), NOMBRES_PANEL,
       (copia) => guardarPrefs({ ...prefs, orden: copia.map((x) => x.id) }));
     $p('persFuenteInicial').value = ['animeav1', 'manhwaweb'].includes(prefs.descubrir.fuente) ? prefs.descubrir.fuente : 'animeav1';
+    $p('persDescubrirAvisosNuevos').checked = prefs.descubrir.avisosNuevos !== false;
     pintarLista($p('persAcciones'), prefs.accionesRapidas, NOMBRES_ACCION,
       (copia) => guardarPrefs({ ...prefs, accionesRapidas: copia }));
     const pa = prefs.paneles.anime;
@@ -816,7 +891,10 @@
     alMoverRango(id, (v) => guardarPrefs({ ...prefs, portadas: { ...prefs.portadas, [k]: v } }));
   });
   alMoverRango('persRadio', (v) => guardarPrefs({ ...prefs, tarjetas: { ...prefs.tarjetas, radio: v } }));
-  alCambiar('persFuenteInicial', (el) => guardarPrefs({ ...prefs, descubrir: { fuente: el.value } }));
+  alCambiar('persFuenteInicial', (el) => guardarPrefs({ ...prefs, descubrir: { ...prefs.descubrir, fuente: el.value } }));
+  alCambiar('persDescubrirAvisosNuevos', (el) => guardarPrefs({
+    ...prefs, descubrir: { ...prefs.descubrir, avisosNuevos: el.checked },
+  }));
   alCambiar('persSombra', (el) => guardarPrefs({ ...prefs, tarjetas: { ...prefs.tarjetas, sombra: el.checked } }));
   alCambiar('persBorde', (el) => guardarPrefs({ ...prefs, tarjetas: { ...prefs.tarjetas, borde: el.checked } }));
   [['persMenuContextual', 'contextual'], ['persMenuAnadir', 'anadir'],
@@ -1062,7 +1140,21 @@
     if (!m || typeof m !== 'object' || m.source !== 'anime-biblioteca') return;
     switch (m.type) {
       case 'drag-start':
-        if (i === actual) dragStart(NOMBRES[i]);
+        if (i === actual && !(lectorAbierto && i === 2)) dragStart(NOMBRES[i]);
+        break;
+      case 'lector-abierto':
+        if (i === 2) {
+          lectorAbierto = true;
+          ocultarIndicador();
+          document.getElementById('flotantes').hidden = true;
+        }
+        break;
+      case 'lector-cerrado':
+        if (i === 2) {
+          lectorAbierto = false;
+          document.getElementById('flotantes').hidden =
+            !['ocultas', 'indicador'].includes(prefs?.pestanas);
+        }
         break;
       case 'drag-move':
         if (drag && drag.origen === NOMBRES[i] && esNum(m.dx)) dragMove(m.dx);
@@ -1137,6 +1229,16 @@
           enviarA(0, { source: 'anime-biblioteca', type: 'anime-respuesta', id: m.id, res: sanitizarRespuesta(m.res) });
         }
         break;
+      case 'descubrir-nuevos':
+      case 'nuevos-descubrir':
+      case 'descubrir-badge': {
+        if (i !== 0) break;
+        const total = [m.total, m.nuevos, m.contador, m.count]
+          .find((v) => esNum(v) && v >= 0);
+        nuevosDescubrir = total === undefined ? 0 : Math.min(9999, Math.trunc(total));
+        pintarBadgeDescubrir();
+        break;
+      }
       case 'install-pedir':
         if (i === 2) pedirInstalacion();
         break;
@@ -1225,7 +1327,7 @@
       if (document.visibilityState === 'visible') revisarActualizacion();
     });
     addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js?v=180').then((reg) => {
+      navigator.serviceWorker.register('./sw.js?v=190').then((reg) => {
         registro = reg;
         if (reg.waiting && navigator.serviceWorker.controller) mostrarAviso();
         reg.addEventListener('updatefound', () => {

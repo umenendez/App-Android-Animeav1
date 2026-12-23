@@ -32,18 +32,56 @@
     return /^https?:\/\/[^\s]+$/i.test(s) ? s : '';
   };
   const ESTADOS = new Set(['-', '✔', '✖', '📉', '@']);
+  // v1.9.0: estado con nombre y último capítulo de Descubrir deben llegar
+  // a Anime (antes se descartaban aquí y todo entraba «Por ver»).
+  const ESTADO_POR_NOMBRE = {
+    '-': '-', '✔': '✔', '✖': '✖', '📉': '📉', '@': '@',
+    viendo: '-', leyendo: '-', visto: '✔', vista: '✔', terminada: '✔', terminado: '✔',
+    completada: '✔', completado: '✔',
+    'sin ver': '✖', 'no visto': '✖', 'no vista': '✖',
+    dropeado: '📉', dropeada: '📉', abandonada: '📉', abandonado: '📉',
+    pausada: '📉', pausado: '📉',
+    'por ver': '@', pendiente: '@', 'sin empezar': '@', planificado: '@',
+    watching: '-', current: '-', repeating: '-', completed: '✔',
+    dropped: '📉', planning: '@', unwatched: '✖',
+  };
   function sanitizarSerie(s) {
     if (!s || typeof s !== 'object' || Array.isArray(s)) return null;
     const title = texto(s.title, 300).trim();
     if (!title) return null;
+    const estadoNombre = [s.estado, s.state, s.estadoSerie]
+      .map((v) => (typeof v === 'string'
+        ? ESTADO_POR_NOMBRE[v.trim().toLowerCase()] : undefined))
+      .find((v) => v !== undefined);
     const serie = {
       title,
       url: urlSegura(s.url),
-      status: ESTADOS.has(s.status) ? s.status : '@',
+      status: estadoNombre || (ESTADOS.has(s.status) ? s.status : '@'),
       genre: texto(s.genre, 500),
       score: texto(s.score, 10),
       cover: urlSegura(s.cover),
     };
+    if (estadoNombre) serie.estado = estadoNombre;
+    const ultimoUrl = urlSegura(s.ultimoCapituloUrl || s.lastEpisodeUrl);
+    if (ultimoUrl) {
+      serie.ultimoCapituloUrl = ultimoUrl;
+      serie.lastEpisodeUrl = ultimoUrl;
+    }
+    const capitulo = [s.ultimoCapitulo, s.capitulo, s.chapter, s.episode,
+      s.episodio, s.progreso, s.progress]
+      .find((v) => (esNum(v) && v >= 0 && v <= 100000)
+        || (typeof v === 'string' && v.trim() && v.length <= 40));
+    if (capitulo !== undefined) {
+      serie.ultimoCapitulo = capitulo;
+      serie.capitulo = capitulo;
+      serie.capituloInicial = capitulo;
+    }
+    if (esNum(s.ultimoCapituloConocido) && s.ultimoCapituloConocido >= 0) {
+      serie.ultimoCapituloConocido = s.ultimoCapituloConocido;
+    }
+    if (typeof s.estadoNombre === 'string' && s.estadoNombre.trim()) {
+      serie.estadoNombre = texto(s.estadoNombre, 30);
+    }
     if (Number.isInteger(s.anilistId) && s.anilistId > 0) serie.anilistId = s.anilistId;
     if (s.tipo === 'ANIME' || s.tipo === 'MANGA') serie.tipo = s.tipo;
     if (typeof s.format === 'string' && /^[A-Z_]{2,12}$/.test(s.format)) serie.format = s.format;
@@ -87,7 +125,7 @@
   // que también reciba tema/acento/variables --ab-* sin tocar su código.
   if (!window.AnimeBibliotecaPrefs) {
     const guion = document.createElement('script');
-    guion.src = 'theme.js';
+    guion.src = 'theme.js?v=190';
     guion.addEventListener('load', () => engancharPrefs());
     (document.head || document.documentElement).append(guion);
   }
@@ -214,15 +252,19 @@
     // Sin touch-action pan-y el navegador se queda el gesto horizontal
     // para scroll y manda pointercancel: el swipe de panel nunca llega.
     // Las filas con scroll horizontal conservan pan-x.
-    const estiloGesto = document.createElement('style');
-    estiloGesto.textContent = 'html,body,body *{touch-action:pan-y pinch-zoom}'
-      + '.chips,.chips *,.atajos-listas,.atajos-listas *,.opciones-tabs,.opciones-tabs *,'
-      + '#filters,#filters *,.row2,.row2 *,input[type="range"]{touch-action:pan-x pan-y}'
-      + '#reader #stage,#reader #stage *{touch-action:none}'
-      + '#reader.sc #stage,#reader.sc #stage *{touch-action:pan-x pan-y}'
-      + 'html.ab-deslizando *,html.ab-deslizando *::before,html.ab-deslizando *::after'
-      + '{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}';
-    document.head.append(estiloGesto);
+    // En Descubrir la CSP (style-src 'self') bloquea este <style>: allí
+    // las mismas reglas viven en descubrir.css (v1.9.0).
+    if (panel !== 'descubrir') {
+      const estiloGesto = document.createElement('style');
+      estiloGesto.textContent = 'html,body,body *{touch-action:pan-y pinch-zoom}'
+        + '.chips,.chips *,.atajos-listas,.atajos-listas *,.opciones-tabs,.opciones-tabs *,'
+        + '#filters,#filters *,.row2,.row2 *,input[type="range"]{touch-action:pan-x pan-y}'
+        + '#reader #stage,#reader #stage *{touch-action:none}'
+        + '#reader.sc #stage,#reader.sc #stage *{touch-action:pan-x pan-y}'
+        + 'html.ab-deslizando *,html.ab-deslizando *::before,html.ab-deslizando *::after'
+        + '{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}';
+      document.head.append(estiloGesto);
+    }
     let gesto = null;
     // Bloqueo según dirección: se evalúa al activar el gesto, cuando ya se
     // sabe hacia dónde va y si el scroll horizontal aún tiene recorrido.

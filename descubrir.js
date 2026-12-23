@@ -529,13 +529,12 @@
       : t === 'manhwa' ? 'MANHWA'
       : (t === 'manga' || t === 'manhua') ? 'MANGA'
       : (fuente?.tipo || 'MANHWA');
-    const vistos = new Set(), items = [];
+    const indicePorUrl = new Map(), items = [];
     for (const n of lista) {
       if (!n || typeof n !== 'object') continue;
       const id = String(n.real_id ?? n.id_rel ?? n.id_manhwa ?? '').trim();
       if (!id || /[\s/?#]/.test(id)) continue;
       const url = 'https://manhwaweb.com/manhwa/' + encodeURIComponent(id);
-      if (vistos.has(url)) continue;
       const capCrudo = n.chapter ?? n.num_chapter ?? n._num_chapter;
       const capitulo = (typeof capCrudo === 'number' && Number.isFinite(capCrudo))
         ? String(capCrudo) : extraerCapitulo(String(capCrudo || ''), '');
@@ -547,7 +546,13 @@
       }, { ...(fuente || {}),
         tipo: tipoDe(String(n._tipo || n.tipo || '').toLowerCase()) });
       if (!item || (!esBiblioteca && !item.capitulo)) continue;
-      vistos.add(url);
+      // Misma ficha repetida en la tanda: manda el capítulo reciente.
+      if (indicePorUrl.has(url)) {
+        const i = indicePorUrl.get(url);
+        items[i] = itemMasReciente(items[i], item);
+        continue;
+      }
+      indicePorUrl.set(url, items.length);
       items.push(item);
       if (items.length >= 60) break;
     }
@@ -734,20 +739,317 @@
   }
   // Fusiona una página nueva tras lo ya cargado sin duplicados y con
   // tope de memoria. Devuelve también cuántos entraron de verdad.
+  // v1.9.0: si la misma ficha vuelve con un capítulo más reciente, la
+  // tarjeta se actualiza en su sitio (no se duplica ni se queda con el
+  // capítulo viejo); «actualizados» dice qué cambió para repintar.
   function fusionarItemsDescubrir(actuales, nuevos, max = MAX_ITEMS_DESCUBRIR) {
-    const base = Array.isArray(actuales) ? actuales : [];
-    const claves = new Set(base.map(claveItemFuente).filter(Boolean));
-    const items = [...base];
+    const items = [];
+    const indicePorClave = new Map();
     let anadidos = 0, duplicados = 0;
-    for (const item of (Array.isArray(nuevos) ? nuevos : [])) {
+    const actualizados = [];
+    const mete = (item, esNuevo) => {
       const clave = claveItemFuente(item);
-      if (!clave || claves.has(clave)) { duplicados++; continue; }
-      if (items.length >= max) break;
-      claves.add(clave);
+      if (!clave) { duplicados++; return; }
+      if (indicePorClave.has(clave)) {
+        duplicados++;
+        const i = indicePorClave.get(clave);
+        const antes = items[i];
+        const despues = itemMasReciente(antes, item);
+        if (despues !== antes) {
+          items[i] = despues;
+          if (esNuevo) actualizados.push({ antes, despues });
+        }
+        return;
+      }
+      if (items.length >= max) return;
+      indicePorClave.set(clave, items.length);
       items.push(item);
-      anadidos++;
+      if (esNuevo) anadidos++;
+    };
+    for (const item of (Array.isArray(actuales) ? actuales : [])) mete(item, false);
+    // La base ya traía duplicados (caché antigua): no cuentan como
+    // duplicados de esta página.
+    duplicados = 0;
+    for (const item of (Array.isArray(nuevos) ? nuevos : [])) {
+      if (items.length >= max && !indicePorClave.has(claveItemFuente(item))) break;
+      mete(item, true);
     }
-    return { items, anadidos, duplicados, limitado: items.length >= max };
+    return { items, anadidos, duplicados, actualizados,
+      limitado: items.length >= max };
+  }
+  // De dos tarjetas de la misma ficha, la del capítulo más reciente;
+  // si empatan, se completan portada/cuando que falten. Devuelve el
+  // objeto anterior tal cual si no hay nada que mejorar.
+  function itemMasReciente(antes, despues) {
+    const capAntes = numeroCapitulo(antes?.capitulo);
+    const capDespues = numeroCapitulo(despues?.capitulo);
+    if (capDespues !== null && (capAntes === null || capDespues > capAntes)) {
+      return {
+        ...antes, ...despues,
+        portada: despues.portada || antes.portada || '',
+        cuando: despues.cuando || antes.cuando || '',
+      };
+    }
+    if ((!antes?.portada && despues?.portada)
+      || (!antes?.cuando && despues?.cuando)) {
+      return {
+        ...antes,
+        portada: antes.portada || despues.portada || '',
+        cuando: antes.cuando || despues.cuando || '',
+      };
+    }
+    return antes;
+  }
+  // Deduplicar una tanda por ficha conservando el capítulo reciente y
+  // la posición de la primera aparición.
+  function deduplicarItemsDescubrir(items) {
+    return fusionarItemsDescubrir([], items).items;
+  }
+
+  // --- v1.9.0 bloque A: «Nuevo desde tu última visita» (puro) ---
+  // Identidad estable de una novedad: ficha normalizada + capítulo
+  // cuando la fuente lo dice. Sin capítulo (biblioteca/populares) la
+  // identidad es solo la ficha, así que una serie nueva en la lista
+  // también cuenta como nueva una sola vez.
+  function numeroCapitulo(valor) {
+    if (valor === null || valor === undefined || valor === '') return null;
+    const n = Number(String(valor).trim().replace(',', '.'));
+    return Number.isFinite(n) && n >= 0 && n <= 100000 ? n : null;
+  }
+  function textoCapitulo(valor) {
+    const n = numeroCapitulo(valor);
+    return n === null ? '' : String(n);
+  }
+  function identidadNovedad(item) {
+    const ficha = claveItemFuente(item);
+    if (!ficha) return '';
+    const cap = textoCapitulo(item?.capitulo);
+    return cap ? ficha + '|' + cap : ficha;
+  }
+  const MAX_VISTOS_POR_FUENTE = 800;
+  // Registro guardado tolerante: {v:1, fuentes:{id:{ts, claves:[…]}}}.
+  // Lo que no encaje se descarta sin romper (clave nueva descubrirVistos1).
+  function estadoVistosDescubrir(guardado, ahora = Date.now()) {
+    const salida = { v: 1, fuentes: {} };
+    const fuentes = guardado?.fuentes;
+    if (!fuentes || typeof fuentes !== 'object' || Array.isArray(fuentes)) {
+      return salida;
+    }
+    for (const [id, registro] of Object.entries(fuentes).slice(0, 40)) {
+      if (!id || id.length > 60 || !registro || typeof registro !== 'object') continue;
+      const claves = [...new Set((Array.isArray(registro.claves)
+        ? registro.claves : [])
+        .filter((c) => typeof c === 'string' && c && c.length <= 600))]
+        .slice(-MAX_VISTOS_POR_FUENTE);
+      const ts = Number(registro.ts);
+      salida.fuentes[id] = {
+        ts: Number.isFinite(ts) && ts > 0 && ts <= ahora + 5 * 60 * 1000
+          ? ts : ahora,
+        claves,
+      };
+    }
+    return salida;
+  }
+  // Qué hay de nuevo en una primera página frente al registro de la
+  // fuente. Sin registro es la primera visita: no hay avalancha, se
+  // siembra como visto (marcarVistosDescubrir) y no se marca nada.
+  function nuevosDesdeUltimaVisita(items, registro, activado = true) {
+    const lista = deduplicarItemsDescubrir(items);
+    if (!registro || !Array.isArray(registro.claves)) {
+      return { primeraVez: true, claves: [], total: 0 };
+    }
+    if (!activado) return { primeraVez: false, claves: [], total: 0 };
+    const vistos = new Set(registro.claves);
+    const claves = lista.map(identidadNovedad)
+      .filter((clave) => clave && !vistos.has(clave));
+    return { primeraVez: false, claves, total: claves.length };
+  }
+  // Añade las identidades de una primera página al registro (siembra
+  // de la primera visita y marcado tras verla), con tope por fuente
+  // quedándose con lo más reciente. No muta el estado recibido.
+  function marcarVistosDescubrir(estado, fuenteId, items, ahora = Date.now()) {
+    const base = estadoVistosDescubrir(estado, ahora);
+    if (!fuenteId) return base;
+    const anteriores = base.fuentes[fuenteId]?.claves || [];
+    const claves = [...anteriores];
+    const ya = new Set(claves);
+    for (const item of deduplicarItemsDescubrir(items)) {
+      const clave = identidadNovedad(item);
+      if (clave && !ya.has(clave)) { ya.add(clave); claves.push(clave); }
+    }
+    base.fuentes[fuenteId] = {
+      ts: ahora, claves: claves.slice(-MAX_VISTOS_POR_FUENTE),
+    };
+    return base;
+  }
+  // Cuándo se da una fuente por vista: tras unos segundos visible
+  // (temporizador) o al salir/cambiar de fuente si se vio un mínimo.
+  // Pasar de refilón (<1,5 s) no quema las marcas.
+  const MS_MARCAR_VISTOS = 4000;
+  const MS_MINIMO_SALIR = 1500;
+  function debeMarcarVistos(visibleMs, motivo = 'salir') {
+    const ms = Number(visibleMs) || 0;
+    return motivo === 'temporizador'
+      ? ms >= MS_MARCAR_VISTOS : ms >= MS_MINIMO_SALIR;
+  }
+  // Buscador de Descubrir: nombre visible (el de tu lista si la
+  // tienes), título de la fuente, nombre de la fuente, slug de la
+  // ficha/enlace, capítulo y tipo, todo normalizado igual que la
+  // consulta (acentos y guiones del slug incluidos).
+  function textoBusquedaDescubrir(item, nombreFuente = '', nombreVisible = '') {
+    const ruta = (u) => {
+      try { return decodeURIComponent(new URL(String(u || '')).pathname); }
+      catch (e) { return ''; }
+    };
+    return normFuerte([
+      item?.titulo, nombreVisible, nombreFuente,
+      slugDeUrl(item?.fichaUrl), slugDeUrl(item?.url),
+      ruta(item?.fichaUrl), ruta(item?.url),
+      item?.capitulo, item?.tipo,
+    ].filter(Boolean).join(' '));
+  }
+  function coincideBusquedaDescubrir(item, consulta, opciones = {}) {
+    const q = normFuerte(consulta);
+    if (!q) return true;
+    return textoBusquedaDescubrir(item, opciones.nombreFuente || '',
+      opciones.nombreVisible || '').includes(q);
+  }
+  // Estados reales de Anime (popup.js ESTADOS): símbolo y nombre.
+  const ESTADOS_ANADIR = [
+    { valor: '@', nombre: 'Por ver' },
+    { valor: '-', nombre: 'Viendo' },
+    { valor: '✔', nombre: 'Visto' },
+    { valor: '✖', nombre: 'Sin ver' },
+    { valor: '📉', nombre: 'Dropeado' },
+  ];
+  const nombreEstadoAnadir = (valor) =>
+    ESTADOS_ANADIR.find((e) => e.valor === valor)?.nombre || 'Por ver';
+  const estadoAnadirValido = (valor) =>
+    ESTADOS_ANADIR.some((e) => e.valor === valor) ? valor : '@';
+  // Capítulo inicial válido: vacío = sin capítulo; si no, número
+  // (admite decimales tipo 12.5 y coma) entre 0 y 100000.
+  function normalizarCapituloInicial(valor) {
+    if (valor === null || valor === undefined
+      || String(valor).trim() === '') {
+      return { ok: true, valor: null, texto: '' };
+    }
+    const n = numeroCapitulo(valor);
+    return n === null
+      ? { ok: false, valor: null, texto: '' }
+      : { ok: true, valor: n, texto: textoCapitulo(n) };
+  }
+  // Prerrelleno con el último conocido solo cuando tiene sentido:
+  // Viendo/Visto vas (o ibas) al día; en Por ver/Sin ver/Dropeado
+  // empezar por el último capítulo sería marcarlo como visto.
+  function capituloInicialSugerido(item, estado) {
+    const conocido = numeroCapitulo(item?.capitulo);
+    if (conocido === null) return null;
+    return (estado === '-' || estado === '✔') ? conocido : null;
+  }
+  // Serie que viaja a Anime al añadir desde Descubrir. Compatibilidad:
+  // title/url/status/genre/score/cover/tipo/format son los de siempre
+  // (status ya lo honra Anime); estado (el mismo símbolo que status,
+  // para que ninguna traducción por etiqueta lo pise), estadoNombre,
+  // capitulo, ultimoCapitulo, capituloInicial y
+  // ultimoCapituloConocido son campos nuevos tolerantes, y
+  // lastEpisodeUrl solo va cuando el capítulo elegido es el conocido
+  // y la fuente da su enlace.
+  function payloadAnadirDescubrir(item, opciones = {}) {
+    const estado = estadoAnadirValido(opciones.estado);
+    const inicial = normalizarCapituloInicial(opciones.capituloInicial);
+    const conocido = numeroCapitulo(item?.capitulo);
+    const serie = {
+      title: item?.titulo || '',
+      url: item?.fichaUrl || item?.url || '',
+      status: estado,
+      estado,
+      estadoNombre: nombreEstadoAnadir(estado),
+      genre: item?.tipo === 'NOVELA' ? 'NOVELA'
+        : item?.tipo === 'ANIME' ? '' : 'MANGA / MANWHA',
+      score: '',
+      cover: item?.portada || '',
+      tipo: opciones.tipoMedia || (item?.tipo === 'ANIME' ? 'ANIME' : 'MANGA'),
+      format: opciones.formato || '',
+    };
+    if (inicial.ok && inicial.valor !== null) {
+      serie.capitulo = inicial.valor;
+      serie.ultimoCapitulo = inicial.valor;
+      serie.capituloInicial = inicial.valor;
+      if (conocido !== null && inicial.valor === conocido
+        && (estado === '-' || estado === '✔')
+        && item?.url && item.url !== item.fichaUrl) {
+        serie.lastEpisodeUrl = item.url;
+      }
+    }
+    if (conocido !== null) serie.ultimoCapituloConocido = conocido;
+    return serie;
+  }
+  // Caducidad visible de la caché de novedades.
+  const MS_CACHE_VIEJA = 6 * 3600 * 1000;
+  function cacheEsVieja(ts, ahora = Date.now()) {
+    const t = Number(ts);
+    return Number.isFinite(t) && t > 0 && ahora - t > MS_CACHE_VIEJA;
+  }
+  function textoActualizadoCache(ts, ahora = Date.now()) {
+    const t = Number(ts);
+    if (!Number.isFinite(t) || t <= 0 || t > ahora) return '';
+    if (ahora - t < 45000) return 'Actualizado ahora mismo';
+    const hace = haceCuanto(t, ahora);
+    return hace ? 'Actualizado ' + hace : '';
+  }
+  function textoEdadCache(ts, ahora = Date.now()) {
+    const t = Number(ts);
+    if (!Number.isFinite(t) || t <= 0 || t > ahora) return '';
+    const hace = ahora - t < 45000 ? 'ahora mismo' : haceCuanto(t, ahora);
+    if (!hace) return '';
+    return cacheEsVieja(t, ahora)
+      ? `lo guardado ${hace} (caché vieja: puede estar desactualizada)`
+      : `lo guardado ${hace}`;
+  }
+  // Errores de fuente por tipo, con consejo breve en español. Acepta
+  // el Error de traerTexto (code/status) o un objeto equivalente.
+  function mensajeErrorFuente(error, nombreFuente = 'La fuente') {
+    const nombre = String(nombreFuente || 'La fuente');
+    const codigo = String(error?.code || '');
+    const mensaje = String(error?.message || error || '');
+    let status = Number(error?.status) || 0;
+    if (!status) {
+      const m = mensaje.match(/\b(401|403|404|429|5\d\d)\b/);
+      if (m) status = Number(m[1]);
+    }
+    if (codigo === 'WORKER_SIN_ACTUALIZAR') {
+      return { tipo: 'worker', status: 403, texto: mensaje
+        || 'Tu Worker todavía no permite leer esta fuente: redespliega worker-completo.js en Cloudflare y reintenta.' };
+    }
+    if (codigo === 'SIN_ITEMS' || codigo === 'FUENTE_GRANDE'
+      || /selector|demasiado grande/i.test(mensaje)) {
+      return { tipo: 'contenido', status, texto: mensaje
+        || `${nombre} no devolvió series reconocibles; puede haber cambiado su página.` };
+    }
+    if (status === 401) {
+      return { tipo: '401', status, texto: `${nombre} pide iniciar sesión (401). Descubrir solo lee páginas públicas: abre la fuente en el navegador o elige otra página pública.` };
+    }
+    if (status === 403) {
+      return { tipo: '403', status, texto: `${nombre} bloquea la lectura automática (403). Puedes abrirla en el navegador o ajustar su receta; no se salta ningún bloqueo.` };
+    }
+    if (status === 404) {
+      return { tipo: '404', status, texto: `La página de novedades de ${nombre} ya no existe (404). Revisa su dirección o vuelve a añadirla con el asistente.` };
+    }
+    if (status === 429 || codigo === 'FUENTE_429') {
+      return { tipo: '429', status: 429, texto: `${nombre} está limitando las peticiones (429). Espera unos minutos y reintenta; recargar seguido lo empeora.` };
+    }
+    if (status >= 500) {
+      return { tipo: '5xx', status, texto: `${nombre} está fallando (${status}). Suele ser temporal: reintenta en un rato.` };
+    }
+    if (codigo === 'FUENTE_TIMEOUT' || /tardó demasiado|timeout/i.test(mensaje)) {
+      return { tipo: 'red', status, texto: `${nombre} tardó demasiado en responder. Comprueba tu conexión y reintenta en un rato.` };
+    }
+    if (codigo === 'FUENTE_RED' || codigo === 'FUENTE_ILEGIBLE'
+      || /sin red|no se pudo leer|failed to fetch|network/i.test(mensaje)) {
+      return { tipo: 'red', status, texto: `No se pudo conectar con ${nombre}. Comprueba tu conexión; si la web abre en el navegador, puede bloquear la lectura automática o no dar CORS.` };
+    }
+    return { tipo: 'otro', status, texto: mensaje
+      || `No se pudo cargar ${nombre}. Reintenta en un rato.` };
   }
   // URL de la página N de cada fuente (1 = primera, la de siempre).
   // AnimeAV1: la portada solo trae los últimos episodios sin paginar;
@@ -1207,6 +1509,12 @@
     if (e.origin !== location.origin) return;
     if (enCarcasa && e.source !== window.parent) return;
     const m = e.data;
+    if (m?.source === 'anime-biblioteca' && m.type === 'panel-visible') {
+      if (!m.panel || m.panel === 'descubrir') {
+        fijarPanelDescubrirVisible(m.visible === true);
+      }
+      return;
+    }
     if (m?.source === 'anime-biblioteca' && m.type === 'anime-respuesta'
       && pendientes.has(m.id) && m.res && typeof m.res === 'object') {
       pendientes.get(m.id)(m.res);
@@ -1317,33 +1625,42 @@
         return traerTexto(url, { signal, reintento: reintento + 1 });
       }
       const texto = await r.text();
-      if (texto.length > 3 * 1024 * 1024) throw new Error('La página de la fuente es demasiado grande');
+      if (texto.length > 3 * 1024 * 1024) {
+        const e = new Error('La página de la fuente es demasiado grande para leerla aquí. Prueba con su página de novedades, no con una ficha enorme.');
+        e.code = 'FUENTE_GRANDE'; throw e;
+      }
       const upstream = Number(r.headers.get('X-Proxy-Upstream-Status'));
       if (viaProxy && upstream && upstream >= 400) {
-        throw new Error('La fuente respondió ' + upstream);
+        const e = new Error(mensajeErrorFuente(
+          { code: 'FUENTE_HTTP', status: upstream }).texto);
+        e.code = 'FUENTE_HTTP'; e.status = upstream; throw e;
       }
       if (!r.ok) {
         // Worker sin redesplegar tras añadir un dominio a HOSTS_PROXY.
         if (viaProxy && r.status === 403) {
           const e = new Error('Tu Worker todavía no permite leer esta fuente: redespliega worker-completo.js en Cloudflare (v1.3.1) y reintenta.');
-          e.code = 'WORKER_SIN_ACTUALIZAR'; throw e;
+          e.code = 'WORKER_SIN_ACTUALIZAR'; e.status = 403; throw e;
         }
-        throw new Error('La fuente respondió ' + r.status);
+        const e = new Error(mensajeErrorFuente(
+          { code: 'FUENTE_HTTP', status: r.status }).texto);
+        e.code = 'FUENTE_HTTP'; e.status = r.status; throw e;
       }
       return texto;
     } catch (e) {
       if (e?.name === 'AbortError' && signal?.aborted) throw e;
-      if (e?.code === 'FUENTE_429' || e?.code === 'WORKER_SIN_ACTUALIZAR') throw e;
+      if (['FUENTE_429', 'WORKER_SIN_ACTUALIZAR', 'FUENTE_HTTP',
+        'FUENTE_GRANDE'].includes(e?.code)) throw e;
       // CORS/red: si el proxy del Worker ya permite ese dominio, se prueba.
       if (!viaProxy && WORKER && HOSTS_PROXY.some((h) => host === h || host.endsWith('.' + h))) {
         const r = await fetch(`${WORKER}/leer?url=${encodeURIComponent(url)}`,
           { signal: ctrl.signal, credentials: 'omit' });
         if (r.ok) return r.text();
       }
-      const err = new Error(e?.message === 'timeout'
-        ? 'La fuente tardó demasiado en responder'
-        : 'No se pudo leer la fuente desde la app (puede bloquear la lectura o no tener CORS)');
-      err.code = 'FUENTE_ILEGIBLE';
+      const esTimeout = e?.message === 'timeout'
+        || e?.name === 'TimeoutError';
+      const err = new Error(mensajeErrorFuente(
+        { code: esTimeout ? 'FUENTE_TIMEOUT' : 'FUENTE_RED' }).texto);
+      err.code = esTimeout ? 'FUENTE_TIMEOUT' : 'FUENTE_RED';
       throw err;
     } finally {
       clearTimeout(t);
@@ -1568,9 +1885,281 @@
     if (!c || !Array.isArray(c.items)) return null;
     // Si editaste URL/receta/tipo, la caché vieja ya no es de esta fuente.
     if (c.huella !== undefined && c.huella !== huellaFuente(fuente)) return null;
-    const items = c.items.map((it) => normalizarItemFuente(it, fuente)).filter(Boolean);
+    const items = deduplicarItemsDescubrir(
+      c.items.map((it) => normalizarItemFuente(it, fuente)).filter(Boolean));
     return items.length ? { ts: c.ts, items } : null;
   }
+
+  // --- v1.9.0 bloque A: nuevo desde tu última visita ---
+  // Registro local por fuente (descubrirVistos1) y ajuste futuro de ⚙
+  // reflejado en descubrirAvisarNuevos ('0' = sin marcas ni badge;
+  // ausente/'1' = activado). Solo cuenta la primera página de cada
+  // fuente: las páginas siguientes son antiguas y no marcan nada.
+  const CLAVE_VISTOS = 'descubrirVistos1';
+  const CLAVE_AVISAR_NUEVOS = 'descubrirAvisarNuevos';
+  let vistosDescubrir = (() => {
+    try {
+      return estadoVistosDescubrir(
+        JSON.parse(localStorage.getItem(CLAVE_VISTOS) || 'null'));
+    } catch (e) { return estadoVistosDescubrir(null); }
+  })();
+  const guardarVistos = () => {
+    try {
+      localStorage.setItem(CLAVE_VISTOS, JSON.stringify(vistosDescubrir));
+    } catch (e) {}
+  };
+  const avisosNuevosActivados = () => {
+    try { return localStorage.getItem(CLAVE_AVISAR_NUEVOS) !== '0'; }
+    catch (e) { return true; }
+  };
+  // Visita en curso a la fuente activa: foto de lo nuevo al llegar
+  // (las marcas se conservan durante la visita aunque ya se haya
+  // marcado como visto por dentro) y tiempo visible acumulado.
+  let panelDescubrirVisible = !enCarcasa;
+  let visitaDescubrir = null;
+  let ultimoBadgeEnviado = null;
+  const documentoVisible = () => document.visibilityState !== 'hidden';
+  const conteoCacheMemo = new Map();
+  function conteoCacheFuente(fuente) {
+    const registro = vistosDescubrir.fuentes[fuente.id];
+    if (!registro) return 0; // primera visita: sin avalancha
+    const cache = itemsDeCache(fuente);
+    if (!cache) return 0;
+    const firma = fuente.id + '|' + cache.ts + '|' + registro.ts
+      + '|' + registro.claves.length;
+    if (conteoCacheMemo.has(firma)) return conteoCacheMemo.get(firma);
+    const total = nuevosDesdeUltimaVisita(cache.items, registro, true).total;
+    if (conteoCacheMemo.size > 64) conteoCacheMemo.clear();
+    conteoCacheMemo.set(firma, total);
+    return total;
+  }
+  // Contador que se enseña en selector/cabecera: en la fuente activa
+  // manda la foto de la visita; en el resto, su caché frente al registro.
+  function conteoNuevosFuente(fuente) {
+    if (!avisosNuevosActivados()) return 0;
+    if (fuente.id === fuenteActivaId && visitaDescubrir
+      && visitaDescubrir.fuenteId === fuente.id) {
+      return visitaDescubrir.clavesNuevas.size;
+    }
+    return conteoCacheFuente(fuente);
+  }
+  // Total para el badge de la carcasa: lo aún no marcado como visto.
+  // Protocolo para el coordinador (shell/indicador):
+  //   {source:'anime-biblioteca', type:'descubrir-nuevos',
+  //    total:Number, porFuente:{[fuenteId]:Number}}
+  // Se reenvía solo cuando el total cambia (o al forzar).
+  function avisarBadgeDescubrir(forzar = false) {
+    if (!enCarcasa) return;
+    const porFuente = {};
+    let total = 0;
+    for (const fuente of fuentes()) {
+      let n = 0;
+      if (avisosNuevosActivados()) {
+        n = (fuente.id === fuenteActivaId && visitaDescubrir
+          && visitaDescubrir.fuenteId === fuente.id)
+          ? (visitaDescubrir.marcada ? 0 : visitaDescubrir.clavesNuevas.size)
+          : conteoCacheFuente(fuente);
+      }
+      porFuente[fuente.id] = n;
+      total += n;
+    }
+    if (!forzar && total === ultimoBadgeEnviado) return;
+    ultimoBadgeEnviado = total;
+    parent.postMessage({
+      source: 'anime-biblioteca', type: 'descubrir-nuevos',
+      total, porFuente,
+    }, location.origin);
+  }
+  function pintarCabeceraFuente() {
+    const fuente = fuenteActiva();
+    const contador = $('contadorNuevos');
+    const actualizado = $('actualizadoCache');
+    if (!contador || !actualizado) return;
+    const n = fuente ? conteoNuevosFuente(fuente) : 0;
+    contador.hidden = !(n > 0);
+    contador.textContent = n > 0
+      ? `${n} nuevo${n === 1 ? '' : 's'} desde tu última visita` : '';
+    const ts = fuente
+      ? (estadosFuente.get(fuente.id)?.ts
+        || cacheNovedades[fuente.id]?.ts || 0) : 0;
+    const texto = ts ? textoActualizadoCache(ts) : '';
+    actualizado.textContent = texto
+      ? texto + (cacheEsVieja(ts)
+        ? ' · caché vieja, puede estar desactualizada' : '') : '';
+    actualizado.classList.toggle('vieja', !!ts && cacheEsVieja(ts));
+  }
+  function programarMarcadoVistos() {
+    const v = visitaDescubrir;
+    if (!v || v.marcada || !v.visibleDesde) return;
+    clearTimeout(v.temporizador);
+    const falta = Math.max(0, MS_MARCAR_VISTOS - v.visibleAcumulado);
+    v.temporizador = setTimeout(() => {
+      if (visitaDescubrir !== v || !v.visibleDesde) return;
+      v.visibleAcumulado += Date.now() - v.visibleDesde;
+      v.visibleDesde = Date.now();
+      if (debeMarcarVistos(v.visibleAcumulado, 'temporizador')) {
+        marcarVisitaDescubrir();
+      }
+    }, falta);
+  }
+  function asegurarVisitaDescubrir(fuente) {
+    if (visitaDescubrir?.fuenteId === fuente.id) return visitaDescubrir;
+    visitaDescubrir = {
+      fuenteId: fuente.id,
+      primeraVez: !vistosDescubrir.fuentes[fuente.id],
+      clavesNuevas: new Set(),
+      clavesPrimeraPagina: new Set(),
+      itemsPrimeraPagina: new Map(),
+      visibleAcumulado: 0,
+      visibleDesde: panelDescubrirVisible && documentoVisible()
+        ? Date.now() : null,
+      marcada: false,
+      pendienteReiniciar: false,
+      temporizador: 0,
+    };
+    programarMarcadoVistos();
+    return visitaDescubrir;
+  }
+  function marcarVisitaDescubrir() {
+    const v = visitaDescubrir;
+    if (!v || v.marcada) return;
+    v.marcada = true;
+    clearTimeout(v.temporizador);
+    vistosDescubrir = marcarVistosDescubrir(vistosDescubrir, v.fuenteId,
+      [...v.itemsPrimeraPagina.values()]);
+    guardarVistos();
+    // Las marcas de tarjeta/contador se conservan esta visita; el
+    // badge de la carcasa sí se apaga porque ya lo has visto.
+    pintarCabeceraFuente();
+    avisarBadgeDescubrir();
+  }
+  function acumularVisibleDescubrir() {
+    const v = visitaDescubrir;
+    if (v?.visibleDesde) {
+      v.visibleAcumulado += Date.now() - v.visibleDesde;
+      v.visibleDesde = null;
+    }
+    if (v) clearTimeout(v.temporizador);
+  }
+  // Salir del panel o cambiar de fuente tras haberla visto la marca;
+  // pasar de refilón no. Al volver tras marcar, visita nueva sin marcas.
+  function finalizarVisitaDescubrir(motivo = 'salir') {
+    const v = visitaDescubrir;
+    if (!v) return;
+    acumularVisibleDescubrir();
+    if (!v.marcada && debeMarcarVistos(v.visibleAcumulado, motivo)) {
+      marcarVisitaDescubrir();
+    }
+    if (motivo === 'cambiar') visitaDescubrir = null;
+    else if (v.marcada) v.pendienteReiniciar = true;
+  }
+  function registrarPrimeraPagina(fuente, items) {
+    if (!fuente) { pintarCabeceraFuente(); avisarBadgeDescubrir(); return; }
+    const v = asegurarVisitaDescubrir(fuente);
+    const lista = deduplicarItemsDescubrir(items || []);
+    for (const item of lista) {
+      const clave = identidadNovedad(item);
+      if (!clave) continue;
+      v.clavesPrimeraPagina.add(clave);
+      v.itemsPrimeraPagina.set(clave, item);
+    }
+    if (lista.length && v.primeraVez) {
+      // Siembra inmediata: la primera visita nunca marca avalancha,
+      // ni siquiera lo que traiga la actualización de esta visita.
+      vistosDescubrir = marcarVistosDescubrir(
+        vistosDescubrir, fuente.id, lista);
+      guardarVistos();
+    } else if (lista.length) {
+      const nuevos = nuevosDesdeUltimaVisita(
+        lista, vistosDescubrir.fuentes[fuente.id], true);
+      let hayNuevos = false;
+      for (const clave of nuevos.claves) {
+        if (!v.clavesNuevas.has(clave)) hayNuevos = true;
+        v.clavesNuevas.add(clave);
+      }
+      // Recargar tras haber marcado y que entre algo nuevo: vuelve a
+      // contar como no visto hasta que pase el tiempo de marcado.
+      if (hayNuevos && v.marcada) {
+        v.marcada = false;
+        v.pendienteReiniciar = false;
+        v.visibleAcumulado = 0;
+        if (panelDescubrirVisible && documentoVisible()) {
+          v.visibleDesde = Date.now();
+        }
+        programarMarcadoVistos();
+      }
+    }
+    pintarMenuFuentes();
+    pintarCabeceraFuente();
+    avisarBadgeDescubrir();
+  }
+  function fijarPanelDescubrirVisible(visible) {
+    const era = panelDescubrirVisible;
+    panelDescubrirVisible = visible === true;
+    if (era === panelDescubrirVisible) {
+      if (panelDescubrirVisible && visitaDescubrir
+        && !visitaDescubrir.visibleDesde && documentoVisible()) {
+        visitaDescubrir.visibleDesde = Date.now();
+        programarMarcadoVistos();
+      }
+      return;
+    }
+    if (!panelDescubrirVisible) {
+      finalizarVisitaDescubrir('salir');
+      return;
+    }
+    const fuente = fuenteActiva();
+    if (fuente && visitaDescubrir?.pendienteReiniciar) {
+      const items = [...visitaDescubrir.itemsPrimeraPagina.values()];
+      visitaDescubrir = null;
+      registrarPrimeraPagina(fuente, items);
+      pintarItems();
+    } else if (visitaDescubrir && documentoVisible()) {
+      visitaDescubrir.visibleDesde = Date.now();
+      programarMarcadoVistos();
+    }
+    avisarBadgeDescubrir();
+  }
+  addEventListener('anime-biblioteca:panel-visible', (e) => {
+    if (e.detail?.panel && e.detail.panel !== 'descubrir') return;
+    fijarPanelDescubrirVisible(e.detail?.visible === true);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!documentoVisible()) {
+      acumularVisibleDescubrir();
+      const v = visitaDescubrir;
+      if (v && !v.marcada
+        && debeMarcarVistos(v.visibleAcumulado, 'salir')) {
+        marcarVisitaDescubrir();
+        v.pendienteReiniciar = true;
+      }
+    } else if (panelDescubrirVisible && visitaDescubrir
+      && !visitaDescubrir.visibleDesde) {
+      visitaDescubrir.visibleDesde = Date.now();
+      programarMarcadoVistos();
+    }
+  });
+  addEventListener('pagehide', () => finalizarVisitaDescubrir('salir'));
+  addEventListener('storage', (e) => {
+    if (e.key === CLAVE_AVISAR_NUEVOS) {
+      pintarMenuFuentes();
+      pintarCabeceraFuente();
+      pintarItems();
+      avisarBadgeDescubrir(true);
+    } else if (e.key === CLAVE_VISTOS) {
+      try {
+        vistosDescubrir = estadoVistosDescubrir(
+          JSON.parse(e.newValue || 'null'));
+      } catch (err) {}
+      pintarMenuFuentes();
+      pintarCabeceraFuente();
+      avisarBadgeDescubrir();
+    }
+  });
+  // La edad de la caché se refresca sola si dejas Descubrir abierto.
+  setInterval(() => {
+    if (panelDescubrirVisible && documentoVisible()) pintarCabeceraFuente();
+  }, 60000);
   // ¿Esta fuente puede seguir paginando desde su estado actual?
   function puedeCargarMas(fuente, e) {
     if (!fuente || !e || e.fin || !e.items.length) return false;
@@ -1632,10 +2221,13 @@
     const fuente = fuenteActiva();
     if (!fuente) {
       cargaSeq++; cargaCtrl?.abort();
+      finalizarVisitaDescubrir('cambiar');
       itemsActuales = [];
       pintarMenuFuentes();
+      pintarCabeceraFuente();
       pintarItems();
       pintarCargarMas();
+      avisarBadgeDescubrir();
       estado('');
       return { ok: false, conCache: false };
     }
@@ -1649,9 +2241,11 @@
     if (cache && !forzar) {
       itemsActuales = cache.items;
       e.items = cache.items; e.pagina = 1; e.fin = false; e.finMotivo = '';
-      e.primeraPagina = cache.items.length;
+      e.primeraPagina = cache.items.length; e.ts = cache.ts;
+      registrarPrimeraPagina(fuente, cache.items);
       pintarItems();
-      estado(`${fuente.nombre}: lo guardado el ${fechaCorta(cache.ts)}; actualizando…`);
+      estado(`${fuente.nombre}: ${textoEdadCache(cache.ts)
+        || 'lo guardado el ' + fechaCorta(cache.ts)}; actualizando…`);
     } else if (!cache && !itemsActuales.length) {
       itemsActuales = [];
       pintarEsqueletos();
@@ -1687,7 +2281,9 @@
         ts: Date.now(), huella: huellaFuente(fuente), items: fusion.items,
       };
       try { localStorage.setItem(CLAVE_CACHE, JSON.stringify(cacheNovedades)); } catch (err) {}
-      estado(`${fuente.nombre} · actualizado ${fechaCorta(Date.now())}.`);
+      registrarPrimeraPagina(fuente, fusion.items);
+      // La edad ya se ve en la cabecera de la fuente; no duplicarla.
+      estado('');
       pintarItems();
       pintarCargarMas();
       guardarCacheReconocidos();
@@ -1695,15 +2291,15 @@
       return { ok: true };
     } catch (err) {
       if (seq !== cargaSeq || err?.name === 'AbortError') return { ok: true };
-      const msg = err?.code === 'FUENTE_429'
-        ? `${fuente.nombre} está limitando las peticiones. Espera un poco y reintenta.`
-        : (err?.message || 'No se pudo cargar la fuente.');
+      const msg = mensajeErrorFuente(err, fuente.nombre).texto;
       if (cache) {
         itemsActuales = cache.items;
         e.items = cache.items; e.pagina = 1; e.fin = false;
-        e.primeraPagina = cache.items.length;
+        e.primeraPagina = cache.items.length; e.ts = cache.ts;
+        registrarPrimeraPagina(fuente, cache.items);
         pintarItems();
-        estadoConReintento(`${msg} Se muestra lo guardado el ${fechaCorta(cache.ts)}.`,
+        estadoConReintento(`${msg} Se muestra ${textoEdadCache(cache.ts)
+          || 'lo guardado el ' + fechaCorta(cache.ts)}.`,
           () => cargarFuente(true), fuente.url);
       } else if (itemsActuales.length && e.items.length) {
         // Recarga fallida con tarjetas ya en pantalla: no se borra nada.
@@ -1785,14 +2381,15 @@
         if (seq !== cargaSeq || fuenteActivaId !== fuente.id) return { ok: false };
         const pagina = parsearPaginaFuente(html, fuente, url);
         const fusion = fusionarItemsDescubrir(e.items, pagina.items);
-        if (fusion.anadidos > 0) {
+        if (fusion.anadidos > 0 || fusion.actualizados.length) {
           const desde = e.items.length;
           e.items = fusion.items;
           itemsActuales = fusion.items;
           e.pagina = siguiente;
           e.siguienteUrl = pagina.siguienteUrl || '';
           e.visitadas.add(url);
-          e.ts = Date.now();
+          // e.ts es la edad de la primera página/caché: cargar más
+          // no rejuvenece las novedades ya enseñadas.
           if (fusion.limitado) {
             e.fin = true;
             e.finMotivo = `Ya hay ${MAX_ITEMS_DESCUBRIR} series cargadas de ${fuente.nombre}; `
@@ -1801,7 +2398,28 @@
             e.fin = true;
             e.finMotivo = `Has llegado al final de ${fuente.nombre}.`;
           }
-          pintarAnadidos(fusion.items.slice(desde));
+          // Misma ficha con capítulo más reciente: la marca «Nuevo»
+          // de la primera página se traslada a la identidad nueva;
+          // lo antiguo de páginas siguientes nunca se marca.
+          const v = visitaDescubrir;
+          if (v?.fuenteId === fuente.id) {
+            for (const { antes, despues } of fusion.actualizados) {
+              const claveAntes = identidadNovedad(antes);
+              const claveDespues = identidadNovedad(despues);
+              if (v.clavesPrimeraPagina.has(claveAntes)) {
+                v.clavesPrimeraPagina.delete(claveAntes);
+                v.clavesPrimeraPagina.add(claveDespues);
+                v.itemsPrimeraPagina.delete(claveAntes);
+                v.itemsPrimeraPagina.set(claveDespues, despues);
+                if (v.clavesNuevas.has(claveAntes)) {
+                  v.clavesNuevas.delete(claveAntes);
+                  v.clavesNuevas.add(claveDespues);
+                }
+              }
+            }
+          }
+          if (fusion.actualizados.length) pintarItems();
+          else pintarAnadidos(fusion.items.slice(desde));
           guardarCacheReconocidos();
           break;
         }
@@ -1824,9 +2442,8 @@
       return { ok: true };
     } catch (err) {
       if (seq !== cargaSeq || err?.name === 'AbortError') return { ok: false };
-      e.errorMas = err?.code === 'FUENTE_429'
-        ? `${fuente.nombre} está limitando las peticiones. Espera un poco y reintenta cargar más.`
-        : `No se pudo cargar más de ${fuente.nombre}. Lo ya cargado se mantiene.`;
+      e.errorMas = mensajeErrorFuente(err, fuente.nombre).texto
+        + ' Lo ya cargado se mantiene.';
       return { ok: false };
     } finally {
       cargaCtrl?.signal?.removeEventListener?.('abort', alAbortar);
@@ -1839,15 +2456,37 @@
   }
 
   // --- Pintar menú de fuentes y tarjetas ---
+  let firmaMenuFuentes = '';
   function pintarMenuFuentes() {
     const menu = $('menuFuentes');
+    const lista = fuentes();
+    // Sin cambios (fuentes, activa, contadores) no se reconstruye:
+    // registrar la primera página lo pide varias veces por carga y
+    // recrear los botones robaría el foco del selector.
+    const firma = lista.map((f) => f.id + ':' + f.nombre + ':'
+      + conteoNuevosFuente(f)).join('|') + '#' + fuenteActivaId;
+    if (firma === firmaMenuFuentes && menu.children.length) return;
+    firmaMenuFuentes = firma;
     menu.textContent = '';
-    for (const f of fuentes()) {
+    for (const f of lista) {
       const b = document.createElement('button');
       b.type = 'button';
       b.setAttribute('role', 'tab');
       b.dataset.fuente = f.id;
-      b.textContent = f.nombre;
+      const nombre = document.createElement('span');
+      nombre.textContent = f.nombre;
+      b.append(nombre);
+      const nuevos = conteoNuevosFuente(f);
+      if (nuevos > 0) {
+        const badge = document.createElement('span');
+        badge.className = 'badge-fuente';
+        badge.textContent = nuevos > 99 ? '99+' : String(nuevos);
+        badge.setAttribute('aria-hidden', 'true');
+        b.append(badge);
+      }
+      b.setAttribute('aria-label', nuevos > 0
+        ? `${f.nombre}, ${nuevos} nuevo${nuevos === 1 ? '' : 's'} desde tu última visita`
+        : f.nombre);
       const activa = f.id === fuenteActivaId;
       b.classList.toggle('activo', activa);
       b.setAttribute('aria-selected', String(activa));
@@ -1865,6 +2504,8 @@
   }
   function cambiarFuente(id) {
     if (id === fuenteActivaId) return;
+    // Cambiar de fuente tras haberla visto la marca como vista.
+    finalizarVisitaDescubrir('cambiar');
     // Guardar posición y cancelar cualquier «cargar más» en curso.
     const anterior = fuenteActiva();
     if (anterior) {
@@ -1893,11 +2534,13 @@
     // posición, sin volver a pedir la primera página.
     if (fuente && e && e.items.length && e.huella === huellaFuente(fuente)) {
       itemsActuales = e.items;
-      pintarMenuFuentes();
+      registrarPrimeraPagina(fuente,
+        e.items.slice(0, e.primeraPagina || e.items.length));
       pintarItems();
       pintarCargarMas();
-      estado(`Novedades de ${fuente.nombre} · ${e.items.length} cargadas. `
-        + 'Recarga para ver las últimas.');
+      estado(`Novedades de ${fuente.nombre} · ${e.items.length} cargadas`
+        + (e.ts ? ` · ${textoActualizadoCache(e.ts).toLowerCase()}` : '')
+        + '. Recarga para ver las últimas.');
       const y = e.scrollY || 0;
       requestAnimationFrame(() => {
         if (document.scrollingElement) document.scrollingElement.scrollTop = y;
@@ -1958,11 +2601,14 @@
     const vinculada = !!aliasDesc[claveAlias(m)];
     const b = estadoBoton(m, rec);
     const meta = [etiquetaCapitulo(item), item.cuando].filter(Boolean).join(' · ');
-    return `<article class="tarjeta">
+    const esNuevo = avisosNuevosActivados()
+      && visitaDescubrir?.fuenteId === fuenteActivaId
+      && visitaDescubrir.clavesNuevas.has(identidadNovedad(item));
+    return `<article class="tarjeta${esNuevo ? ' es-nuevo' : ''}">
       <a class="portada" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer"
-        aria-label="Abrir ${esc(t)} en ${esc(fuenteActiva()?.nombre || 'la fuente')}">
+        aria-label="Abrir ${esc(t)} en ${esc(fuenteActiva()?.nombre || 'la fuente')}${esNuevo ? ' (nuevo desde tu última visita)' : ''}">
       ${item.portada ? `<img src="${esc(item.portada)}" alt="" width="200" height="300" loading="lazy" decoding="async" fetchpriority="low" referrerpolicy="no-referrer">` : ''}
-      <span class="tipo-badge">${esc(item.tipo === 'ANIME' ? 'Anime' : item.tipo === 'NOVELA' ? 'Novela' : item.tipo === 'MANHWA' ? 'Manhwa' : 'Manga')}</span></a>
+      <span class="tipo-badge">${esc(item.tipo === 'ANIME' ? 'Anime' : item.tipo === 'NOVELA' ? 'Novela' : item.tipo === 'MANHWA' ? 'Manhwa' : 'Manga')}</span>${esNuevo ? '<span class="nuevo-badge">Nuevo</span>' : ''}</a>
       <div class="info"><h3 class="titulo"><a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(t)}</a></h3>
       <div class="meta">${esc(meta)}</div>
       ${!rec.exacta.length && rec.franquicia.length
@@ -2004,16 +2650,35 @@
       + '<div class="esqueleto-linea corta"></div>'
       + '</div></article>').join('');
   }
+  // Buscador: texto base cacheado por item (título/slug/capítulo) y
+  // nombre visible solo si hace falta, con el reconocimiento ya
+  // cacheado en el índice; nada de recorrer las 490 por tarjeta.
+  const busquedaCache = new WeakMap();
+  function coincideFiltroDescubrir(item, q) {
+    if (!q) return true;
+    let base = busquedaCache.get(item);
+    if (!base) {
+      base = textoBusquedaDescubrir(item);
+      busquedaCache.set(item, base);
+    }
+    if (base.includes(q)) return true;
+    if (normFuerte(fuenteActiva()?.nombre || '').includes(q)) return true;
+    const m = mediaDeItem(item);
+    const visible = reconocer(m).exacta[0]?.serie?.title
+      || cacheReconocidos[claveMedia(m)]?.titulo || '';
+    return !!visible && normFuerte(visible).includes(q);
+  }
   function pintarItems() {
     const caja = $('novedades');
     if (!caja) return;
     const seq = ++pintarSeq;
     porId.clear();
     const q = normFuerte(filtroTexto);
-    const visibles = itemsActuales.filter((it) => !q
-      || normFuerte(it.titulo).includes(q) || normFuerte(it.capitulo).includes(q));
+    const visibles = itemsActuales.filter(
+      (it) => coincideFiltroDescubrir(it, q));
     $('titFuente').textContent = fuenteActiva()
       ? fuenteActiva().nombre : 'Descubrir';
+    pintarCabeceraFuente();
     if (!visibles.length) {
       if (!fuenteActiva()) {
         caja.innerHTML = `<div class="vacio vacio-fuentes">
@@ -2055,8 +2720,7 @@
     const caja = $('novedades');
     if (!caja || !nuevos?.length) { pintarCargarMas(); return; }
     const q = normFuerte(filtroTexto);
-    const visibles = nuevos.filter((it) => !q
-      || normFuerte(it.titulo).includes(q) || normFuerte(it.capitulo).includes(q));
+    const visibles = nuevos.filter((it) => coincideFiltroDescubrir(it, q));
     if (!visibles.length) { pintarCargarMas(); return; }
     // Si la rejilla mostraba el vacío del filtro, se empieza de cero.
     if (!caja.querySelector('.tarjeta')) { pintarItems(); return; }
@@ -2098,22 +2762,73 @@
       localStorage.setItem(CLAVE_ULTIMA_LISTA, JSON.stringify(o));
     } catch (e) {}
   }
+  // Diálogo de añadir: lista destino + estado + capítulo inicial.
+  // Se muestra también con una sola lista, para poder elegir estado
+  // y capítulo. Devuelve {lista, estado, capituloInicial} o null.
   function elegirLista(m) {
     return new Promise((resolve) => {
-      if (misListas.length <= 1) { resolve(misListas[0] || null); return; }
+      if (!misListas.length) { resolve(null); return; }
       const dlg = $('selectorLista');
       const recSel = reconocer(m);
+      const item = m._item || {};
       const ultimaId = ultimaListaPara(m.type);
       const preseleccionada = listaPreseleccionada(misListas, ultimaId, m.type);
-      $('selectorObra').textContent = `«${recSel.exacta[0]?.serie?.title || tituloDe(m)}» se añadirá como «Por ver».`;
+      const conocido = numeroCapitulo(item.capitulo);
+      const etiquetaCap = item.tipo === 'ANIME' ? 'Episodio' : 'Capítulo';
+      $('selectorObra').textContent =
+        `«${recSel.exacta[0]?.serie?.title || tituloDe(m)}»`
+        + (conocido !== null
+          ? ` · ${etiquetaCap.toLowerCase()} ${textoCapitulo(conocido)} en ${fuenteActiva()?.nombre || 'la fuente'}`
+          : '');
+      const selEstado = $('selectorEstado');
+      const inputCapitulo = $('selectorCapitulo');
+      const ayuda = $('selectorCapituloAyuda');
+      $('selectorCapituloEtiqueta').textContent = etiquetaCap + ' inicial';
+      selEstado.value = '@';
+      inputCapitulo.value = '';
+      let capituloEditado = false;
+      const pintarAyuda = () => {
+        ayuda.textContent = conocido !== null
+          ? `Último conocido: ${etiquetaCap.toLowerCase()} ${textoCapitulo(conocido)}. `
+            + 'Se prerrellena si eliges Viendo o Visto; en Por ver, Sin ver o Dropeado empieza vacío. Puedes cambiarlo o dejarlo vacío.'
+          : 'Esta fuente no dice el último capítulo; escribe por dónde vas o déjalo vacío.';
+        ayuda.classList.remove('error');
+      };
+      pintarAyuda();
+      selEstado.onchange = () => {
+        if (capituloEditado) return;
+        const sugerido = capituloInicialSugerido(item, selEstado.value);
+        inputCapitulo.value = sugerido === null ? '' : textoCapitulo(sugerido);
+      };
+      inputCapitulo.oninput = () => {
+        capituloEditado = true;
+        ayuda.classList.remove('error');
+      };
       const caja = $('selectorListas');
       caja.textContent = '';
       let resuelto = false;
       const terminar = (lista) => {
         if (resuelto) return;
+        if (!lista) {
+          resuelto = true;
+          if (dlg.open) dlg.close();
+          resolve(null);
+          return;
+        }
+        const inicial = normalizarCapituloInicial(inputCapitulo.value);
+        if (!inicial.ok) {
+          ayuda.textContent = `Escribe un ${etiquetaCap.toLowerCase()} válido (0 o más, admite decimales) o déjalo vacío.`;
+          ayuda.classList.add('error');
+          inputCapitulo.focus();
+          return;
+        }
         resuelto = true;
         if (dlg.open) dlg.close();
-        resolve(lista);
+        resolve({
+          lista,
+          estado: estadoAnadirValido(selEstado.value),
+          capituloInicial: inicial.valor,
+        });
       };
       for (const lista of misListas) {
         const yaEsta = recSel.exacta.some(({ lista: l }) => l.id === lista.id);
@@ -2153,8 +2868,14 @@
       toast(`«${reconocer(m).exacta[0]?.serie?.title || tituloDe(m)}» ya está en tu lista`);
       return;
     }
-    const destino = await elegirLista(m);
-    if (!destino) return;
+    const eleccion = await elegirLista(m);
+    if (!eleccion) {
+      if (!misListas.length) {
+        toast('Tu lista de Anime no está cargada: inicia sesión en Anime y vuelve aquí.');
+      }
+      return;
+    }
+    const destino = eleccion.lista;
     if (reconocer(m).exacta.some(({ lista }) => lista.id === destino.id)) {
       toast(`Ya está en «${destino.name}»`);
       actualizarBotones(m);
@@ -2163,29 +2884,32 @@
     anadiendo.add(claveMedia(m));
     actualizarBotones(m);
     const item = m._item;
-    const serie = {
-      title: item.titulo, url: item.fichaUrl || item.url, status: '@',
-      genre: item.tipo === 'NOVELA' ? 'NOVELA' : item.tipo === 'ANIME' ? '' : 'MANGA / MANWHA',
-      score: '', cover: item.portada || '', tipo: m.type, format: m.format || '',
-    };
+    const serie = payloadAnadirDescubrir(item, {
+      estado: eleccion.estado,
+      capituloInicial: eleccion.capituloInicial,
+      tipoMedia: m.type, formato: m.format || '',
+    });
     const r = await pedirAAnime('anime-anadida',
       { serie, listaId: destino.id || undefined }, 15000);
     anadiendo.delete(claveMedia(m));
     if (r?.ok) {
       enListaKeys.add(claveMedia(m));
       destino.series = destino.series || [];
-      destino.series.push({ title: serie.title, url: serie.url, status: '@', genre: serie.genre });
+      destino.series.push({ title: serie.title, url: serie.url, status: serie.status, genre: serie.genre });
       destino.total = (destino.total || 0) + 1;
       indiceCache = null;
       if (destino.activa) miLista = destino.series;
       if (destino.id) guardarUltimaLista(m.type, destino.id);
       pintarItems();
       guardarCacheReconocidos();
-      toast(`«${serie.title}» añadido a «${destino.name}» (Por ver)`);
+      toast(`«${serie.title}» añadido a «${destino.name}» (${serie.estadoNombre}`
+        + (serie.capituloInicial !== undefined
+          ? ` · ${item.tipo === 'ANIME' ? 'episodio' : 'capítulo'} ${textoCapitulo(serie.capituloInicial)}`
+          : '') + ')');
     } else if (r?.error === 'YA_EXISTE') {
       destino.series = destino.series || [];
       if (!reconocer(m).exacta.some(({ lista }) => lista.id === destino.id)) {
-        destino.series.push({ title: serie.title, url: serie.url, status: '@', genre: serie.genre });
+        destino.series.push({ title: serie.title, url: serie.url, status: serie.status, genre: serie.genre });
       }
       indiceCache = null;
       pintarItems();
@@ -2297,6 +3021,7 @@
     guardarFuentes();
     pintarMenuFuentes();
     pintarGestionFuentes();
+    avisarBadgeDescubrir();
     cargarFuente();
     toast('Fuentes de serie restauradas');
   }
@@ -2307,6 +3032,8 @@
     const antes = JSON.parse(JSON.stringify(estadoFuentes));
     const cacheAntes = cacheNovedades[fuente.id]
       ? JSON.parse(JSON.stringify(cacheNovedades[fuente.id])) : null;
+    const vistosAntes = vistosDescubrir.fuentes[fuente.id]
+      ? JSON.parse(JSON.stringify(vistosDescubrir.fuentes[fuente.id])) : null;
     const activaAntes = fuenteActivaId;
     const listaAntes = fuentes();
     const indiceAntes = listaAntes.findIndex((f) => f.id === fuente.id);
@@ -2317,6 +3044,14 @@
     }
     estadoFuentes.orden = estadoFuentes.orden.filter((id) => id !== fuente.id);
     delete cacheNovedades[fuente.id];
+    // Su registro de vistos también se va (deshacer lo restaura): si
+    // vuelve como fuente nueva, se siembra sin avalancha.
+    delete vistosDescubrir.fuentes[fuente.id];
+    guardarVistos();
+    if (visitaDescubrir?.fuenteId === fuente.id) {
+      clearTimeout(visitaDescubrir.temporizador);
+      visitaDescubrir = null;
+    }
     estadosFuente.delete(fuente.id);
     guardarCacheNovedades();
     if (fuenteActivaId === fuente.id) {
@@ -2333,6 +3068,8 @@
       fn: () => {
         estadoFuentes = normalizarEstadoFuentes(antes);
         if (cacheAntes) cacheNovedades[fuente.id] = cacheAntes;
+        if (vistosAntes) vistosDescubrir.fuentes[fuente.id] = vistosAntes;
+        guardarVistos();
         guardarCacheNovedades();
         fuenteActivaId = activaAntes;
         guardarFuentes();
@@ -3595,9 +4332,21 @@
     }
     const i = estadoFuentes.manuales.findIndex((f) => f.id === fuente.id);
     if (i >= 0) {
+      const huellaAntes = huellaFuente(estadoFuentes.manuales[i]);
       estadoFuentes.manuales[i] = fuente;
       delete cacheNovedades[fuente.id]; // URL/receta pueden haber cambiado
       try { localStorage.setItem(CLAVE_CACHE, JSON.stringify(cacheNovedades)); } catch (e) {}
+      if (huellaAntes !== huellaFuente(fuente)) {
+        // Otra página/receta: el registro de vistos ya no es de esta
+        // fuente; se siembra de nuevo sin avalancha.
+        delete vistosDescubrir.fuentes[fuente.id];
+        guardarVistos();
+        if (visitaDescubrir?.fuenteId === fuente.id) {
+          clearTimeout(visitaDescubrir.temporizador);
+          visitaDescubrir = null;
+        }
+        estadosFuente.delete(fuente.id);
+      }
     }
     else estadoFuentes.manuales.push(fuente);
     guardarFuentes();
@@ -3856,7 +4605,12 @@
     });
     barra.append($('btnGestionFuentes'));
     cerrarMenuTarjeta();
+    // El interruptor de avisos vive en ⚙ y se refleja en
+    // descubrirAvisarNuevos; al cambiar, marcas y badge al momento.
+    pintarMenuFuentes();
+    pintarCabeceraFuente();
     pintarItems();
+    avisarBadgeDescubrir(true);
   }
   let prefsDescJson = JSON.stringify(prefsDesc);
   PrefsDesc?.suscribir((nuevas) => {
@@ -3997,7 +4751,7 @@
       // páginas y enmascaró el fallo real dos veces.
       if (/\/latest\/new-manhwa\//.test(url)) {
         const e = new Error('La fuente respondió 404');
-        e.code = 'FUENTE_ILEGIBLE';
+        e.code = 'FUENTE_HTTP'; e.status = 404;
         return Promise.reject(e);
       }
       const serie = (nombre, cap, horas, id, tipo) => ({
@@ -4017,7 +4771,7 @@
       const pagina = Number(new URL(url).searchParams.get('page') || 1);
       if (pagina >= 2) {
         const e = new Error('sin red (mock)');
-        e.code = 'FUENTE_ILEGIBLE';
+        e.code = 'FUENTE_RED';
         return Promise.reject(e);
       }
       const tarjetaF = (slug, titulo, cap) => `<article class="post-card"><a href="https://falla.test/manga/${slug}/capitulo-${cap}"><h2 class="post-title">${titulo}</h2><span class="chapter">Capítulo ${cap}</span></a></article>`;
@@ -4030,8 +4784,8 @@
         + '</channel></rss>');
     }
     if (url.includes('bloqueada')) {
-      const e = new Error('No se pudo leer la fuente desde la app (puede bloquear la lectura o no tener CORS)');
-      e.code = 'FUENTE_ILEGIBLE';
+      const e = new Error(mensajeErrorFuente({ code: 'FUENTE_HTTP', status: 403 }).texto);
+      e.code = 'FUENTE_HTTP'; e.status = 403;
       return Promise.reject(e);
     }
     if (url.includes('otra')) {
@@ -4130,6 +4884,8 @@
 
   aplicarPrefsDescubrir();
   pintarMenuFuentes();
+  pintarCabeceraFuente();
+  avisarBadgeDescubrir(true);
   cargarFuente();
   cargarMiLista();
 })();

@@ -6,9 +6,9 @@ let pdfjsLib = null;
 let pdfjsPromesa = null;
 async function cargarPdfjs() {
   if (pdfjsLib) return pdfjsLib;
-  pdfjsPromesa ??= import('./pdf.min.js?v=180').then((m) => {
+  pdfjsPromesa ??= import('./pdf.min.js?v=190').then((m) => {
     pdfjsLib = m;
-    pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js?v=180', import.meta.url).href;
+    pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js?v=190', import.meta.url).href;
     return m;
   });
   return pdfjsPromesa;
@@ -22,7 +22,7 @@ import {
   pruneTombstones, quotaCheck,
   relinkManifest, sanitizeDb, sanitizeLib, shortcutMatches, spread,
   stampCfg, stampPatch, validateBackup,
-} from './utils.js?v=180';
+} from './utils.js?v=190';
 
 const VERSION = '2.2.0';
 // Recursos de pdf.js que solo hacen falta en algunos PDFs (CJK, fuentes
@@ -573,8 +573,15 @@ async function auth(interactive = authInteractive) {
   throw err;
 }
 
+const abortError = () => {
+  const e = new Error('Cancelado');
+  e.name = 'AbortError';
+  return e;
+};
 async function g(u, o = {}, retry = 1, interactive = authInteractive) {
+  if (o.signal?.aborted) throw abortError();
   const t = await auth(interactive);
+  if (o.signal?.aborted) throw abortError();
   const url = u.startsWith('http') ? u : 'https://www.googleapis.com/drive/v3/' + u;
   const isDownload = url.includes('alt=media') && (!o.method || o.method === 'GET');
   const r = await fetchTimeout(url, {
@@ -1662,6 +1669,22 @@ function oldLocalPath(id) {
 const LOWMEM = (navigator.deviceMemory || 4) <= 2;
 const MAXPX = LOWMEM ? 3.5e6 : 7e6;
 const CACHEN = LOWMEM ? 2 : 5;
+// Presupuesto de memoria del lector (píxeles de canvas ≈ 4 bytes/px):
+// la caché de pliegos y las miniaturas pintadas tienen techo en
+// píxeles además de en número, con desalojo LRU; el texto extraído
+// tiene techo en caracteres. Sin esto, hojear miniaturas de un tomo
+// grande acumulaba cientos de canvas vivos.
+const CACHE_MAXPX = LOWMEM ? 10e6 : 24e6;
+const THUMB_MAXPX = LOWMEM ? 2e6 : 6e6;
+const THUMB_MAXN = LOWMEM ? 30 : 60;
+const TEXT_MAXCHARS = LOWMEM ? 800000 : 2000000;
+const TEXT_MAXPAGES = 200;
+const HL_MAXPAGES = 24;
+const canvasPx = (c) => (c?.width || 0) * (c?.height || 0);
+const releaseCanvas = (c) => {
+  // Solo canvas fuera del DOM: poner a 0 uno visible lo borraría.
+  if (c && !c.isConnected) { try { c.width = 0; c.height = 0; } catch { /* ya liberado */ } }
+};
 const toBlob = (x) => (x instanceof Blob ? x : new Blob([x], { type: 'application/pdf' }));
 const stg = $('#stage');
 const box = $('#pageBox');
@@ -1679,6 +1702,11 @@ let g0 = null;
 
 function cleanPdf(x) {
   if (!x) return;
+  // Cerrar/cambiar de volumen aborta la descarga en curso, la carga
+  // de pdf.js (stream o blob) y los pintados pendientes.
+  try { x.ctl?.abort(); } catch { /* ya abortado */ }
+  try { x.loadTask?.destroy(); } catch { /* ya cerrado */ }
+  x.loadTask = null;
   x.obs?.disconnect();
   x.io?.disconnect();
   x.renderTasks?.forEach((t) => { try { t.cancel(); } catch { /* terminado */ } });
@@ -1686,8 +1714,11 @@ function cleanPdf(x) {
   cancelRenderWaiters(x);
   try { x.pdf?.destroy(); } catch { /* ya cerrado */ }
   if (x.url) URL.revokeObjectURL(x.url);
+  x.cache?.forEach((b) => b.cs?.forEach((o) => releaseCanvas(o.c)));
   x.cache?.clear();
   x.textCache?.clear();
+  x.hlCache?.clear();
+  x.thumbLru = [];
 }
 
 const rtl = () => {
@@ -1699,9 +1730,112 @@ const mode = () => sm(R.s.id).vm
 const isDbl = () => mode() === 'double'
   || (mode() === 'auto' && stg.clientWidth > stg.clientHeight * 1.05);
 const keyOf = (pages) => pages.join('-') + '|' + stg.clientWidth + 'x' + stg.clientHeight + cfg.fit;
+
+// ---- lector como diálogo modal accesible ----
+// Fondo inert (con aria-hidden de reserva), foco inicial dentro,
+// trampa de Tab, Escape cierra (en el keydown del lector) y foco
+// restaurado al elemento que abrió, aunque render() lo haya recreado.
+const INERT_OK = 'inert' in HTMLElement.prototype;
+let readerReturnFocus = null; // { el, sel }
+let readerBgState = null;     // [[el, inertPrevio, ariaHiddenPrevio]]
+let lastAnnouncedPage = '';
+function setInert(el, on) {
+  if (!el) return;
+  if (INERT_OK) el.inert = !!on;
+  else if (on) el.setAttribute('aria-hidden', 'true');
+  else el.removeAttribute('aria-hidden');
+  // Reserva sin inert: fuera del orden de tabulación a mano.
+  if (!INERT_OK) {
+    el.querySelectorAll('button,input,select,[tabindex]').forEach((n) => {
+      if (on) {
+        if (n.dataset.tabPrev === undefined) n.dataset.tabPrev = n.getAttribute('tabindex') ?? '';
+        n.setAttribute('tabindex', '-1');
+      } else if (n.dataset.tabPrev !== undefined) {
+        if (n.dataset.tabPrev === '') n.removeAttribute('tabindex');
+        else n.setAttribute('tabindex', n.dataset.tabPrev);
+        delete n.dataset.tabPrev;
+      }
+    });
+  }
+}
+function captureReturnFocus() {
+  const el = document.activeElement;
+  if (!el || el === document.body || $('#reader').contains(el)) {
+    readerReturnFocus = null;
+    return;
+  }
+  let sel = '';
+  if (el.id) sel = '#' + CSS.escape(el.id);
+  else {
+    for (const a of ['data-cv', 'data-id', 'data-info', 'data-open']) {
+      if (el.dataset?.[a.slice(5)]) {
+        sel = `[${a}="${CSS.escape(el.dataset[a.slice(5)])}"]`;
+        break;
+      }
+    }
+  }
+  readerReturnFocus = { el, sel };
+}
+function restoreReturnFocus() {
+  const cap = readerReturnFocus;
+  readerReturnFocus = null;
+  if (!cap) return null;
+  const destino = cap.el?.isConnected
+    ? cap.el
+    : (cap.sel ? document.querySelector(cap.sel) : null);
+  if (destino && !$('#reader').contains(destino)) {
+    try { destino.focus({ preventScroll: true }); } catch { destino.focus?.(); }
+    return destino;
+  }
+  return null;
+}
+function activateReaderModal() {
+  const reader = $('#reader');
+  // Primero el foco dentro; después inert el fondo (inert sobre el
+  // elemento enfocado lo desenfocaría y aria-hidden avisaría).
+  try { reader.focus({ preventScroll: true }); } catch { reader.focus?.(); }
+  if (readerBgState) return;
+  readerBgState = [...document.body.children]
+    .filter((el) => el !== reader && el.id !== 'ss')
+    .map((el) => [el, INERT_OK ? !!el.inert : false, el.getAttribute('aria-hidden')]);
+  for (const [el] of readerBgState) setInert(el, true);
+}
+function deactivateReaderModal() {
+  if (!readerBgState) return;
+  for (const [el, inertPrev, ariaPrev] of readerBgState) {
+    setInert(el, false);
+    if (INERT_OK) el.inert = inertPrev;
+    if (ariaPrev === null) el.removeAttribute('aria-hidden');
+    else el.setAttribute('aria-hidden', ariaPrev);
+  }
+  readerBgState = null;
+}
+function announcePage() {
+  if (!R?.pdf || !R.pages?.length) return;
+  const n = R.pdf.numPages;
+  const texto = R.pages.length > 1
+    ? `Páginas ${R.pages[0]}–${R.pages[R.pages.length - 1]} de ${n}`
+    : `Página ${R.p} de ${n}`;
+  if (texto === lastAnnouncedPage) return;
+  lastAnnouncedPage = texto;
+  $('#readerLive').textContent = texto;
+  $('#reader').setAttribute('aria-label', `Lector: ${R.s.name} · ${R.v.name}. ${texto}`);
+}
 const bars = (on) => {
-  $('#tb').classList.toggle('h', !on);
-  $('#bb').classList.toggle('h', !on);
+  // Si el foco estaba en una barra que se oculta, no se pierde:
+  // pasa al contenedor del lector (las flechas siguen funcionando).
+  // Antes de inert, que desenfocaría el elemento.
+  if (!on && ($('#tb').contains(document.activeElement)
+    || $('#bb').contains(document.activeElement))) {
+    try { $('#reader').focus({ preventScroll: true }); } catch { /* sin foco */ }
+  }
+  for (const id of ['#tb', '#bb']) {
+    const bar = $(id);
+    bar.classList.toggle('h', !on);
+    setInert(bar, !on);
+    if (on) bar.removeAttribute('aria-hidden');
+    else bar.setAttribute('aria-hidden', 'true');
+  }
 };
 const tglBars = () => bars($('#tb').classList.contains('h'));
 
@@ -1774,54 +1908,191 @@ async function autoCache(vid, blob) {
   }).catch(() => {});
 }
 
-async function fetchPdf(vid, onProgress) {
+async function fetchPdf(vid, onProgress, signal) {
   const cached = await pdfGet(vid).catch(() => null);
+  if (signal?.aborted) throw abortError();
   if (cached) return toBlob(cached);
   if (isLoc(vid)) throw new Error('El PDF local no está disponible en este dispositivo');
-  const r = await g('files/' + vid + '?alt=media', {}, 1, false);
+  const r = await g('files/' + vid + '?alt=media', { signal }, 1, false);
   const total = Number(r.headers.get('content-length')) || 0;
   let blob;
   if (r.body && total) {
     const reader = r.body.getReader();
     const parts = [];
     let got = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      parts.push(value);
-      got += value.length;
-      onProgress?.(Math.round(got / total * 100));
+    try {
+      for (;;) {
+        if (signal?.aborted) {
+          try { await reader.cancel(); } catch { /* cerrado */ }
+          throw abortError();
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        got += value.length;
+        onProgress?.(Math.round(got / total * 100));
+      }
+    } catch (e) {
+      // Al abortar, lo descargado a medias se descarta: no se guarda
+      // en caché automática ni se intenta abrir.
+      parts.length = 0;
+      throw e;
     }
     blob = new Blob(parts, { type: 'application/pdf' });
   } else {
     blob = await r.blob();
   }
+  if (signal?.aborted) throw abortError();
   autoCache(vid, blob);
   return blob;
 }
+
+// ---- error del lector con salida ----
+// Panel claro con Reintentar, Iniciar sesión (si es de Drive/sesión),
+// Descargar/abrir el original cuando sea posible y Cerrar. Nunca deja
+// al usuario en una pantalla negra con solo el texto de la barra.
+function hideReaderError() {
+  $('#readerError').hidden = true;
+  if (R) R.errRetry = null;
+}
+function showReaderError(e, me, retry) {
+  if (!me || R !== me || $('#reader').hidden) return;
+  if (e?.name === 'AbortError' || e?.name === 'RenderingCancelledException') return;
+  const local = isLoc(me.v.id);
+  const sesion = !local && (e?.code === 'no-session' || e?.status === 401
+    || e?.status === 403 || /sesi[oó]n|unauthorized|401|403/i.test(e?.message || ''));
+  const corrupto = /InvalidPDF|MissingPDF|UnexpectedResponse|Invalid or corrupted/i
+    .test((e?.name || '') + ' ' + (e?.message || ''));
+  const sinRed = navigator.onLine === false
+    || /failed to fetch|network|load failed/i.test(e?.message || '');
+  let titulo = 'No se pudo abrir este volumen';
+  let msg = e?.message || 'Error desconocido';
+  if (sesion) {
+    titulo = 'Hay que iniciar sesión en Google';
+    msg = 'La sesión de Google Drive no está activa o ha caducado, así que no se pudo descargar «'
+      + me.v.name + '». Inicia sesión y vuelve a intentarlo; tu progreso no se ha tocado.';
+  } else if (local && /no está disponible/.test(msg)) {
+    titulo = 'Este PDF no está en el dispositivo';
+    msg = '«' + me.v.name + '» ya no está guardado aquí. Vuelve a importar el PDF '
+      + '(se re-enlaza con tu progreso) o cierra el lector.';
+  } else if (sinRed && !local) {
+    titulo = 'Sin conexión con Drive';
+    msg = 'No se pudo descargar «' + me.v.name + '» (' + msg + '). '
+      + 'Comprueba la conexión y reintenta; si lo descargas sin conexión desde la ficha, '
+      + 'podrás leerlo sin red.';
+  } else if (corrupto) {
+    titulo = 'El PDF parece dañado';
+    msg = 'pdf.js no ha podido leer «' + me.v.name + '» (' + msg + '). '
+      + 'Puedes descargar el original para comprobarlo en otra app.';
+  }
+  $('#readerErrorTitle').textContent = titulo;
+  $('#readerErrorMsg').textContent = msg;
+  $('#readerErrLogin').hidden = !sesion;
+  const dl = $('#readerErrDownload');
+  // Original descargable si ya tenemos el blob (local/caché/cargado);
+  // si no y es de Drive sin problema de sesión, «descargar y abrir»
+  // fuerza la descarga completa (salida del modo stream que falló).
+  const tieneBlob = !!(me.url || off.has(me.v.id));
+  dl.hidden = !(tieneBlob || (!local && !sesion));
+  dl.textContent = tieneBlob ? 'Descargar original' : 'Descargar y abrir';
+  dl.dataset.modo = tieneBlob ? 'original' : 'forzar';
+  me.errRetry = retry || null;
+  me.err = e;
+  $('#reader').removeAttribute('aria-busy');
+  bars(true);
+  $('#readerError').hidden = false;
+  $('#rt').textContent = titulo;
+  try { $('#readerErrRetry').focus({ preventScroll: true }); } catch { /* sin foco */ }
+}
+$('#readerErrRetry').addEventListener('click', () => {
+  const me = R;
+  const retry = me?.errRetry;
+  hideReaderError();
+  if (retry) retry();
+  else if (me) openReader(me.v.id, { ...(me.openOpts || {}), page: me.p || me.openOpts?.page });
+});
+$('#readerErrLogin').addEventListener('click', async () => {
+  try {
+    await auth(true); // navega la ventana principal si hace falta
+    const me = R;
+    hideReaderError();
+    if (me) openReader(me.v.id, { ...(me.openOpts || {}), page: me.p || me.openOpts?.page });
+  } catch (e) {
+    if (e?.code !== 'no-session') status('Sesión: ' + e.message, 6000, true);
+  }
+});
+$('#readerErrDownload').addEventListener('click', async (e) => {
+  const me = R;
+  if (!me) return;
+  if (e.currentTarget.dataset.modo === 'forzar') {
+    hideReaderError();
+    openReader(me.v.id, { forceDownload: true, page: me.p || 1 });
+    return;
+  }
+  try {
+    let url = me.url;
+    let propia = false;
+    if (!url) {
+      const blob = await pdfGet(me.v.id).catch(() => null);
+      if (!blob) { status('El original no está en este dispositivo', 6000, true); return; }
+      url = URL.createObjectURL(toBlob(blob));
+      propia = true;
+    }
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = me.v.name + '.pdf';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    if (propia) setTimeout(() => URL.revokeObjectURL(url), 30000);
+  } catch (err) {
+    status('No se pudo descargar el original: ' + err.message, 6000, true);
+  }
+});
+$('#readerErrClose').addEventListener('click', () => closeReader());
 
 async function openReader(vid, opts = {}) {
   refreshLib();
   const s = lib.find((x) => x.vols.some((v) => v.id === vid));
   if (!s) { status('Esa obra ya no está en la biblioteca', 5000); return; }
   const v = s.vols.find((x) => x.id === vid);
+  // Solo al abrir desde fuera se captura el foco a restaurar y se
+  // avisa a la carcasa; cambiar de volumen/reintentar ya está dentro.
+  const yaAbierto = !!R && !$('#reader').hidden;
+  if (!yaAbierto) captureReturnFocus();
   cleanPdf(R);
   rid++;
   const me = R = {
     s, v, pdf: null, p: opts.page || 1, pages: [opts.page || 1],
     cache: new Map(), renderTasks: new Set(), textCache: new Map(),
+    textChars: 0, hlCache: new Map(), thumbLru: [], search: null,
+    ctl: new AbortController(), loadTask: null, openOpts: { ...opts },
     stream: false, forceDownload: !!opts.forceDownload,
   };
   Z.s = 1; Z.x = 0; Z.y = 0;
+  lastAnnouncedPage = '';
   if (!history.state?.r) history.pushState({ r: 1 }, '');
   $('#reader').hidden = false;
+  $('#reader').setAttribute('aria-busy', 'true');
+  $('#reader').setAttribute('aria-label', `Lector: ${s.name} · ${v.name}`);
   box.replaceChildren();
   $('#side').classList.toggle('open', !!cfg.side);
   $('#reader').classList.toggle('sd', !!cfg.side);
+  setInert($('#side'), !cfg.side);
   $('#rt').textContent = 'Cargando ' + v.name + '…';
   document.body.style.overflow = 'hidden';
   bars(true);
+  hideReaderError();
   resetPanel();
+  if (!yaAbierto) {
+    activateReaderModal();
+    postShell('lector-abierto', { vid });
+  } else if (!$('#reader').contains(document.activeElement)
+    || $('#readerError').contains(document.activeElement)) {
+    // Reintento/cambio de volumen: el foco no se queda en un botón
+    // ya oculto ni fuera del diálogo.
+    try { $('#reader').focus({ preventScroll: true }); } catch { /* sin foco */ }
+  }
   try {
     // PDF enorme sin descargar: lectura directa (stream) aunque el
     // ajuste esté apagado, con descarga como reserva si falla.
@@ -1832,12 +2103,14 @@ async function openReader(vid, opts = {}) {
       }
       try {
         const t = await auth(false);
-        me.pdf = await (await cargarPdfjs()).getDocument(pdfParams({
+        if (R !== me || me.ctl.signal.aborted) return;
+        me.loadTask = (await cargarPdfjs()).getDocument(pdfParams({
           url: 'https://www.googleapis.com/drive/v3/files/' + vid + '?alt=media',
           httpHeaders: { Authorization: 'Bearer ' + t },
           rangeChunkSize: 1 << 20,
           disableAutoFetch: true,
-        })).promise;
+        }));
+        me.pdf = await me.loadTask.promise;
         me.stream = true;
       } catch { me.pdf = null; }
       if (R !== me) return;
@@ -1845,10 +2118,11 @@ async function openReader(vid, opts = {}) {
     if (!me.pdf) {
       const blob = await fetchPdf(vid, (pct) => {
         if (R === me) $('#rt').textContent = `Descargando ${v.name} · ${pct}%`;
-      });
+      }, me.ctl.signal);
       if (R !== me) return;
       me.url = URL.createObjectURL(blob);
-      me.pdf = await (await cargarPdfjs()).getDocument(pdfParams({ url: me.url })).promise;
+      me.loadTask = (await cargarPdfjs()).getDocument(pdfParams({ url: me.url }));
+      me.pdf = await me.loadTask.promise;
       if (R !== me) return;
     }
     const x = vs(vid);
@@ -1860,13 +2134,13 @@ async function openReader(vid, opts = {}) {
     $('#pn').max = me.pdf.numPages;
     await acquireWake();
     await draw();
+    if (R !== me) return;
+    $('#reader').removeAttribute('aria-busy');
     if (cfg.side) buildSide();
     refreshMarks();
   } catch (e) {
-    if (R === me) {
-      $('#rt').textContent = 'No se pudo abrir: ' + e.message;
-      status('No se pudo abrir: ' + e.message, 6000);
-    }
+    // Abortado al cerrar/cambiar de volumen: silencio, sin panel.
+    if (R === me && e?.name !== 'AbortError') showReaderError(e, me);
   }
 }
 
@@ -1881,11 +2155,17 @@ function streamFallback() {
 }
 
 const draw = async () => {
+  const me = R;
   try {
     await (mode() === 'scroll' ? drawScroll() : drawPages());
+    if (R === me) renderHighlights();
   } catch (e) {
-    if (e?.name === 'RenderingCancelledException') return;
-    if (!streamFallback()) status('No se pudo pintar la página: ' + e.message, 6000);
+    if (e?.name === 'RenderingCancelledException' || e?.name === 'AbortError') return;
+    if (R !== me) return;
+    if (!streamFallback()) {
+      showReaderError(new Error('No se pudo pintar la página: ' + e.message), me,
+        () => { hideReaderError(); draw(); });
+    }
   }
 };
 
@@ -1970,9 +2250,21 @@ function swapS(d, c) {
 }
 function keepCache(me, key, b) {
   b.key = key;
+  b.px = (b.cs || []).reduce((a, o) => a + canvasPx(o.c), 0);
   me.cache.delete(key);
   me.cache.set(key, b);
-  while (me.cache.size > CACHEN) me.cache.delete(me.cache.keys().next().value);
+  // Techo en número y en píxeles, desalojo LRU; nunca se desaloja el
+  // pliego visible ni el recién guardado aunque supere el techo solo.
+  const totalPx = () => [...me.cache.values()].reduce((a, x) => a + (x.px || 0), 0);
+  while (me.cache.size > 1
+    && (me.cache.size > CACHEN || totalPx() > CACHE_MAXPX)) {
+    const victima = [...me.cache.keys()]
+      .find((k) => k !== key && k !== me.b?.key);
+    if (!victima) break;
+    const fuera = me.cache.get(victima);
+    me.cache.delete(victima);
+    fuera?.cs?.forEach((o) => releaseCanvas(o.c));
+  }
 }
 async function drawPages() {
   const my = ++rid;
@@ -2063,9 +2355,10 @@ async function sharpen() {
   for (const o of b.cs) {
     try {
       const c = await paint(me, o.p, o.w, o.h, o.k, q);
-      if (my !== rid || R !== me || me.b !== b) return;
+      if (my !== rid || R !== me || me.b !== b) { releaseCanvas(c); return; }
       swapC(o.c, c);
       o.c = c;
+      b.px = (b.cs || []).reduce((a, x) => a + canvasPx(x.c), 0);
     } catch { return; }
   }
 }
@@ -2331,6 +2624,9 @@ async function drawScroll() {
       d.on = en.isIntersecting;
       if (d.on) paintScrollPage(d, my);
       else {
+        // Fuera de la ventana de precarga: se suelta el canvas (y su
+        // resaltado) para no acumular páginas pintadas en memoria.
+        [...d.querySelectorAll('canvas')].forEach((c) => { c.remove(); releaseCanvas(c); });
         d.replaceChildren();
         if (d.task) { try { d.task.cancel(); } catch { /* terminado */ } d.task = null; }
       }
@@ -2399,7 +2695,10 @@ async function paintScrollPage(d, my) {
       }
       releaseRender();
     }
-    if (d.on && my === rid && R === me) swapS(d, c);
+    if (d.on && my === rid && R === me) {
+      swapS(d, c);
+      renderHighlights();
+    } else releaseCanvas(c); // pintado obsoleto: no se queda en memoria
   } catch (e) {
     if (e?.name !== 'RenderingCancelledException' && R === me && my === rid) {
       if (!streamFallback()) { /* página que no se pudo pintar: se reintenta al volver */ }
@@ -2436,15 +2735,28 @@ function resetPanel() {
   $('#tab-outline').innerHTML = '<p class="sideInfo">Cargando índice…</p>';
   $('#searchResults').replaceChildren();
   $('#searchInfo').textContent = '';
+  $('#searchCount').textContent = '';
+  $('#searchPrev').disabled = true;
+  $('#searchNext').disabled = true;
   $('#pageText').hidden = true;
   $('#tab-marks').replaceChildren();
-  if (R) { R.th = null; R.outlineLoaded = false; }
+  searchSeq++;
+  hlSeq++;
+  if (R) { R.th = null; R.outlineLoaded = false; R.search = null; R.thumbLru = []; }
 }
 function setTab(name) {
-  document.querySelectorAll('.sideTabs [data-tab]').forEach((b) =>
-    b.setAttribute('aria-selected', String(b.dataset.tab === name)));
+  const focoEnPanelOculto = ['thumbs', 'outline', 'search', 'marks']
+    .some((t) => t !== name && $('#tab-' + t).contains(document.activeElement));
+  document.querySelectorAll('.sideTabs [data-tab]').forEach((b) => {
+    const activa = b.dataset.tab === name;
+    b.setAttribute('aria-selected', String(activa));
+    b.tabIndex = activa ? 0 : -1; // roving tabindex del tablist
+  });
   for (const t of ['thumbs', 'outline', 'search', 'marks']) {
     $('#tab-' + t).hidden = t !== name;
+  }
+  if (focoEnPanelOculto && name !== 'search') {
+    document.querySelector(`.sideTabs [data-tab="${name}"]`)?.focus();
   }
   if (!R?.pdf) return;
   if (name === 'thumbs') buildSide();
@@ -2455,6 +2767,22 @@ function setTab(name) {
 document.querySelector('.sideTabs').addEventListener('click', (e) => {
   const b = e.target.closest('[data-tab]');
   if (b) setTab(b.dataset.tab);
+});
+// Tablist con flechas (patrón ARIA): ←/→/Inicio/Fin mueven y activan.
+document.querySelector('.sideTabs').addEventListener('keydown', (e) => {
+  const tabs = [...document.querySelectorAll('.sideTabs [data-tab]')];
+  const i = tabs.indexOf(e.target.closest('[data-tab]'));
+  if (i < 0) return;
+  let j = null;
+  if (e.key === 'ArrowRight') j = (i + 1) % tabs.length;
+  else if (e.key === 'ArrowLeft') j = (i - 1 + tabs.length) % tabs.length;
+  else if (e.key === 'Home') j = 0;
+  else if (e.key === 'End') j = tabs.length - 1;
+  if (j === null) return;
+  e.preventDefault();
+  e.stopPropagation();
+  setTab(tabs[j].dataset.tab);
+  if (tabs[j].dataset.tab !== 'search') tabs[j].focus();
 });
 
 async function buildSide() {
@@ -2468,16 +2796,20 @@ async function buildSide() {
     d.className = 'th';
     d.dataset.i = i + 1;
     d.setAttribute('role', 'button');
-    d.setAttribute('tabindex', '0');
+    // Roving tabindex: una sola miniatura en el orden de tabulación
+    // (la página actual); las flechas mueven el foco entre ellas.
+    d.tabIndex = (i + 1 === me.p) ? 0 : -1;
     d.setAttribute('aria-label', 'Ir a la página ' + (i + 1));
     d.innerHTML = `<div class="tc" style="aspect-ratio:${w}/${h}"></div>${i + 1}`;
     return d;
   });
   sd.replaceChildren(...me.th);
+  me.thumbLru = [];
   me.io?.disconnect();
   me.io = new IntersectionObserver((entries) => {
     for (const en of entries) {
       const d = en.target;
+      d.thVisible = en.isIntersecting;
       if (!en.isIntersecting || d.firstChild.firstChild || d.busy) continue;
       d.busy = 1;
       const i = Number(d.dataset.i);
@@ -2490,34 +2822,97 @@ async function buildSide() {
         c.width = Math.round(vp.width);
         c.height = Math.round(vp.height);
         await renderPage(me, page, c, vp);
-        if (R === me) d.firstChild.replaceChildren(c);
+        if (R === me) {
+          d.firstChild.replaceChildren(c);
+          keepThumb(me, d);
+        } else releaseCanvas(c);
       }).catch(() => {}).finally(() => { d.busy = 0; });
     }
   }, { root: sd, rootMargin: '300px 0px' });
   me.th.forEach((d) => me.io.observe(d));
   hl();
 }
+// Presupuesto de miniaturas: LRU con techo en píxeles y en número.
+// Se desaloja la pintada menos reciente que no se vea, no sea la
+// página actual y no tenga el foco; su canvas se libera y se
+// repintará si vuelve a entrar en pantalla.
+function keepThumb(me, d) {
+  me.thumbLru = (me.thumbLru || []).filter((x) => x !== d);
+  me.thumbLru.push(d);
+  const totalPx = () => me.thumbLru
+    .reduce((a, x) => a + canvasPx(x.firstChild?.firstChild), 0);
+  while (me.thumbLru.length > 1
+    && (me.thumbLru.length > THUMB_MAXN || totalPx() > THUMB_MAXPX)) {
+    const victima = me.thumbLru.find((x) => x !== d && !x.thVisible
+      && Number(x.dataset.i) !== me.p && document.activeElement !== x);
+    if (!victima) break;
+    me.thumbLru = me.thumbLru.filter((x) => x !== victima);
+    const c = victima.firstChild?.firstChild;
+    victima.firstChild?.replaceChildren();
+    releaseCanvas(c);
+  }
+}
+function setThumbTabbable(pagina, focus = false) {
+  if (!R?.th?.length) return;
+  const i = Math.min(R.th.length, Math.max(1, pagina));
+  R.th.forEach((d, j) => { d.tabIndex = (j + 1 === i) ? 0 : -1; });
+  if (focus) {
+    R.th[i - 1].focus({ preventScroll: true });
+    R.th[i - 1].scrollIntoView({ block: 'nearest' });
+  }
+}
 function hl() {
   if (!R?.th || !R.pages) return;
-  R.thOn?.forEach((d) => d.classList.remove('on'));
+  R.thOn?.forEach((d) => {
+    d.classList.remove('on');
+    d.removeAttribute('aria-current');
+  });
   R.thOn = R.pages.map((i) => R.th[i - 1]).filter(Boolean);
-  R.thOn.forEach((d) => d.classList.add('on'));
-  if (cfg.side && R.thOn[0] && !$('#tab-thumbs').hidden) {
+  R.thOn.forEach((d) => {
+    d.classList.add('on');
+    d.setAttribute('aria-current', 'true');
+  });
+  // La miniatura tabulable sigue a la página actual, salvo que el
+  // usuario esté navegando las miniaturas con el teclado.
+  if (!$('#tab-thumbs').contains(document.activeElement)) {
+    setThumbTabbable(R.pages[0]);
+  }
+  if (cfg.side && R.thOn[0] && !$('#tab-thumbs').hidden
+    && !$('#tab-thumbs').contains(document.activeElement)) {
     R.thOn[0].scrollIntoView({ block: 'nearest' });
   }
 }
 $('#tab-thumbs').addEventListener('click', (e) => {
   const d = e.target.closest('.th');
   if (!d) return;
+  setThumbTabbable(Number(d.dataset.i));
   goTo(Number(d.dataset.i));
   if (innerWidth <= 700) toggleSide(false);
 });
 $('#tab-thumbs').addEventListener('keydown', (e) => {
   const d = e.target.closest('.th');
-  if (d && (e.key === 'Enter' || e.key === ' ')) {
+  if (!d || !R?.th) return;
+  const i = Number(d.dataset.i);
+  const n = R.th.length;
+  let destino = null;
+  if (e.key === 'Enter' || e.key === ' ') {
     e.preventDefault();
-    goTo(Number(d.dataset.i));
+    e.stopPropagation();
+    goTo(i);
+    if (innerWidth <= 700) toggleSide(false);
+    return;
   }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowRight') destino = Math.min(n, i + 1);
+  else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') destino = Math.max(1, i - 1);
+  else if (e.key === 'Home') destino = 1;
+  else if (e.key === 'End') destino = n;
+  else if (e.key === 'PageDown') destino = Math.min(n, i + 10);
+  else if (e.key === 'PageUp') destino = Math.max(1, i - 10);
+  if (destino === null) return;
+  // Las flechas aquí mueven el foco entre miniaturas, no la página.
+  e.preventDefault();
+  e.stopPropagation();
+  setThumbTabbable(destino, true);
 });
 
 async function buildOutline() {
@@ -2556,9 +2951,15 @@ async function buildOutline() {
   addItems(outline, 0);
 }
 
-// Texto de una página, con caché por volumen abierto.
+// Texto de una página, con caché por volumen abierto y presupuesto
+// (techo en páginas y caracteres, desalojo LRU).
 async function pageText(me, i) {
-  if (me.textCache.has(i)) return me.textCache.get(i);
+  if (me.textCache.has(i)) {
+    const t = me.textCache.get(i);
+    me.textCache.delete(i);
+    me.textCache.set(i, t); // LRU
+    return t;
+  }
   const page = await me.pdf.getPage(i);
   const tc = await page.getTextContent();
   let text = '';
@@ -2567,10 +2968,210 @@ async function pageText(me, i) {
     text += item.str + (item.hasEOL ? '\n' : ' ');
   }
   text = text.replace(/[ \t]+/g, ' ').trim();
-  if (me.textCache.size > 300) me.textCache.clear();
   me.textCache.set(i, text);
+  me.textChars = (me.textChars || 0) + text.length;
+  while (me.textCache.size > 1
+    && (me.textCache.size > TEXT_MAXPAGES || me.textChars > TEXT_MAXCHARS)) {
+    const vieja = me.textCache.keys().next().value;
+    if (vieja === i) break;
+    me.textChars -= me.textCache.get(vieja)?.length || 0;
+    me.textCache.delete(vieja);
+  }
   return text;
 }
+
+// Normaliza como norm() (sin acentos/mayúsculas, espacios colapsados)
+// pero conservando el mapa índice normalizado -> índice original,
+// para poder situar cada coincidencia en los items de texto.
+function normalizeWithMap(s) {
+  let out = '';
+  const map = [];
+  let pendingSpace = -1;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (/\s/.test(ch)) {
+      if (out && pendingSpace < 0) pendingSpace = i;
+      continue;
+    }
+    if (pendingSpace >= 0) { out += ' '; map.push(pendingSpace); pendingSpace = -1; }
+    const base = ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    for (const c of base) { out += c; map.push(i); }
+  }
+  return { text: out, map };
+}
+
+// Rectángulos (fracciones 0-1 de la página) de cada coincidencia de
+// la búsqueda en una página, a partir de los items de pdf.js. La
+// posición dentro de un item se reparte proporcionalmente a los
+// caracteres: aproximación suficiente para resaltar.
+async function highlightRects(me, pagina, q) {
+  const key = pagina + '|' + q;
+  if (me.hlCache?.has(key)) {
+    const r = me.hlCache.get(key);
+    me.hlCache.delete(key);
+    me.hlCache.set(key, r);
+    return r;
+  }
+  const page = await me.pdf.getPage(pagina);
+  const tc = await page.getTextContent();
+  const vp = page.getViewport({ scale: 1 });
+  let full = '';
+  const items = [];
+  for (const item of tc.items) {
+    if (!('str' in item)) continue;
+    const start = full.length;
+    full += item.str;
+    items.push({ item, start, end: full.length });
+    full += item.hasEOL ? '\n' : ' ';
+  }
+  const { text, map } = normalizeWithMap(full);
+  const rects = [];
+  let desde = 0;
+  let occ = -1;
+  for (;;) {
+    const at = text.indexOf(q, desde);
+    if (at < 0 || occ >= 200) break;
+    desde = at + Math.max(1, q.length);
+    occ++;
+    const origStart = map[at];
+    const origEnd = (map[at + q.length - 1] ?? origStart) + 1;
+    for (const { item, start, end } of items) {
+      const segStart = Math.max(start, origStart);
+      const segEnd = Math.min(end, origEnd);
+      if (segEnd <= segStart || !item.str.length) continue;
+      const tx = pdfjsLib?.Util
+        ? pdfjsLib.Util.transform(vp.transform, item.transform)
+        : item.transform;
+      const alto = Math.max(1, Math.hypot(tx[2], tx[3]) || item.height || 10);
+      const anchoItem = Math.max(0, item.width || 0);
+      const frac0 = (segStart - start) / item.str.length;
+      const frac1 = (segEnd - start) / item.str.length;
+      rects.push({
+        occ,
+        x: (tx[4] + anchoItem * frac0) / vp.width,
+        y: (tx[5] - alto) / vp.height,
+        w: Math.max(0.004, anchoItem * (frac1 - frac0) / vp.width),
+        h: alto / vp.height,
+      });
+    }
+  }
+  if (me.hlCache) {
+    me.hlCache.set(key, rects);
+    while (me.hlCache.size > HL_MAXPAGES) {
+      me.hlCache.delete(me.hlCache.keys().next().value);
+    }
+  }
+  return rects;
+}
+
+let hlSeq = 0;
+// Pinta el resaltado sobre la(s) página(s) visibles. En modo página,
+// una capa absoluta sobre #pageBox alineada con cada canvas; en
+// scroll, una capa dentro de cada .sp pintada. La coincidencia
+// actual (anterior/siguiente) va en naranja, el resto en amarillo.
+async function renderHighlights() {
+  const me = R;
+  const seq = ++hlSeq;
+  box.querySelectorAll('.hlLayer').forEach((el) => el.remove());
+  const busq = me?.search;
+  if (!me?.pdf || !busq?.q || !busq.hits.length) return;
+  const curHit = busq.hits[busq.cur] || null;
+  const capa = (rects, pagina, estilo) => {
+    const layer = document.createElement('div');
+    layer.className = 'hlLayer';
+    layer.setAttribute('aria-hidden', 'true');
+    if (estilo) layer.style.cssText = estilo;
+    for (const r of rects) {
+      const d = document.createElement('div');
+      d.className = 'hlBox' + (curHit && curHit.page === pagina
+        && curHit.occ === r.occ ? ' cur' : '');
+      d.style.left = (r.x * 100) + '%';
+      d.style.top = (r.y * 100) + '%';
+      d.style.width = (r.w * 100) + '%';
+      d.style.height = (r.h * 100) + '%';
+      layer.appendChild(d);
+    }
+    return layer;
+  };
+  try {
+    if (mode() === 'scroll') {
+      const visibles = [...box.querySelectorAll('.sp')]
+        .filter((d) => d.querySelector('canvas')
+          && busq.hits.some((h) => h.page === Number(d.dataset.i)));
+      for (const d of visibles) {
+        const pagina = Number(d.dataset.i);
+        const rects = await highlightRects(me, pagina, busq.q);
+        if (seq !== hlSeq || R !== me) return;
+        if (d.isConnected && rects.length) d.appendChild(capa(rects, pagina));
+      }
+    } else {
+      const canvases = [...box.querySelectorAll(':scope > canvas')];
+      // Los canvas van en orden de lectura salvo RTL, que los invierte.
+      const paginas = rtl() ? [...me.pages].reverse() : me.pages;
+      for (let i = 0; i < canvases.length; i++) {
+        const pagina = paginas[i];
+        if (!pagina || !busq.hits.some((h) => h.page === pagina)) continue;
+        const rects = await highlightRects(me, pagina, busq.q);
+        if (seq !== hlSeq || R !== me) return;
+        const c = canvases[i];
+        if (!c.isConnected || !rects.length) continue;
+        box.appendChild(capa(rects, pagina,
+          `left:${c.offsetLeft}px;top:${c.offsetTop}px;`
+          + `width:${c.clientWidth}px;height:${c.clientHeight}px;right:auto;bottom:auto`));
+      }
+    }
+  } catch { /* sin resaltado si el texto falla: la búsqueda sigue */ }
+}
+
+function updateSearchNav() {
+  const busq = R?.search;
+  const total = busq?.hits.length || 0;
+  $('#searchPrev').disabled = !total;
+  $('#searchNext').disabled = !total;
+  $('#searchCount').textContent = total
+    ? (busq.cur >= 0 ? `${busq.cur + 1} de ${total}`
+      : `${total} ${total === 1 ? 'coincidencia' : 'coincidencias'}`)
+    : '';
+  document.querySelectorAll('#searchResults .srItem').forEach((b) => {
+    const activa = total && busq.cur >= 0
+      && Number(b.dataset.page) === busq.hits[busq.cur].page;
+    b.classList.toggle('on', !!activa);
+  });
+}
+// Anterior/siguiente con vuelta al principio/final, contador y
+// resaltado de la coincidencia actual en la página.
+function goSearchHit(delta) {
+  const me = R;
+  const busq = me?.search;
+  if (!me?.pdf || !busq?.hits.length) return;
+  busq.cur = busq.cur < 0
+    ? (delta > 0 ? 0 : busq.hits.length - 1)
+    : (busq.cur + delta + busq.hits.length) % busq.hits.length;
+  const hit = busq.hits[busq.cur];
+  updateSearchNav();
+  goTo(hit.page);
+  if (mode() === 'scroll' && me.tops && me.sz) {
+    // Centrar la coincidencia, no solo el principio de la página.
+    highlightRects(me, hit.page, busq.q).then((rects) => {
+      if (R !== me) return;
+      const r = rects.find((x) => x.occ === hit.occ);
+      if (!r) return;
+      const [w, h] = me.sz[hit.page - 1];
+      const altoPagina = me.Wc * h / w;
+      stg.scrollTop = Math.max(0,
+        (me.tops[hit.page - 1] || 0) + r.y * altoPagina - stg.clientHeight * 0.35);
+      renderHighlights();
+    }).catch(() => {});
+  } else {
+    renderHighlights();
+  }
+  if (innerWidth <= 700 && document.activeElement?.closest?.('#searchResults')) {
+    toggleSide(false);
+  }
+}
+$('#searchPrev').addEventListener('click', () => goSearchHit(-1));
+$('#searchNext').addEventListener('click', () => goSearchHit(1));
+
 let searchSeq = 0;
 async function searchPdf(query) {
   const me = R;
@@ -2579,42 +3180,75 @@ async function searchPdf(query) {
   const info = $('#searchInfo');
   const boxEl = $('#searchResults');
   boxEl.replaceChildren();
-  if (!q || !me?.pdf) { info.textContent = ''; return; }
+  if (!q || !me?.pdf) {
+    if (me) me.search = null;
+    info.textContent = '';
+    updateSearchNav();
+    renderHighlights();
+    return;
+  }
+  const busq = me.search = { q, query, hits: [], cur: -1 };
+  me.hlCache?.clear();
+  updateSearchNav();
   const n = me.pdf.numPages;
-  let found = 0;
+  let paginas = 0;
   info.textContent = 'Buscando…';
   for (let i = 1; i <= n; i++) {
     if (seq !== searchSeq || R !== me) return;
     let text = '';
     try { text = await pageText(me, i); } catch { continue; }
     const plain = text.replace(/\s+/g, ' ');
-    const at = norm(plain).indexOf(q);
+    const normPlain = norm(plain);
+    let at = normPlain.indexOf(q);
     if (at >= 0) {
-      found++;
-      const start = Math.max(0, at - 45);
-      const snippet = (start ? '…' : '') + plain.slice(start, at + q.length + 65) + '…';
+      paginas++;
+      let occ = 0;
+      const primero = at;
+      while (at >= 0 && busq.hits.length < 500) {
+        busq.hits.push({ page: i, occ: occ++ });
+        at = normPlain.indexOf(q, at + Math.max(1, q.length));
+      }
+      const start = Math.max(0, primero - 45);
+      const snippet = (start ? '…' : '') + plain.slice(start, primero + q.length + 65) + '…';
       const b = document.createElement('button');
       b.className = 'srItem';
-      b.innerHTML = `<b>Página ${i}</b><span>${esc(snippet)}</span>`;
+      b.dataset.page = i;
+      b.innerHTML = `<b>Página ${i}${occ > 1 ? ' · ' + occ + ' coincidencias' : ''}</b>`
+        + `<span>${esc(snippet)}</span>`;
       b.onclick = () => {
-        goTo(i);
+        const idx = busq.hits.findIndex((h) => h.page === i);
+        if (idx >= 0) { busq.cur = idx - 1; goSearchHit(1); }
+        else goTo(i);
         if (innerWidth <= 700) toggleSide(false);
       };
       boxEl.appendChild(b);
-      if (found >= 100) { info.textContent = '100 resultados o más. Afina la búsqueda.'; return; }
+      updateSearchNav();
+      if (busq.hits.length >= 500) {
+        info.textContent = '500 coincidencias o más. Afina la búsqueda.';
+        renderHighlights();
+        return;
+      }
     }
     if (i % 25 === 0) {
-      info.textContent = `Buscando… ${i}/${n} páginas · ${found} resultados`;
+      info.textContent = `Buscando… ${i}/${n} páginas · ${busq.hits.length} coincidencias`;
       await new Promise((r) => setTimeout(r, 0));
     }
   }
-  info.textContent = found
-    ? `${found} página${found === 1 ? '' : 's'} con «${query}»`
+  if (seq !== searchSeq || R !== me) return;
+  info.textContent = busq.hits.length
+    ? `${busq.hits.length} coincidencia${busq.hits.length === 1 ? '' : 's'} `
+      + `en ${paginas} página${paginas === 1 ? '' : 's'} con «${query}»`
     : `Sin resultados para «${query}». Si es un manga escaneado, puede que no tenga texto.`;
+  updateSearchNav();
+  renderHighlights();
 }
 $('#searchForm').addEventListener('submit', (e) => {
   e.preventDefault();
-  searchPdf($('#searchQ').value.trim());
+  const query = $('#searchQ').value.trim();
+  // Repetir la misma búsqueda (Enter otra vez) salta a la siguiente
+  // coincidencia, como en los lectores de PDF.
+  if (R?.search?.query === query && R.search.hits.length) goSearchHit(1);
+  else searchPdf(query);
 });
 $('#pageTextBtn').addEventListener('click', async () => {
   if (!R?.pdf) return;
@@ -2694,6 +3328,9 @@ function ui() {
   $('#zl').textContent = Math.round((sc ? cfg.zw : Z.s) * 100) + '%';
   $('#nx').hidden = !(last && R.s.vols[i + 1]);
   $('#pv').hidden = !(R.pages[0] <= 1 && R.s.vols[i - 1]);
+  if (document.activeElement?.hidden) {
+    try { $('#reader').focus({ preventScroll: true }); } catch { /* sin foco */ }
+  }
   const marked = bookmarks().includes(R.p);
   $('#markBtn').textContent = marked ? '★' : '☆';
   $('#markBtn').setAttribute('aria-pressed', String(marked));
@@ -2711,6 +3348,7 @@ function ui() {
   document.querySelector('[data-r="fit"]').hidden = sc;
   $('#reader').style.setProperty('--sb', THEMES[cfg.theme][1]);
   hl();
+  announcePage();
 }
 function goTo(p) {
   if (!R?.pdf) return;
@@ -2735,6 +3373,7 @@ $('#pn').addEventListener('change', (e) => {
   e.target.blur();
 });
 $('#pn').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.preventDefault(); closeReader(); return; }
   e.stopPropagation();
   if (e.key === 'Enter') e.target.blur();
 });
@@ -2780,6 +3419,10 @@ function toggleSide(force) {
   cfg.side = force !== undefined ? force : !cfg.side;
   saveCfg();
   $('#reader').classList.toggle('sd', cfg.side);
+  if (!cfg.side && $('#side').contains(document.activeElement)) {
+    try { $('#reader').focus({ preventScroll: true }); } catch { /* sin foco */ }
+  }
+  setInert($('#side'), !cfg.side);
   if (cfg.side) buildSide();
   setTimeout(() => R?.pdf && draw(), 30);
 }
@@ -2798,23 +3441,59 @@ function releaseWake() {
 function shut() {
   if (!R) return;
   saveNow();
-  cleanPdf(R);
+  cleanPdf(R); // aborta descarga/carga/pintados en curso
   R = null;
   rid++;
+  searchSeq++;
+  hlSeq++;
+  hideReaderError();
   $('#reader').hidden = true;
+  $('#reader').removeAttribute('aria-busy');
   box.replaceChildren();
   document.body.style.overflow = '';
   if (wl) { wl.release().catch(() => {}); wl = null; }
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  // Fondo otra vez interactivo antes de restaurar el foco.
+  deactivateReaderModal();
   render();
+  postShell('lector-cerrado');
   if (afterSheet) {
     const a = afterSheet;
     afterSheet = null;
+    // Al cerrar la ficha se vuelve a la tarjeta que abrió el lector,
+    // no a un botón del lector ya oculto.
+    const destino = restoreReturnFocus();
+    if (destino) lastFocus = destino;
     openSheet(a);
+  } else {
+    restoreReturnFocus();
   }
+  lastAnnouncedPage = '';
 }
 const closeReader = () => (history.state?.r ? history.back() : shut());
 addEventListener('popstate', () => { if (R) shut(); });
+
+// Trampa de foco del diálogo: Tab/Shift+Tab circulan solo por los
+// controles visibles del lector (barras ocultas, panel cerrado y
+// paneles de pestaña ocultos quedan fuera por inert/visibility y
+// por el filtro de visibilidad de aquí).
+$('#reader').addEventListener('keydown', (e) => {
+  if (e.key !== 'Tab' || !R || $('#reader').hidden) return;
+  const focusables = [...$('#reader').querySelectorAll(
+    'button:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])')]
+    .filter((el) => el.getClientRects().length
+      && !el.closest('[hidden]') && !el.closest('.bar.h'));
+  e.preventDefault();
+  if (!focusables.length) {
+    try { $('#reader').focus({ preventScroll: true }); } catch { /* sin foco */ }
+    return;
+  }
+  const i = focusables.indexOf(document.activeElement);
+  const destino = i < 0
+    ? (e.shiftKey ? focusables[focusables.length - 1] : focusables[0])
+    : focusables[(i + (e.shiftKey ? -1 : 1) + focusables.length) % focusables.length];
+  destino.focus({ preventScroll: true });
+});
 
 $('#reader').addEventListener('click', (e) => {
   const b = e.target.closest('[data-r]');
@@ -2871,10 +3550,22 @@ $('#reader').addEventListener('click', (e) => {
 
 addEventListener('keydown', (e) => {
   if (!R || $('#reader').hidden) return;
+  // Escape cierra el diálogo modal también desde inputs (buscar,
+  // número de página) y con el panel de error visible.
+  if (e.key === 'Escape') { e.preventDefault(); closeReader(); return; }
+  // F3/Shift+F3: siguiente/anterior coincidencia de la búsqueda.
+  if (e.key === 'F3' && R.search?.hits.length) {
+    e.preventDefault();
+    goSearchHit(e.shiftKey ? -1 : 1);
+    return;
+  }
   // Ctrl+←/→ cambia de panel y Ctrl+F/B son del navegador: el lector
   // no debe reaccionar además a esas combinaciones.
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+  // Dentro del panel lateral, flechas/Inicio/Fin son de sus controles
+  // (miniaturas, pestañas), no paso de página.
+  if (e.target.closest?.('#side')) return;
   const k = e.key;
   if (k === ' ' && e.target.closest?.('button')) return; // activación nativa
   if (k === 'ArrowRight') side(1);

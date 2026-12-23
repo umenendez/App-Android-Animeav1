@@ -8,14 +8,14 @@
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f2fa" />
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0a0e1a" />
 <title>Descubrir · Últimas novedades</title>
-<script src="theme.js?v=180"></script>
-<script src="config.js?v=180"></script>
-<link rel="stylesheet" href="descubrir.css?v=180" />
+<script src="theme.js?v=190"></script>
+<script src="config.js?v=190"></script>
+<link rel="stylesheet" href="descubrir.css?v=190" />
 </head>
 <body>
 <header class="cabecera">
   <h1>Descubrir</h1>
-  <input id="buscador" type="search" placeholder="Filtrar en esta fuente…" aria-label="Filtrar novedades de esta fuente" autocomplete="off" enterkeyhint="search" />
+  <input id="buscador" type="search" placeholder="Buscar por título, slug o fuente…" aria-label="Buscar en esta fuente por título, nombre en tu lista, slug o fuente" autocomplete="off" enterkeyhint="search" />
   <div id="accionesRapidas">
     <button type="button" id="btnActualizar" class="icon-btn" data-accion="actualizar" aria-label="Actualizar novedades">⟳</button>
     <button type="button" id="btnGestionFuentes" class="icon-btn" aria-label="Gestionar fuentes">≣</button>
@@ -31,7 +31,11 @@
 <p id="avisoLista" class="aviso-lista" role="alert" hidden>Tu lista de Anime no está cargada en este dispositivo, así que Descubrir no puede reconocer lo que ya tienes ni añadir a tus listas. Inicia sesión en el panel Anime y vuelve aquí.</p>
 <main id="contenido">
   <section aria-labelledby="titFuente">
-    <h2 id="titFuente">Últimas novedades</h2>
+    <div class="cabecera-fuente">
+      <h2 id="titFuente">Últimas novedades</h2>
+      <span id="contadorNuevos" class="contador-nuevos" hidden></span>
+      <span id="actualizadoCache" class="actualizado-cache" role="status"></span>
+    </div>
     <div id="novedades" class="rejilla"><p class="vacio">Cargando novedades…</p></div>
     <div id="cargarMasZona" class="cargar-mas" hidden>
       <p id="estadoMas" role="status" aria-live="polite"></p>
@@ -44,6 +48,22 @@
 <dialog id="selectorLista" aria-labelledby="selectorTitulo">
   <h2 id="selectorTitulo">Añadir a…</h2>
   <p id="selectorObra" class="selector-obra"></p>
+  <div class="selector-opciones-anadir">
+    <label class="selector-campo">Estado
+      <select id="selectorEstado">
+        <option value="@" selected>Por ver</option>
+        <option value="-">Viendo</option>
+        <option value="✔">Visto</option>
+        <option value="✖">Sin ver</option>
+        <option value="📉">Dropeado</option>
+      </select>
+    </label>
+    <label class="selector-campo"><span id="selectorCapituloEtiqueta">Capítulo inicial</span>
+      <input id="selectorCapitulo" type="number" min="0" max="100000" step="any" inputmode="decimal" placeholder="Sin capítulo" autocomplete="off" />
+    </label>
+  </div>
+  <p id="selectorCapituloAyuda" class="selector-ayuda" role="status"></p>
+  <p class="selector-ayuda">Elige la lista para confirmar el alta con ese estado y capítulo.</p>
   <div id="selectorListas" class="selector-listas"></div>
   <button type="button" id="selectorCancelar" class="selector-cancelar">Cancelar</button>
 </dialog>
@@ -199,7 +219,7 @@
 </dialog>
 <div id="menuTarjeta" role="menu" aria-label="Acciones de la tarjeta" hidden></div>
 <div id="toast" role="status" aria-live="polite" hidden></div>
-<script src="panel-bridge.js?v=180"></script>
-<script src="descubrir.js?v=180"></script>
+<script src="panel-bridge.js?v=190"></script>
+<script src="descubrir.js?v=190"></script>
 </body>
 </html>

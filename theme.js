@@ -87,7 +87,7 @@
       tema: 'auto',
       acento: 'rojo',
       tarjetas: { radio: 12, sombra: true, borde: true },
-      descubrir: { fuente: 'animeav1' },
+      descubrir: { fuente: 'animeav1', avisosNuevos: true },
       accionesRapidas: ACCIONES.map(function (id) {
         return { id: id, activa: id === 'actualizar' || id === 'personalizar' };
       }),
@@ -464,6 +464,8 @@
         // fuente manual guardada también es válida como inicial.
         fuente: (typeof desc.fuente === 'string'
           && /^[a-z0-9-]{1,40}$/i.test(desc.fuente)) ? desc.fuente : d.descubrir.fuente,
+        // v1.9.0: marcas «Nuevo» y contador por fuente en Descubrir.
+        avisosNuevos: bool(desc.avisosNuevos, d.descubrir.avisosNuevos),
       },
       accionesRapidas: listaOrdenable(entrada.accionesRapidas, ACCIONES,
         function (id) { return id === 'actualizar' || id === 'personalizar'; }),

@@ -258,6 +258,91 @@
       if (campo) throw new Error("CAMPO_NO_REPRESENTABLE:" + campo);
     }
   }
+
+  // --- Alta tolerante desde Descubrir (v1.9, bloque C) -----------------------
+  // Campos aceptados en la serie de ADD_SERIE_COMPLETA / ADD_SERIE_LOCAL:
+  //   estado: `estado` | `state` | `estadoSerie` (mandan sobre `status`) o el
+  //     propio `status`; valor: símbolo (- ✔ ✖ 📉 @) o etiqueta («Viendo»,
+  //     «Visto», «Sin ver», «Dropeado», «Por ver», equivalentes EN/AniList).
+  //   último capítulo: `lastEpisodeUrl` | `ultimoCapituloUrl` (URL) o
+  //     `ultimoCapitulo` | `capitulo` | `chapter` | `episode` | `episodio` |
+  //     `progreso` | `progress` (URL o número). Un número con URL AnimeAV1
+  //     /media/<slug> se convierte en /media/<slug>/<n>; si no se puede
+  //     construir el enlace, el número se conserva como `capitulo` en
+  //     local/nube y en Sheets se avisa (CAPITULO_NO_GUARDADO_EN_SHEETS).
+  // Sin estos campos (o con valores no reconocibles) se conserva el
+  // comportamiento anterior: manda `status`/`lastEpisodeUrl` tal cual.
+  const ESTADOS_POR_ETIQUETA = {
+    "-": "-", "✔": "✔", "✖": "✖", "📉": "📉", "@": "@",
+    viendo: "-", watching: "-", current: "-", repeating: "-", "en curso": "-",
+    visto: "✔", vista: "✔", completado: "✔", completada: "✔", completed: "✔", terminado: "✔", terminada: "✔",
+    "sin ver": "✖", "no visto": "✖", "no vista": "✖", unwatched: "✖",
+    dropeado: "📉", dropeada: "📉", abandonado: "📉", abandonada: "📉", dropped: "📉",
+    "por ver": "@", pendiente: "@", planificado: "@", planning: "@", "plan to watch": "@",
+  };
+  function normalizarEstadoSerie(v) {
+    if (typeof v !== "string") return null;
+    const s = v.trim();
+    if (ESTADOS_POR_ETIQUETA[s]) return ESTADOS_POR_ETIQUETA[s];
+    return ESTADOS_POR_ETIQUETA[normalizarTitulo(s).replace(/\s+/g, " ").trim()] || null;
+  }
+  function capituloEntradaSerie(s, url) {
+    for (const campo of ["lastEpisodeUrl", "ultimoCapituloUrl", "ultimoCapitulo", "capitulo", "chapter", "episode", "episodio", "progreso", "progress"]) {
+      const v = s?.[campo];
+      if (v === undefined || v === null || (typeof v === "string" && !v.trim())) continue;
+      if (typeof v === "string" && /^https?:\/\//i.test(v.trim())) return { lastEpisodeUrl: v.trim() };
+      const texto = typeof v === "number" ? String(v) : String(v).trim();
+      const m = texto.match(/^(?:cap(?:[ií]tulo)?\.?\s*)?(\d+(?:[.,]\d+)?)$/i);
+      if (!m) continue;
+      const n = parseFloat(m[1].replace(",", "."));
+      if (!Number.isFinite(n) || n <= 0) continue;
+      const ficha = String(url || "").trim().match(/^(https?:\/\/(?:www\.)?animeav1\.com\/media\/[^/?#]+)\/?$/i);
+      if (ficha && Number.isInteger(n)) return { lastEpisodeUrl: `${ficha[1]}/${n}` };
+      return { capitulo: n };
+    }
+    return null;
+  }
+  function aplicarEstadoCapituloEntrada(s) {
+    if (!esObjetoPlano(s)) return s;
+    const serie = { ...s };
+    const estado = normalizarEstadoSerie(serie.estado) || normalizarEstadoSerie(serie.state)
+      || normalizarEstadoSerie(serie.estadoSerie) || normalizarEstadoSerie(serie.status);
+    if (estado) serie.status = estado;
+    const cap = capituloEntradaSerie(serie, serie.url ?? serie.siteUrl);
+    if (cap?.lastEpisodeUrl) { serie.lastEpisodeUrl = cap.lastEpisodeUrl; delete serie.capitulo; }
+    else if (cap?.capitulo && !String(serie.lastEpisodeUrl || "").trim()) serie.capitulo = cap.capitulo;
+    return serie;
+  }
+
+  // Posición original para deshacer (eliminar/mover): `serie.posicion` =
+  // { indice, fila, despuesDe: {title,url}, antesDe: {title,url} }. Los
+  // vecinos mandan sobre el índice (la lista pudo cambiar entre medias) y
+  // `fila` solo se reutiliza si está libre; si no, se añade al final como
+  // siempre. Sin posición, el alta es la de siempre (al final).
+  function posicionEntradaSerie(s) {
+    const p = s?.posicion;
+    if (!esObjetoPlano(p)) return null;
+    const vecino = (v) => (esObjetoPlano(v) && (String(v.title || "").trim() || String(v.url || "").trim())
+      ? { title: String(v.title || ""), url: String(v.url || "") } : null);
+    const pos = {
+      indice: Number.isInteger(p.indice) && p.indice >= 0 ? p.indice : null,
+      fila: Number.isInteger(p.fila) && p.fila >= 2 ? p.fila : null,
+      despuesDe: vecino(p.despuesDe), antesDe: vecino(p.antesDe),
+    };
+    return (pos.indice !== null || pos.fila !== null || pos.despuesDe || pos.antesDe) ? pos : null;
+  }
+  function indiceInsercionLocal(items, pos) {
+    if (!pos) return items.length;
+    if (pos.despuesDe) {
+      const ref = buscarDuplicadoEnItems(items, pos.despuesDe);
+      if (ref) return items.indexOf(ref) + 1;
+    }
+    if (pos.antesDe) {
+      const ref = buscarDuplicadoEnItems(items, pos.antesDe);
+      if (ref) return items.indexOf(ref);
+    }
+    return pos.indice !== null ? Math.min(pos.indice, items.length) : items.length;
+  }
   // localStorage (no sessionStorage): tiene que sobrevivir a cerrar del
   // todo la app y volver a abrirla, no solo a recargar la pestaña. Sigue
   // sin evitar el aviso pasada la hora de vida del token (eso ya es un
@@ -1224,7 +1309,8 @@
     return Number.isFinite(n) && n > 0 ? (Math.min(10, Math.round(n * 10) / 10)).toFixed(1) : "";
   }
 
-  function itemLocal(x, row) {
+  function itemLocal(entrada, row) {
+    const x = aplicarEstadoCapituloEntrada(entrada) || {};
     const title = String(x?.title ?? "").trim();
     if (!title) return null;
     const anilistId = extraerAnilistId(x);
@@ -1235,6 +1321,9 @@
       cover: String(x.cover ?? "").trim(), lastEpisodeUrl: String(x.lastEpisodeUrl ?? "").trim(), group: String(x.group ?? "").trim(), isGroup: !!x.isGroup,
       ...(anilistId ? { anilistId } : {}),
       ...(x.groupId ? { groupId: String(x.groupId) } : {}),
+      // Último capítulo numérico sin enlace construible (v1.9): aditivo.
+      ...(Number.isFinite(Number(x.capitulo)) && Number(x.capitulo) > 0 && !String(x.lastEpisodeUrl || "").trim()
+        ? { capitulo: Number(x.capitulo) } : {}),
       // Tipo/formato de la obra (v1.8): Descubrir ya no tiene que adivinarlo
       // por género o URL. Solo valores conocidos; el resto no se guarda.
       ...(["ANIME", "MANGA"].includes(String(x.tipo || "").toUpperCase()) ? { tipo: String(x.tipo).toUpperCase() } : {}),
@@ -1333,6 +1422,8 @@
       const limpias = (series || []).filter((a) => a && typeof a.title === "string").map((a) => ({
         title: a.title, url: a.url || "", status: a.status || "", genre: a.genre || "",
         score: a.score || "", isGroup: a.isGroup === true, group: a.group || "",
+        lastEpisodeUrl: a.lastEpisodeUrl || "",
+        ...(Number.isFinite(Number(a.capitulo)) && Number(a.capitulo) > 0 ? { capitulo: Number(a.capitulo) } : {}),
         ...(Number.isInteger(a.anilistId) ? { anilistId: a.anilistId } : {}),
         ...(a.tipo ? { tipo: a.tipo } : {}), ...(a.format ? { format: a.format } : {}),
       }));
@@ -1365,15 +1456,35 @@
   // hay otra URL; en local/nube además se guarda como anilistId (aditivo).
   // En Sheets, si la URL es de otro sitio, el id no cabe sin romper el
   // formato A:L: se avisa en la respuesta (avisos) en vez de perderlo en silencio.
+  // Columnas que gestiona la app en la hoja: A género, C nota, D título,
+  // F estado, J portada, K último capítulo, L grupo. B, E, G, H, I y M en
+  // adelante son del usuario: ni el alta ni el borrado las tocan (antes el
+  // alta escribía A:L entero y el borrado de mover eliminaba la fila
+  // completa con deleteDimension, columnas ajenas incluidas).
+  const COLUMNAS_GESTIONADAS = [0, 2, 3, 5, 9, 10, 11];
+  async function escribirCeldasGestionadas(fila, celdas) {
+    const requests = COLUMNAS_GESTIONADAS.map((col) => {
+      const celda = celdas[col] || { userEnteredValue: { stringValue: "" } };
+      const fields = ["userEnteredValue"];
+      if (col === 3) fields.push("textFormatRuns");
+      if (celda.userEnteredFormat?.numberFormat) fields.push("userEnteredFormat.numberFormat");
+      return { updateCells: {
+        range: { sheetId: gid, startRowIndex: fila - 1, endRowIndex: fila, startColumnIndex: col, endColumnIndex: col + 1 },
+        rows: [{ values: [celda] }], fields: fields.join(","),
+      } };
+    });
+    await sheetsFetch(":batchUpdate", { method: "POST", body: JSON.stringify({ requests }) });
+  }
+
   async function agregarSerieCompleta(s) {
     const title = String(s?.title ?? "").trim();
     if (!title) throw new Error("FALTA_TITULO");
     const anilistId = extraerAnilistId(s);
-    const serie = {
+    const serie = aplicarEstadoCapituloEntrada({
       ...s, title,
       url: String(s.url ?? s.siteUrl ?? "").trim() || (anilistId ? `https://anilist.co/anime/${anilistId}` : ""),
       ...(anilistId ? { anilistId } : {}),
-    };
+    });
     const esLocal = await esListaLocal();
     if (!esLocal) {
       const estadoCfg = configTemporal ? { config: configTemporal } : leerConfigGuardada();
@@ -1384,37 +1495,56 @@
     const existentes = await obtenerListaCompleta();
     if (buscarDuplicadoEnItems(existentes, serie)) throw new Error("YA_EXISTE");
     const sheetName = await getSheetName();
-    const fila = await siguienteFilaLibre(sheetName);
+    // Deshacer: la fila original solo se reutiliza si su título sigue vacío
+    // (nadie la ocupó entre medias); si no, alta normal al final.
+    let fila = null;
+    const pos = posicionEntradaSerie(serie);
+    if (pos?.fila && !existentes.some((a) => Number(a.row) === pos.fila)) {
+      try {
+        const data = await sheetsFetch(`?ranges=${encodeURIComponent(rango(sheetName, `D${pos.fila}:D${pos.fila}`))}&fields=sheets.data.rowData.values(formattedValue)`);
+        if (!(data.sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.formattedValue || "").trim()) fila = pos.fila;
+      } catch (e) { fila = null; } // sin poder comprobar, no se escribe sobre una fila ajena
+    }
+    if (!fila) fila = await siguienteFilaLibre(sheetName);
     const num = parseFloat(String(serie.score ?? "").replace(",", "."));
-    const valores = new Array(12).fill(null).map(() => ({}));
-    valores[0] = { userEnteredValue: { stringValue: String(serie.genre ?? "") } };
-    valores[2] = Number.isFinite(num) && num > 0 ? { userEnteredValue: { numberValue: num }, userEnteredFormat: { numberFormat: { type: "NUMBER", pattern: "0.0" } } } : {};
-    valores[3] = serie.url && !String(serie.url).startsWith("group:")
-      ? { userEnteredValue: { stringValue: title }, textFormatRuns: [{ startIndex: 0, format: { link: { uri: String(serie.url) } } }] }
-      : { userEnteredValue: { stringValue: title } };
-    valores[5] = { userEnteredValue: { stringValue: String(serie.status ?? "") } };
-    if (serie.cover) valores[9] = { userEnteredValue: { formulaValue: formulaImagen(serie.cover) } };
-    if (serie.lastEpisodeUrl) valores[10] = { userEnteredValue: { stringValue: String(serie.lastEpisodeUrl) } };
     const grupo = String(serie.group ?? "").trim() || (serie.isGroup ? title : "");
-    if (grupo) valores[11] = { userEnteredValue: { stringValue: grupo } };
-    await sheetsFetch(":batchUpdate", { method: "POST", body: JSON.stringify({ requests: [{ updateCells: {
-      range: { sheetId: gid, startRowIndex: fila - 1, endRowIndex: fila, startColumnIndex: 0, endColumnIndex: 12 },
-      rows: [{ values: valores }], fields: "userEnteredValue,textFormatRuns,userEnteredFormat.numberFormat"
-    }}] }) });
+    await escribirCeldasGestionadas(fila, {
+      0: { userEnteredValue: { stringValue: String(serie.genre ?? "") } },
+      2: Number.isFinite(num) && num > 0
+        ? { userEnteredValue: { numberValue: num }, userEnteredFormat: { numberFormat: { type: "NUMBER", pattern: "0.0" } } }
+        : { userEnteredValue: { stringValue: "" } },
+      3: serie.url && !String(serie.url).startsWith("group:")
+        ? { userEnteredValue: { stringValue: title }, textFormatRuns: [{ startIndex: 0, format: { link: { uri: String(serie.url) } } }] }
+        : { userEnteredValue: { stringValue: title }, textFormatRuns: [] },
+      5: { userEnteredValue: { stringValue: String(serie.status ?? "") } },
+      9: serie.cover ? { userEnteredValue: { formulaValue: formulaImagen(serie.cover) } } : { userEnteredValue: { stringValue: "" } },
+      10: { userEnteredValue: { stringValue: String(serie.lastEpisodeUrl ?? "") } },
+      11: { userEnteredValue: { stringValue: grupo } },
+    });
     if (serie.cover) precachearImagen(serie.cover);
     const avisos = [];
     if (anilistId && extraerAnilistId({ url: serie.url }) !== anilistId) avisos.push("ANILIST_ID_NO_GUARDADO_EN_SHEETS");
     if (serie.groupId && !serie.isGroup) avisos.push("GROUP_ID_NO_GUARDADO_EN_SHEETS");
+    if (Number(serie.capitulo) > 0 && !String(serie.lastEpisodeUrl || "").trim()) avisos.push("CAPITULO_NO_GUARDADO_EN_SHEETS");
     return avisos.length ? { row: fila, avisos } : fila;
   }
 
+  // Borrar una serie (local/nube/Sheets). En Sheets NO se elimina la fila:
+  // se verifica la identidad (título y, si viene, URL de esa fila exacta) y
+  // se limpian solo las columnas gestionadas. Así no se pisan columnas
+  // ajenas (B, E, G, H, I, M+), las filas de debajo no cambian de número y
+  // deshacer puede restaurar la serie en su fila original. Sin título que
+  // verificar no se borra nada en la hoja.
   async function eliminarSerie(row, title, url = "") {
     if (await esListaLocal()) return eliminarSerieLocal(row, { title, url });
     const n = Number(row);
     if (!Number.isInteger(n) || n < 2) throw new Error("FILA_NO_ENCONTRADA");
+    if (!String(title || "").trim()) throw new Error("FILA_CAMBIADA");
     const sheetName = await getSheetName();
     await verificarFilaHoja(sheetName, n, { title, url });
-    await sheetsFetch(":batchUpdate", { method: "POST", body: JSON.stringify({ requests: [{ deleteDimension: { range: { sheetId: gid, dimension: "ROWS", startIndex: n - 1, endIndex: n } } }] }) });
+    await escribirCeldasGestionadas(n, {
+      3: { userEnteredValue: { stringValue: "" }, textFormatRuns: [] },
+    });
   }
 
   function idGrupoNuevo() {
@@ -1730,14 +1860,18 @@
     const title = String(datos?.title ?? "").trim();
     if (!title) throw new Error("FALTA_TITULO");
     const anilistId = extraerAnilistId(datos);
-    const serie = { ...datos, title, url: String(datos.url ?? datos.siteUrl ?? "").trim() || (anilistId ? `https://anilist.co/anime/${anilistId}` : ""), ...(anilistId ? { anilistId } : {}) };
+    const serie = aplicarEstadoCapituloEntrada({ ...datos, title, url: String(datos.url ?? datos.siteUrl ?? "").trim() || (anilistId ? `https://anilist.co/anime/${anilistId}` : ""), ...(anilistId ? { anilistId } : {}) });
     validarSerieEntrada(serie, { nube: !!listaNube(listaLocalId) });
     const d = leerDatosLocal();
     if (d.corrupto) throw new Error("DATOS_CORRUPTOS:" + listaLocalId);
     if (buscarDuplicadoEnItems(d.items, serie)) throw new Error("YA_EXISTE");
-    const it = itemLocal(serie, d.siguiente);
-    d.siguiente++;
-    d.items.push(it);
+    // Deshacer: vuelve a su índice (vecinos mandan) y a su fila si está
+    // libre; sin posición, al final con fila nueva, como siempre.
+    const pos = posicionEntradaSerie(serie);
+    const fila = pos?.fila && !d.items.some((i) => i.row === pos.fila) ? pos.fila : d.siguiente;
+    const it = itemLocal(serie, fila);
+    d.siguiente = Math.max(d.siguiente, fila + 1);
+    d.items.splice(indiceInsercionLocal(d.items, pos), 0, it);
     guardarDatosLocal(d);
     if (it.cover) precachearImagen(it.cover);
     return it.row;
@@ -2605,7 +2739,7 @@
     return {
       id: sid, titulo: it.title, url: it.url, nota: it.score === "" ? null : Number(it.score), estado: it.status,
       genero: it.genre, portada: it.cover, ultimo_cap_url: it.lastEpisodeUrl,
-      extra: { group: it.group || "", isGroup: !!it.isGroup, ...(anilistId ? { anilistId } : {}), ...(it.groupId ? { groupId: it.groupId } : {}), ...(it.tipo ? { tipo: it.tipo } : {}), ...(it.format ? { format: it.format } : {}) },
+      extra: { group: it.group || "", isGroup: !!it.isGroup, ...(anilistId ? { anilistId } : {}), ...(it.groupId ? { groupId: it.groupId } : {}), ...(it.tipo ? { tipo: it.tipo } : {}), ...(it.format ? { format: it.format } : {}), ...(Number(it.capitulo) > 0 ? { capitulo: Number(it.capitulo) } : {}) },
       actualizado: loc,
     };
   }
@@ -2746,9 +2880,10 @@
         status: s.estado || "", cover: s.portada || "", lastEpisodeUrl: s.ultimo_cap_url || "", group: String(s.extra?.group || "").trim(), isGroup: !!s.extra?.isGroup,
         ...(extraerAnilistId({ anilistId: s.extra?.anilistId, url: s.url }) ? { anilistId: extraerAnilistId({ anilistId: s.extra?.anilistId, url: s.url }) } : {}),
         ...(s.extra?.groupId ? { groupId: String(s.extra.groupId) } : {}),
+        ...(Number(s.extra?.capitulo) > 0 ? { capitulo: Number(s.extra.capitulo) } : {}),
       };
       let it;
-      if (idx >= 0) { it = d.items[idx]; if (hashItem({ ...it, ...campos }) !== hashItem(it)) cambios++; Object.assign(it, campos); }
+      if (idx >= 0) { it = d.items[idx]; if (hashItem({ ...it, ...campos }) !== hashItem(it)) cambios++; Object.assign(it, campos); if (!campos.capitulo) delete it.capitulo; }
       else { it = { row: d.siguiente++, ...campos }; d.items.push(it); n.ids[it.row] = s.id; filaDe.set(s.id, it.row); cambios++; }
       const h = hashItem(it);
       // «servidor» (Worker nuevo) es la marca del servidor para esa serie, si viene.

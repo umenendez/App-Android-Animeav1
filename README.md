@@ -1,4 +1,4 @@
-# AnimeAV1 Biblioteca 1.8.0
+# AnimeAV1 Biblioteca 1.9.0
 
 Una sola PWA instalable con tres paneles, en este orden al deslizar:
 
@@ -24,8 +24,16 @@ Una sola PWA instalable con tres paneles, en este orden al deslizar:
    ⚙; todo viaja con el JSON de ajustes.
    Cada tarjeta lleva portada, título, episodio/capítulo y «hace X» si la
    fuente lo da; lo que ya tienes sale con ✓ y tu nombre de la lista,
-   las temporadas con «Ya tienes…» y el botón «+» deja elegir a qué
-   lista añadirlo. Sin conexión se ve lo último guardado con su hora.
+   las temporadas con «Ya tienes…» y el botón «+» deja elegir lista,
+   estado (Por ver / Viendo / Visto / Sin ver / Dropeado) y capítulo
+   inicial. **Lo nuevo desde tu última visita** a cada fuente lleva
+   marca «Nuevo», contador en el selector de fuentes y badge en la
+   pestaña/indicador de Descubrir (primera visita sin avalancha; se
+   apaga en ⚙ → Descubrir). El buscador encuentra por título, por el
+   nombre que tienes en tu lista y por el slug del enlace, las
+   novedades se deduplican por ficha con el capítulo más reciente y
+   la cabecera dice cuándo se actualizó la caché. Sin conexión se ve
+   lo último guardado con su hora y los errores explican qué hacer.
    **Añadir una fuente es un tour guiado** (v1.7.0): pegas la
    dirección de novedades y la página se muestra saneada en solo
    lectura dentro de la app; solo tocas una tarjeta, el título, la
@@ -53,7 +61,11 @@ Una sola PWA instalable con tres paneles, en este orden al deslizar:
    tu lista de siempre: Google Sheets, listas locales, nube D1, enlaces
    públicos y avisos push. La lista se puede ordenar por nota, título
    A-Z/Z-A, recientes (última actividad en este dispositivo) o con
-   capítulo nuevo confirmado primero. El botón ⏭ solo aparece si el
+   capítulo nuevo confirmado primero. Eliminar y mover (también varias)
+   se deshacen devolviendo cada serie a su posición original, y en
+   listas de Google Sheets también se puede borrar desde la app: solo
+   se limpian las columnas que gestiona la app, sin pisar las ajenas.
+   El botón ⏭ solo aparece si el
    capítulo siguiente está confirmado; si no se pudo comprobar sale un
    ↻ para reintentar sin abrir nada. El estado de las notificaciones
    push dice si el Worker confirma el registro (con última
@@ -63,10 +75,18 @@ Una sola PWA instalable con tres paneles, en este orden al deslizar:
    Sus filtros se ven como los de Anime (v1.7.4): chips de estado con
    contador (Todo · Sin empezar · Leyendo · Terminados · ♥ Favoritos)
    y fila compacta Buscar · Tipo · Orden, con el tipo en un panel bajo
-   la fila y «✕ Limpiar» cuando hay filtros activos.
+   la fila y «✕ Limpiar» cuando hay filtros activos. El lector es un
+   diálogo modal accesible (foco que entra y vuelve, fondo inerte,
+   anuncio de página, barras ocultas no enfocables), su error ofrece
+   reintentar / iniciar sesión / descargar / cerrar y aborta la
+   descarga al cerrar, y la búsqueda en el PDF cuenta todas las
+   coincidencias con anterior/siguiente y resaltado en la página.
+   Miniaturas navegables con teclado, etiquetas legibles en claro y
+   objetivos táctiles ≥40 px.
 
-Cambia de panel deslizando desde el borde de la pantalla o con
-Ctrl+flechas. Estando arriba del todo en un panel, deslizar hacia abajo
+Cambia de panel deslizando desde el borde de la pantalla, con
+Ctrl+flechas o con Tab hasta las pestañas y flechas (también en modo
+indicador transitorio). Estando arriba del todo en un panel, deslizar hacia abajo
 recarga solo ese panel (Anime sincroniza la lista, Descubrir actualiza
 la fuente activa y Biblioteca sincroniza Drive); se puede desactivar
 en ⚙ → Navegación → «Recargar deslizando hacia abajo». Al abrir la app y al cambiar de menú aparece abajo, solo
@@ -87,7 +107,7 @@ estático HTTPS) tal cual y funciona.
 ## Personalización
 
 El botón ⚙ abre el diálogo de personalización: orden e inicio de paneles,
-pestañas, gestos, tema, acento, densidad, portadas, tarjetas, fuente inicial y menús de Descubrir, y por panel:
+pestañas, gestos, tema, acento, densidad, portadas, tarjetas, fuente inicial, marcas de «Nuevo» y menús de Descubrir, y por panel:
 
 - **Anime**: vista rejilla/lista y columnas (o «como en Opciones de
   Anime», que no pisa tu ajuste local), acciones rápidas de la cabecera
@@ -117,7 +137,7 @@ cuentas (Sheets, D1, Drive), no en los archivos de la app:
 2. Sube los archivos nuevos **al mismo sitio** (mismo repositorio/ruta).
    No borres los datos del sitio en el navegador.
 3. Abre la app: el service worker detecta la versión nueva y ofrece
-   «Recargar». La caché de la app pasa a `anime-biblioteca-v20`; las
+   «Recargar». La caché de la app pasa a `anime-biblioteca-v22`; las
    cachés de portadas y tus datos locales no se tocan.
 4. Comprueba lista, biblioteca y personalización. Si algo se ve raro,
    recarga una vez más (puede quedar un panel con la versión anterior
@@ -163,8 +183,8 @@ consultas públicas; Sheets/Drive/D1/push solo si los activas.
 - `biblioteca.html/css/js`, `utils.js`, `pdf.min.js`, `pdf.worker.min.js`
   — Biblioteca (Pdf Reader).
 - `panel-bridge.js` — gesto de borde y mensajes entre paneles.
-- `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v20).
-- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.8.0
+- `sw.js`, `manifest.webmanifest` — una sola PWA instalable (caché v22).
+- `worker-completo.js`, `schema.sql` — Worker de AnimeAV1. La v1.9.0
   **no exige redesplegarlo**: es compatible con el Worker v1.3.1 ya
   redesplegado (el arreglo va solo en la PWA). Si aún no redesplegaste
   el de la v1.3.1, hazlo para que la pestaña Manhwaweb funcione; tus

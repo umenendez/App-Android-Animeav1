@@ -225,6 +225,44 @@ function enOcioso(fn) {
   if (typeof requestIdleCallback === "function") requestIdleCallback(fn, { timeout: 1200 });
   else setTimeout(fn, 60);
 }
+// Estado/capítulo tolerantes del alta desde Descubrir (mismos campos que
+// acepta pwa-api.js en ADD_SERIE_COMPLETA): estado|state|estadoSerie|status
+// con símbolo o etiqueta, y ultimoCapituloUrl|lastEpisodeUrl (URL) o
+// ultimoCapitulo|capitulo|chapter|episode|episodio|progreso|progress
+// (URL o número; con ficha AnimeAV1 el número se convierte en enlace).
+function estadoDePayloadDescubrir(serie) {
+  const etiquetas = {
+    "-": "-", "✔": "✔", "✖": "✖", "📉": "📉", "@": "@",
+    viendo: "-", watching: "-", current: "-", repeating: "-",
+    visto: "✔", vista: "✔", completado: "✔", completed: "✔",
+    "sin ver": "✖", dropeado: "📉", abandonado: "📉", dropped: "📉",
+    "por ver": "@", pendiente: "@", planning: "@",
+  };
+  for (const campo of ["estado", "state", "estadoSerie", "status"]) {
+    const v = serie?.[campo];
+    if (typeof v !== "string" || !v.trim()) continue;
+    const s = v.trim();
+    if (etiquetas[s]) return etiquetas[s];
+    const clave = normalizar(s).replace(/\s+/g, " ").trim();
+    if (etiquetas[clave]) return etiquetas[clave];
+  }
+  return "@"; // como siempre si no viene un estado válido
+}
+function ultimoDePayloadDescubrir(serie) {
+  for (const campo of ["lastEpisodeUrl", "ultimoCapituloUrl", "ultimoCapitulo", "capitulo", "chapter", "episode", "episodio", "progreso", "progress"]) {
+    const v = serie?.[campo];
+    if (v === undefined || v === null || (typeof v === "string" && !v.trim())) continue;
+    if (typeof v === "string" && /^https?:\/\//i.test(v.trim())) return { lastEpisodeUrl: v.trim() };
+    const m = String(v).trim().match(/^(?:cap(?:[ií]tulo)?\.?\s*)?(\d+(?:[.,]\d+)?)$/i);
+    if (!m) continue;
+    const n = parseFloat(m[1].replace(",", "."));
+    if (!Number.isFinite(n) || n <= 0) continue;
+    const ficha = String(serie?.url || "").trim().match(/^(https?:\/\/(?:www\.)?animeav1\.com\/media\/[^/?#]+)\/?$/i);
+    if (ficha && Number.isInteger(n)) return { lastEpisodeUrl: `${ficha[1]}/${n}` };
+    return { lastEpisodeUrl: "", capitulo: n };
+  }
+  return { lastEpisodeUrl: "" };
+}
 function aplicarRecargaSuave(detalle = {}) {
   if (edicionEnCurso()) { recargaExternaPendiente = true; return; }
   const serie = detalle?.serie;
@@ -234,11 +272,14 @@ function aplicarRecargaSuave(detalle = {}) {
   if (serie && destino && destino === listaCargadaId && todosLosAnimes.length) {
     enOcioso(() => {
       if (!buscarDuplicado({ url: serie.url, title: serie.title })) {
+        const ultimo = ultimoDePayloadDescubrir(serie);
         todosLosAnimes.push({
           row: Number.isInteger(detalle.row) ? detalle.row : Math.max(1, ...todosLosAnimes.map((a) => Number(a.row) || 1)) + 1,
-          title: serie.title, url: serie.url || "", status: serie.status || "@",
+          title: serie.title, url: serie.url || "", status: estadoDePayloadDescubrir(serie),
           genre: serie.genre || "", score: serie.score || "", cover: serie.cover || "",
-          lastEpisodeUrl: "", group: "", isGroup: false,
+          lastEpisodeUrl: ultimo.lastEpisodeUrl, group: "", isGroup: false,
+          ...(ultimo.capitulo ? { capitulo: ultimo.capitulo } : {}),
+          ...(serie.tipo ? { tipo: serie.tipo } : {}), ...(serie.format ? { format: serie.format } : {}),
           ...(Number.isInteger(serie.anilistId) ? { anilistId: serie.anilistId } : {}),
         });
         sincronizarCatalogo();
@@ -546,6 +587,46 @@ function toastAccion(texto, etiqueta, accion, ms = 6000) {
   toastEl.classList.add("visible");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toastEl.classList.remove("visible"), ms);
+}
+
+// Pila de acciones deshacibles (eliminar/mover, también varias): el aviso
+// ofrece deshacer la última y, al hacerlo, la anterior, hasta vaciarla.
+// Cada acción captura su foto con la posición original, así la serie vuelve
+// a su sitio y no al final de la lista.
+const pilaDeshacer = [];
+function ofrecerDeshacer() {
+  const ultima = pilaDeshacer[pilaDeshacer.length - 1];
+  if (!ultima) return;
+  toastAccion(ultima.texto, "Deshacer", async () => {
+    const i = pilaDeshacer.indexOf(ultima);
+    if (i >= 0) pilaDeshacer.splice(i, 1);
+    await ultima.accion();
+    ofrecerDeshacer(); // si queda otra, se ofrece seguida
+  }, 8000);
+}
+function registrarDeshacer(texto, accion) {
+  pilaDeshacer.push({ texto, accion });
+  if (pilaDeshacer.length > 10) pilaDeshacer.shift();
+  ofrecerDeshacer();
+}
+// Foto completa de una serie con su posición en la lista cargada (índice,
+// fila y vecinos) para restaurarla donde estaba al deshacer.
+function fotoSerie(anime) {
+  const indice = todosLosAnimes.indexOf(anime);
+  const vecino = (a) => (a ? { title: a.title || "", url: a.url || "" } : null);
+  return {
+    title: anime.title, url: anime.url, score: anime.score, status: anime.status,
+    genre: anime.genre, cover: anime.cover, lastEpisodeUrl: anime.lastEpisodeUrl,
+    group: anime.group, isGroup: anime.isGroup, anilistId: anime.anilistId, groupId: anime.groupId,
+    ...(anime.tipo ? { tipo: anime.tipo } : {}), ...(anime.format ? { format: anime.format } : {}),
+    ...(Number(anime.capitulo) > 0 ? { capitulo: Number(anime.capitulo) } : {}),
+    posicion: {
+      indice: indice >= 0 ? indice : null,
+      fila: Number.isInteger(Number(anime.row)) ? Number(anime.row) : null,
+      despuesDe: indice > 0 ? vecino(todosLosAnimes[indice - 1]) : null,
+      antesDe: indice >= 0 && indice < todosLosAnimes.length - 1 ? vecino(todosLosAnimes[indice + 1]) : null,
+    },
+  };
 }
 
 // --- Duplicados al añadir ------------------------------------------------------
@@ -3528,7 +3609,7 @@ function renderItem(anime, cargarPortadaInmediata = false, enGrupo = false) {
 // --- Diálogo de edición de una serie (modo edición) -------------------------
 // Mismos mensajes y semántica que el antiguo bloque inline de la card:
 // UPDATE_ANIME (cover/score/status/lastEpisodeUrl), UPDATE_TITLE_URL
-// (título+enlace juntos), moverSerie y DELETE_SERIE_LOCAL. Autosave al
+// (título+enlace juntos), moverSerie y DELETE_SERIE. Autosave al
 // cambiar cada campo; al cerrar se vuelcan los textos pendientes.
 
 let animeEditando = null;
@@ -3634,8 +3715,10 @@ function abrirDialogoEditar(anime) {
   $("edMoverCampo").hidden = !destinos.length;
   $("edElegirCampo").hidden = !destinos.length;
   $("edElegirVarias").checked = seleccionMover.has(anime.row);
-  // Una lista local o de la nube no tiene hoja donde borrar la fila: se elimina desde aquí
-  $("edEliminar").hidden = !esListaSinSheet();
+  // Eliminar vale en local, nube y Sheets (en la hoja se limpian solo las
+  // columnas de la app tras verificar la fila; ver pwa-api.js). Un grupo se
+  // deshace desde su diálogo, no se elimina como serie.
+  $("edEliminar").hidden = esGrupo(anime);
   pintarPortadaEditar(anime);
   if (!dlgEditarEl.open) dlgEditarEl.showModal();
   $("edCerrar").focus({ preventScroll: true }); // sin abrir el teclado al entrar
@@ -3715,13 +3798,13 @@ $("edElegirVarias").addEventListener("change", (e) => {
 $("edEliminar").addEventListener("click", async () => {
   const anime = animeEditando;
   if (!anime) return;
-  if (!confirm(`¿Eliminar «${anime.title}» de esta lista?`)) return;
-  const serieSnapshot = { title: anime.title, url: anime.url, score: anime.score, status: anime.status, genre: anime.genre, cover: anime.cover, lastEpisodeUrl: anime.lastEpisodeUrl, group: anime.group, isGroup: anime.isGroup, anilistId: anime.anilistId, groupId: anime.groupId, listaId: listaCargadaId };
-  const r = await enviarMensaje({ type: "DELETE_SERIE_LOCAL", row: anime.row, title: anime.title, url: anime.url, listaId: listaCargadaId || undefined });
+  if (!confirm(textoConfirmarEliminar(anime))) return;
+  const serieSnapshot = { ...fotoSerie(anime), listaId: listaCargadaId };
+  const r = await enviarMensaje({ type: "DELETE_SERIE", row: anime.row, title: anime.title, url: anime.url, listaId: listaCargadaId || undefined });
   if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); return; }
   todosLosAnimes = todosLosAnimes.filter((a) => a.row !== anime.row);
   seleccionMover.delete(anime.row);
-  toastAccion("Serie eliminada", "Deshacer", () => deshacerEliminar(serieSnapshot));
+  registrarDeshacer(`Serie eliminada: «${anime.title}»`, () => deshacerEliminar(serieSnapshot));
   guardarListaCache();
   pintarBarraMover();
   edOmitirVolcado = true;
@@ -4835,14 +4918,19 @@ function copiarTextoMenu(texto, aviso) {
   navigator.clipboard.writeText(texto).then(() => toast(aviso), () => toast("No se pudo copiar"));
 }
 
+function textoConfirmarEliminar(anime) {
+  return esListaSinSheet()
+    ? `¿Eliminar «${anime.title}» de esta lista? Podrás deshacerlo justo después.`
+    : `¿Eliminar «${anime.title}» de esta lista? Se borrarán sus datos de la hoja de Google (solo las columnas de la app; el resto de la fila no se toca) y podrás deshacerlo justo después.`;
+}
 async function eliminarSerieMenu(anime) {
-  if (!confirm(`¿Eliminar «${anime.title}» de esta lista?`)) return;
-  const serieSnapshot = { title: anime.title, url: anime.url, score: anime.score, status: anime.status, genre: anime.genre, cover: anime.cover, lastEpisodeUrl: anime.lastEpisodeUrl, group: anime.group, isGroup: anime.isGroup, anilistId: anime.anilistId, groupId: anime.groupId, listaId: listaCargadaId };
-  const r = await enviarMensaje({ type: "DELETE_SERIE_LOCAL", row: anime.row, title: anime.title, url: anime.url, listaId: listaCargadaId || undefined });
+  if (!confirm(textoConfirmarEliminar(anime))) return;
+  const serieSnapshot = { ...fotoSerie(anime), listaId: listaCargadaId };
+  const r = await enviarMensaje({ type: "DELETE_SERIE", row: anime.row, title: anime.title, url: anime.url, listaId: listaCargadaId || undefined });
   if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); return; }
   todosLosAnimes = todosLosAnimes.filter((a) => a.row !== anime.row);
   seleccionMover.delete(anime.row);
-  toastAccion("Serie eliminada", "Deshacer", () => deshacerEliminar(serieSnapshot));
+  registrarDeshacer(`Serie eliminada: «${anime.title}»`, () => deshacerEliminar(serieSnapshot));
   guardarListaCache();
   pintarBarraMover();
   render();
@@ -4881,7 +4969,7 @@ function construirItemsMenu(anime) {
   if (listasCache.some((l) => !l.activa)) disponibles.push("mover");
   if (!modoAgrupar) disponibles.push("agrupar");
   if (enlace) disponibles.push("copiar-enlace");
-  if (esListaSinSheet()) disponibles.push("eliminar");
+  disponibles.push("eliminar"); // local, nube y Sheets (borrado verificado)
   const definiciones = {
     "abrir": { etiqueta: "Abrir ficha", accion: () => window.open(enlace, "_blank", "noopener") },
     "siguiente": siguiente
@@ -5345,28 +5433,32 @@ function pintarBarraMover() {
   barra.hidden = false;
 }
 
-// Mover varias: primero se añaden todas al destino y solo las que llegaron se quitan de esta lista
-// (de abajo arriba: en una hoja, al borrar una fila las de debajo cambian de número).
+// Mover varias: primero se añaden todas al destino y solo las que llegaron
+// se quitan de esta lista. Cancelar = cancelar la confirmación o «Quitar
+// selección» en la barra; al terminar se puede deshacer el lote entero y
+// cada serie vuelve a su posición original.
 async function moverVarias(animes, dest, selectEl) {
   if (moviendoSerie || !animes.length) return;
   const origenId = listaCargadaId;
-  if (!confirm(`¿Mover ${animes.length} serie${animes.length > 1 ? "s" : ""} a «${dest.name}»? Se quitarán de esta lista.`)) return;
+  if (!confirm(`¿Mover ${animes.length} serie${animes.length > 1 ? "s" : ""} a «${dest.name}»? Se quitarán de esta lista. Podrás deshacerlo justo después.`)) return;
   moviendoSerie = true;
   if (selectEl) selectEl.disabled = true;
   const movidas = [], repetidas = [], fallos = [], sinQuitar = [];
+  const fotos = new Map(animes.map((a) => [a, fotoSerie(a)])); // posición de origen para deshacer
+  const filasDestino = new Map();
   try {
     const cat = leerCatalogoGuardado(dest.id) || GENEROS_BASE.slice();
     let catCambio = false;
     for (const a of animes) {
       toast(`Moviendo ${movidas.length + repetidas.length + fallos.length + 1} de ${animes.length}…`);
-      const serie = { title: a.title, url: a.url, score: a.score, status: a.status, genre: a.genre, cover: a.cover, lastEpisodeUrl: a.lastEpisodeUrl, group: a.group, isGroup: a.isGroup, anilistId: a.anilistId, groupId: a.groupId };
+      const { posicion, ...serie } = fotos.get(a); // la posición es del origen, no del destino
       const r = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie, listaId: dest.id });
-      if (r?.ok) { movidas.push(a); parseGeneros(a.genre).forEach((g) => { if (!cat.includes(g)) { cat.push(g); catCambio = true; } }); }
+      if (r?.ok) { movidas.push(a); filasDestino.set(a, r.row); parseGeneros(a.genre).forEach((g) => { if (!cat.includes(g)) { cat.push(g); catCambio = true; } }); }
       else if (String(r?.error || "").includes("YA_EXISTE")) repetidas.push(a);
       else fallos.push(a);
     }
     if (catCambio) guardarCatalogoDe(dest.id, cat);
-    for (const a of movidas.slice().sort((x, y) => y.row - x.row)) {
+    for (const a of movidas) {
       const d = await enviarMensaje({ type: "DELETE_SERIE", row: a.row, title: a.title, url: a.url, listaId: origenId || undefined });
       if (!d?.ok) sinQuitar.push(a);
     }
@@ -5375,16 +5467,18 @@ async function moverVarias(animes, dest, selectEl) {
     if (repetidas.length) partes.push(`${repetidas.length} ya estaba${repetidas.length === 1 ? "" : "n"} allí`);
     if (sinQuitar.length) partes.push(`${sinQuitar.length} copiada${sinQuitar.length === 1 ? "" : "s"} sin poder quitar`);
     if (fallos.length) partes.push(`${fallos.length} con error`);
-    toast(partes.join(" · "));
     seleccionMover.clear();
-    if (esListaSinSheet() && listaCargadaId === origenId) {
+    if (listaCargadaId === origenId) {
+      // En Sheets el borrado ya no desplaza filas: basta quitarlas en memoria.
       const filasQuitadas = new Set(quitadas.map((a) => a.row));
       todosLosAnimes = todosLosAnimes.filter((x) => !filasQuitadas.has(x.row));
       render();
       guardarListaCache();
-    } else {
-      await cargar();
     }
+    if (quitadas.length) {
+      const lote = quitadas.map((a) => ({ foto: fotos.get(a), rowDestino: filasDestino.get(a) }));
+      registrarDeshacer(partes.join(" · "), () => deshacerMoverVarias(lote, dest, origenId));
+    } else toast(partes.join(" · "));
   } finally {
     moviendoSerie = false;
     if (selectEl) selectEl.disabled = false;
@@ -5392,20 +5486,20 @@ async function moverVarias(animes, dest, selectEl) {
   }
 }
 
-// Deshacer una eliminación del editor: se vuelve a añadir la serie (con todos
-// sus datos) a la lista activa.
+// Deshacer una eliminación: se vuelve a añadir la serie con todos sus datos
+// en su posición original (índice/vecinos y fila si sigue libre).
 async function deshacerEliminar(serieSnapshot) {
-  const serie = { title: serieSnapshot.title, url: serieSnapshot.url, score: serieSnapshot.score, status: serieSnapshot.status, genre: serieSnapshot.genre, cover: serieSnapshot.cover, lastEpisodeUrl: serieSnapshot.lastEpisodeUrl, group: serieSnapshot.group, isGroup: serieSnapshot.isGroup, anilistId: serieSnapshot.anilistId, groupId: serieSnapshot.groupId };
-  const r = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie, listaId: serieSnapshot.listaId || undefined });
+  const { listaId, ...serie } = serieSnapshot;
+  const r = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie, listaId: listaId || undefined });
   if (!r?.ok) { toast(`No se pudo deshacer la eliminación: ${mensajeError(r?.error || "error desconocido")}`); return false; }
-  if (listaCargadaId === serieSnapshot.listaId) await cargar();
-  toast("Serie restaurada");
+  if (listaCargadaId === listaId) await cargar();
+  toast("Serie restaurada en su posición");
   return true;
 }
 
-// Deshacer un movimiento: primero vuelve a la lista activa de origen (si ya
-// estaba allí, YA_EXISTE y se sigue) y después se quita del destino. Si lo
-// segundo falla, la serie queda en ambas listas y se avisa de la duplicada.
+// Deshacer un movimiento: primero vuelve a la lista de origen en su posición
+// (si ya estaba allí, YA_EXISTE y se sigue) y después se quita del destino.
+// Si lo segundo falla, la serie queda en ambas listas y se avisa.
 async function deshacerMover(serie, dest, rowDestino, origenId) {
   if (!origenId) { toast("No se pudo deshacer el movimiento: no se sabe cuál es la lista de origen"); return false; }
   const a = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie, listaId: origenId });
@@ -5416,19 +5510,43 @@ async function deshacerMover(serie, dest, rowDestino, origenId) {
   const d = await enviarMensaje({ type: "DELETE_SERIE", row: rowDestino, title: serie.title, url: serie.url, listaId: dest.id });
   if (listaCargadaId === origenId) await cargar();
   if (!d?.ok) toast(`«${serie.title}» volvió a esta lista, pero no se pudo quitar de «${dest.name}»: puede estar duplicada en ambas listas`);
-  else toast(`Movimiento deshecho: «${serie.title}» volvió a esta lista`);
+  else toast(`Movimiento deshecho: «${serie.title}» volvió a su posición`);
   return !!d?.ok;
+}
+
+// Deshacer mover varias: mismo orden seguro que el individual (primero
+// vuelven todas al origen en su posición, luego se quitan del destino).
+async function deshacerMoverVarias(lote, dest, origenId) {
+  if (!origenId) { toast("No se pudo deshacer el movimiento: no se sabe cuál es la lista de origen"); return false; }
+  const ordenado = lote.slice().sort((x, y) => (x.foto.posicion?.indice ?? 0) - (y.foto.posicion?.indice ?? 0));
+  const vueltas = [], fallos = [], duplicadas = [];
+  for (const item of ordenado) {
+    const a = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie: item.foto, listaId: origenId });
+    if (a?.ok || String(a?.error || "").includes("YA_EXISTE")) vueltas.push(item);
+    else fallos.push(item);
+  }
+  for (const item of vueltas) {
+    const d = await enviarMensaje({ type: "DELETE_SERIE", row: item.rowDestino, title: item.foto.title, url: item.foto.url, listaId: dest.id });
+    if (!d?.ok) duplicadas.push(item);
+  }
+  if (listaCargadaId === origenId) await cargar();
+  const partes = [`${vueltas.length - duplicadas.length} serie${vueltas.length - duplicadas.length === 1 ? "" : "s"} de vuelta en su posición`];
+  if (duplicadas.length) partes.push(`${duplicadas.length} no se pudo${duplicadas.length === 1 ? "" : "n"} quitar de «${dest.name}» (puede${duplicadas.length === 1 ? "" : "n"} estar duplicada${duplicadas.length === 1 ? "" : "s"})`);
+  if (fallos.length) partes.push(`${fallos.length} no se pudo${fallos.length === 1 ? "" : "n"} restaurar y sigue${fallos.length === 1 ? "" : "n"} en «${dest.name}»`);
+  toast(partes.join(" · "), 5000);
+  return !fallos.length && !duplicadas.length;
 }
 
 let moviendoSerie = false;
 async function moverSerie(anime, dest, selectEl) {
   if (moviendoSerie) return false;
   const origenId = listaCargadaId;
-  if (!confirm(`¿Mover «${anime.title}» a «${dest.name}»? Se quitará de esta lista.`)) return false;
+  if (!confirm(`¿Mover «${anime.title}» a «${dest.name}»? Se quitará de esta lista. Podrás deshacerlo justo después.`)) return false;
   moviendoSerie = true;
   if (selectEl) selectEl.disabled = true;
   try {
-    const serie = { title: anime.title, url: anime.url, score: anime.score, status: anime.status, genre: anime.genre, cover: anime.cover, lastEpisodeUrl: anime.lastEpisodeUrl, group: anime.group, isGroup: anime.isGroup, anilistId: anime.anilistId, groupId: anime.groupId };
+    const foto = fotoSerie(anime);
+    const { posicion, ...serie } = foto; // al destino va sin posición de origen
     const a = await enviarMensaje({ type: "ADD_SERIE_COMPLETA", serie, listaId: dest.id });
     if (!a?.ok) { toast(String(a?.error || "").includes("YA_EXISTE") ? `Ya está en «${dest.name}»: no se mueve` : mensajeError(a?.error || "error desconocido")); return false; }
     // El género pasa al catálogo de la lista destino si aún no lo tiene
@@ -5440,14 +5558,12 @@ async function moverSerie(anime, dest, selectEl) {
     const d = await enviarMensaje({ type: "DELETE_SERIE", row: anime.row, title: anime.title, url: anime.url, listaId: origenId || undefined });
     if (!d?.ok) { toast("Se copió a «" + dest.name + "», pero no se pudo quitar de esta lista: " + mensajeError(d?.error || "error desconocido")); return false; }
     const rowDestino = a.row;
-    if (esListaSinSheet() && listaCargadaId === origenId) {
+    if (listaCargadaId === origenId) {
       todosLosAnimes = todosLosAnimes.filter((x) => x.row !== anime.row);
       render();
       guardarListaCache();
-    } else {
-      await cargar(); // al borrar una fila de la hoja, las de debajo cambian de número
     }
-    toastAccion(`Movida a «${dest.name}»`, "Deshacer", () => deshacerMover(serie, dest, rowDestino, origenId));
+    registrarDeshacer(`Movida a «${dest.name}»: «${anime.title}»`, () => deshacerMover(foto, dest, rowDestino, origenId));
     return true;
   } finally {
     moviendoSerie = false;

@@ -20,7 +20,7 @@ html[data-borde="suave"]{--card-border-w:1px;--card-border-mix:22%}
 html[data-borde="normal"]{--card-border-w:1px;--card-border-mix:40%}
 html[data-borde="fuerte"]{--card-border-w:2px;--card-border-mix:72%}
 html[data-t=black]{--bg:#000;--pn:#0c0f14;--field:#161b24;--ln:#232b38}
-html[data-t=light]{--bg:#f4f5f8;--pn:#fff;--field:#eef0f4;--ln:#e1e4ea;--tx:#141824;--mu:#667085;--sh:0 24px 70px rgba(20,30,60,.18)}
+html[data-t=light]{--bg:#f4f5f8;--pn:#fff;--field:#eef0f4;--ln:#e1e4ea;--tx:#141824;--mu:#556070;--sh:0 24px 70px rgba(20,30,60,.18)}
 @media(min-width:480px){:root{--cols:4}}
 @media(min-width:620px){:root{--cols:5}}
 @media(min-width:860px){:root{--cols:6}}
@@ -233,7 +233,7 @@ html.en-carcasa header{padding-top:8px}
 html.en-carcasa #ss{bottom:calc(64px + env(safe-area-inset-bottom))}
 dialog{margin-top:max(12px,env(safe-area-inset-top));margin-bottom:max(12px,env(safe-area-inset-bottom))}
 #cfgd{padding-bottom:calc(18px + env(safe-area-inset-bottom))}
-@media(prefers-color-scheme:light){html:not([data-t]){--bg:#f4f5f8;--pn:#fff;--field:#eef0f4;--ln:#e1e4ea;--tx:#141824;--mu:#667085}}
+@media(prefers-color-scheme:light){html:not([data-t]){--bg:#f4f5f8;--pn:#fff;--field:#eef0f4;--ln:#e1e4ea;--tx:#141824;--mu:#556070}}
 #importCfgRow[hidden]{display:none!important}
 
 /* Personalización: layouts rejilla/lista, menú contextual */
@@ -432,3 +432,94 @@ h1{margin-right:auto}
   border:1px solid color-mix(in srgb,var(--accent-3) 18%,var(--ln));
   box-shadow:var(--aurora-shadow-sm),inset 0 1px 0 var(--borde-luz)}
 @media(prefers-reduced-motion:reduce){.btn-filtro{transition:none}}
+
+/* ================================================================
+   Bloque B (v1.9.0): lector accesible, contraste claro, táctiles.
+   ================================================================ */
+/* Solo para lectores de pantalla (anuncio de página del lector). */
+.sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;
+  overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0}
+#reader:focus{outline:none}
+#reader:focus-visible{outline:none;box-shadow:none}
+/* Barras ocultas: fuera de la vista y del orden de tabulación
+   (visibility + inert/tabindex gestionados en biblioteca.js). La
+   visibilidad se retrasa lo que dura el deslizamiento de salida. */
+.bar{visibility:visible;transition:transform .2s,visibility 0s}
+.bar.top.h,.bar.bot.h{visibility:hidden;transition:transform .2s,visibility 0s .2s}
+@media(prefers-reduced-motion:reduce){.bar,.bar.top.h,.bar.bot.h{transition:none}}
+/* Panel de error del lector, con salidas (reintentar/sesión/original). */
+#readerError{position:absolute;z-index:6;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:min(420px,calc(100vw - 32px));padding:20px;border-radius:18px;
+  background:#171d29;color:#e8ebf2;border:1px solid #2a3345;
+  box-shadow:0 28px 80px rgba(0,0,0,.55);text-align:left}
+#readerError[hidden]{display:none}
+#readerError h2{font-size:16px;margin-bottom:8px}
+#readerError p{font-size:13px;color:#c3ccd9;overflow-wrap:anywhere}
+.readerErrorActs{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+.readerErrorActs .btn{margin:0}
+.readerErrorActs .chip{background:#202837;border-color:#2a3345;color:#e8ebf2}
+.readerErrorActs .chip[hidden]{display:none}
+/* Búsqueda en el PDF: anterior/siguiente, contador y resaltado. */
+.searchNav{display:flex;align-items:center;gap:6px;margin:8px 0 0}
+.searchNav .chip{background:#202837;border-color:#2a3345;color:#e8ebf2}
+.searchNav .chip:disabled{opacity:.45;cursor:default}
+#searchCount{flex:1;text-align:center;color:#c3ccd9;font-size:12px;min-width:0}
+.srItem.on{outline:2px solid var(--ac);outline-offset:-2px}
+.hlLayer{position:absolute;inset:0;pointer-events:none;z-index:2}
+.sp .hlLayer{inset:0}
+.hlBox{position:absolute;border-radius:2px;background:rgba(250,204,21,.38);
+  box-shadow:inset 0 0 0 1px rgba(202,138,4,.75)}
+.hlBox.cur{background:rgba(249,115,22,.55);box-shadow:inset 0 0 0 2px rgba(234,88,12,.95)}
+.th:focus-visible{outline:2px solid var(--accent-2);outline-offset:2px;border-radius:8px}
+.th[aria-current="true"] .tc{border-color:var(--ac)}
+/* Contraste en tema claro: los tonos pastel de tipo/estado sobre
+   fondo claro daban ~1,6-2,4:1 en texto pequeño (etiqueta de tipo
+   10px, chip activo). En claro se oscurecen solo los colores de
+   texto/borde (--st); el tinte de tarjeta (--tinte) no cambia y el
+   tema oscuro queda como estaba. Objetivo ≥4,5:1 sobre blanco y
+   sobre el fondo tintado de la etiqueta/chip. */
+html[data-t=light] .card[data-type="Manga"]{--st:#1d4ed8}
+html[data-t=light] .card[data-type="Manhwa"]{--st:#166534}
+html[data-t=light] .card[data-type="Novela"]{--st:#7e22ce}
+html[data-t=light] .card[data-type="Otro"]{--st:#475569}
+html[data-t=light] .chip[data-estado="new"]{--st:#475569}
+html[data-t=light] .chip[data-estado="reading"]{--st:#9a3412}
+html[data-t=light] .chip[data-estado="done"]{--st:#166534}
+html[data-t=light] .chip[data-estado="fav"]{--st:#be185d}
+html[data-t=light] .chip[data-estado="Manga"]{--st:#1d4ed8}
+html[data-t=light] .chip[data-estado="Manhwa"]{--st:#166534}
+html[data-t=light] .chip[data-estado="Novela"]{--st:#7e22ce}
+html[data-t=light] .chip[data-estado="Otro"]{--st:#475569}
+html[data-t=light] .chip.dg,html[data-t=light] .volRow button.act.dg{color:#b91c1c}
+html[data-t=light] .btn-filtro[aria-pressed="true"],
+html[data-t=light] .volRow button.act.on{color:#be185d;border-color:#be185d}
+@media(prefers-color-scheme:light){
+  html:not([data-t]) .card[data-type="Manga"]{--st:#1d4ed8}
+  html:not([data-t]) .card[data-type="Manhwa"]{--st:#166534}
+  html:not([data-t]) .card[data-type="Novela"]{--st:#7e22ce}
+  html:not([data-t]) .card[data-type="Otro"]{--st:#475569}
+}
+/* Objetivos táctiles ≥40px solo con puntero grueso (móvil/tablet):
+   en PC con ratón la interfaz compacta no crece. */
+@media(pointer:coarse){
+  .ib{width:40px;height:40px}
+  #q,.btn-filtro,.fila select{height:40px}
+  .chip{min-height:40px;padding:6px 12px}
+  select{min-height:40px}
+  .btn{min-height:40px}
+  .sh .x{width:40px;height:40px}
+  .volRow button.act{min-height:40px;padding:6px 12px}
+  .volOpen{min-height:40px}
+  .tg{min-height:40px}
+  .tg input[type=checkbox]{width:24px;height:24px}
+  dialog input{min-height:40px}
+  #ctxMenu button{min-height:40px}
+  #ss .undoBtn{min-height:40px;padding:6px 14px}
+  .bar button{min-height:40px;min-width:40px}
+  #pn{height:40px}
+  .sideTabs button{min-height:40px}
+  .olItem,.markItem .go{min-height:40px}
+  .markItem .del{min-width:40px;min-height:40px}
+  #searchForm input{min-height:40px}
+  .readerErrorActs .btn,.readerErrorActs .chip{min-height:44px}
+}

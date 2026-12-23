@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://s4.anilist.co">
 <link rel="preconnect" href="https://cdn.myanimelist.net">
 <link rel="preconnect" href="https://lh3.googleusercontent.com">
-<link rel="stylesheet" href="biblioteca.css?v=180">
+<link rel="stylesheet" href="biblioteca.css?v=190">
 </head>
 <body>
 <header>
@@ -52,29 +52,48 @@
 <input type="file" id="backupIn" accept="application/json,.json" hidden>
 <div id="dropHint" hidden>Suelta los PDFs para añadirlos</div>
 
-<div id="reader" hidden>
+<!-- Lector como diálogo modal: role/aria-modal aquí; el foco inicial,
+     la trampa de Tab, el fondo inert y la restauración del foco los
+     gestiona biblioteca.js (activateReaderModal/deactivateReaderModal). -->
+<div id="reader" role="dialog" aria-modal="true" aria-label="Lector" tabindex="-1" hidden>
   <aside id="side" aria-label="Panel del lector">
     <div class="sideTabs" role="tablist" aria-label="Secciones del panel">
-      <button role="tab" data-tab="thumbs" aria-selected="true">Páginas</button>
-      <button role="tab" data-tab="outline" aria-selected="false">Índice</button>
-      <button role="tab" data-tab="search" aria-selected="false">Buscar</button>
-      <button role="tab" data-tab="marks" aria-selected="false">Marcas</button>
+      <button role="tab" id="tabBtn-thumbs" data-tab="thumbs" aria-selected="true" aria-controls="tab-thumbs">Páginas</button>
+      <button role="tab" id="tabBtn-outline" data-tab="outline" aria-selected="false" aria-controls="tab-outline" tabindex="-1">Índice</button>
+      <button role="tab" id="tabBtn-search" data-tab="search" aria-selected="false" aria-controls="tab-search" tabindex="-1">Buscar</button>
+      <button role="tab" id="tabBtn-marks" data-tab="marks" aria-selected="false" aria-controls="tab-marks" tabindex="-1">Marcas</button>
     </div>
-    <section id="tab-thumbs" class="sidePane"></section>
-    <section id="tab-outline" class="sidePane" hidden></section>
-    <section id="tab-search" class="sidePane" hidden>
+    <section id="tab-thumbs" class="sidePane" role="tabpanel" aria-labelledby="tabBtn-thumbs" aria-label="Miniaturas de páginas"></section>
+    <section id="tab-outline" class="sidePane" role="tabpanel" aria-labelledby="tabBtn-outline" hidden></section>
+    <section id="tab-search" class="sidePane" role="tabpanel" aria-labelledby="tabBtn-search" hidden>
       <form id="searchForm">
         <input id="searchQ" type="search" placeholder="Texto en el PDF" aria-label="Texto a buscar en el PDF" autocomplete="off">
         <button class="chip" type="submit">Buscar</button>
       </form>
-      <p id="searchInfo" class="sideInfo"></p>
+      <div class="searchNav">
+        <button class="chip" id="searchPrev" type="button" aria-label="Coincidencia anterior" disabled>↑ Anterior</button>
+        <span id="searchCount" aria-live="polite"></span>
+        <button class="chip" id="searchNext" type="button" aria-label="Coincidencia siguiente" disabled>Siguiente ↓</button>
+      </div>
+      <p id="searchInfo" class="sideInfo" aria-live="polite"></p>
       <div id="searchResults"></div>
       <button class="chip" id="pageTextBtn" type="button">Ver texto de esta página</button>
       <pre id="pageText" hidden></pre>
     </section>
-    <section id="tab-marks" class="sidePane" hidden></section>
+    <section id="tab-marks" class="sidePane" role="tabpanel" aria-labelledby="tabBtn-marks" hidden></section>
   </aside>
   <div id="stage"><div id="pageBox"></div></div>
+  <p id="readerLive" class="sr-only" aria-live="polite" aria-atomic="true"></p>
+  <div id="readerError" role="alertdialog" aria-labelledby="readerErrorTitle" aria-describedby="readerErrorMsg" hidden>
+    <h2 id="readerErrorTitle">No se pudo abrir</h2>
+    <p id="readerErrorMsg"></p>
+    <div class="readerErrorActs">
+      <button class="btn" id="readerErrRetry" type="button">Reintentar</button>
+      <button class="chip" id="readerErrLogin" type="button" hidden>Iniciar sesión en Google</button>
+      <button class="chip" id="readerErrDownload" type="button" hidden>Descargar original</button>
+      <button class="chip" id="readerErrClose" type="button">Cerrar</button>
+    </div>
+  </div>
   <div class="bar top" id="tb">
     <button data-r="close" aria-label="Cerrar">←</button>
     <button data-r="side" aria-label="Panel de páginas, índice y búsqueda" title="Panel">▤</button>
@@ -165,7 +184,7 @@
   </div>
 </dialog>
 
-<script src="panel-bridge.js?v=180"></script>
-<script type="module" src="biblioteca.js?v=180"></script>
+<script src="panel-bridge.js?v=190"></script>
+<script type="module" src="biblioteca.js?v=190"></script>
 </body>
 </html>

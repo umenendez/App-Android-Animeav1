@@ -1,6 +1,6 @@
 # Política de privacidad de AnimeAV1 Biblioteca
 
-Última actualización: diciembre de 2026 (versión 1.8.0).
+Última actualización: diciembre de 2026 (versión 1.9.0).
 
 AnimeAV1 Biblioteca es una aplicación web personal con tres paneles:
 Descubrir (últimas novedades), AnimeAV1 Tracker y Biblioteca (lector de PDFs).
@@ -25,6 +25,12 @@ cachés del service worker) se guardan, según lo que uses:
   comportamiento de la interfaz: no contiene tu lista ni tu biblioteca,
   y exportarla en JSON solo comparte esos ajustes.
 - Cachés de portadas y de las últimas novedades de cada fuente de Descubrir para abrir más rápido y sin conexión.
+- El registro de novedades ya vistas por fuente de Descubrir
+  (`descubrirVistos1`: identificadores de ficha/capítulo y fecha de la
+  última visita) y tu preferencia de marcar lo nuevo. Viven solo en
+  este dispositivo, no se envían a las fuentes ni a ningún servidor;
+  la exportación de ajustes lleva la preferencia, pero no el registro
+  de vistos ni ningún secreto.
 
 Si borras los datos del sitio o desinstalas la app, todo esto se pierde;
 exporta tus listas y tu biblioteca a JSON si quieres una copia.

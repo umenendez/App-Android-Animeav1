@@ -16,14 +16,14 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
 <meta name="apple-mobile-web-app-title" content="AnimeAV1" />
 <title>AnimeAV1 Biblioteca</title>
-<script src="theme.js?v=180"></script>
-<link rel="stylesheet" href="shell.css?v=180" />
+<script src="theme.js?v=190"></script>
+<link rel="stylesheet" href="shell.css?v=190" />
 </head>
 <body>
 <header id="tabs" role="tablist" aria-label="Paneles">
   <button type="button" id="btnAnterior" class="nav-btn" aria-label="Panel anterior" hidden>‹</button>
   <button type="button" role="tab" id="tab-descubrir" data-panel="0"
-    aria-controls="panel-descubrir" aria-selected="false" tabindex="-1">Descubrir</button>
+    aria-controls="panel-descubrir" aria-selected="false" tabindex="-1">Descubrir<span class="badge-nuevos" id="badgeDescubrir" hidden></span></button>
   <button type="button" role="tab" id="tab-anime" data-panel="1"
     aria-controls="panel-anime" aria-selected="true" tabindex="0">Anime</button>
   <button type="button" role="tab" id="tab-biblioteca" data-panel="2"
@@ -35,7 +35,7 @@
 <main id="viewport">
   <div id="track">
     <section class="panel" id="panel-descubrir" role="tabpanel" aria-labelledby="tab-descubrir">
-      <iframe id="frame-descubrir" title="Descubrir: últimas novedades" data-src="descubrir.html?v=180"></iframe>
+      <iframe id="frame-descubrir" title="Descubrir: últimas novedades" data-src="descubrir.html?v=190"></iframe>
       <div class="cargando" hidden>
         <span>Cargando Descubrir…</span>
         <button type="button" class="reintentar" hidden>Reintentar</button>
@@ -49,7 +49,7 @@
       </div>
     </section>
     <section class="panel" id="panel-biblioteca" role="tabpanel" aria-labelledby="tab-biblioteca">
-      <iframe id="frame-biblioteca" title="Biblioteca" data-src="biblioteca.html?v=180"></iframe>
+      <iframe id="frame-biblioteca" title="Biblioteca" data-src="biblioteca.html?v=190"></iframe>
       <div class="cargando" hidden>
         <span>Cargando Biblioteca…</span>
         <button type="button" class="reintentar" hidden>Reintentar</button>
@@ -58,7 +58,7 @@
   </div>
 </main>
 <nav id="indicador" aria-hidden="true">
-  <span class="ind-item" data-panel="descubrir">Descubrir</span>
+  <span class="ind-item" data-panel="descubrir">Descubrir<span class="badge-nuevos" id="badgeIndicador" hidden></span></span>
   <span class="ind-item" data-panel="anime">Anime</span>
   <span class="ind-item" data-panel="biblioteca">Biblioteca</span>
 </nav>
@@ -72,7 +72,7 @@
 <dialog id="personalizacion" aria-labelledby="persTitulo">
   <div class="pers-cabecera">
     <h2 id="persTitulo">Personalizar</h2>
-    <span class="pers-nota">AnimeAV1 Biblioteca 1.8.0</span>
+    <span class="pers-nota">AnimeAV1 Biblioteca 1.9.0</span>
     <button type="button" id="persCerrar" class="nav-btn" aria-label="Cerrar personalización">✕</button>
   </div>
   <p class="pers-nota">Los cambios se aplican al momento y se guardan en este dispositivo. No tocan tu lista ni tu biblioteca.</p>
@@ -172,6 +172,7 @@
           <option value="manhwaweb">Manhwaweb</option>
         </select>
       </label>
+      <label class="pers-check"><input type="checkbox" id="persDescubrirAvisosNuevos" /> Marcar lo nuevo desde tu última visita (marca «Nuevo» y contador por fuente)</label>
       <p class="pers-nota">Las fuentes se añaden con el asistente guiado, se ordenan, editan y eliminan desde Descubrir (botón «＋ Fuente» y ≣), también AnimeAV1 y Manhwaweb.</p>
       <button type="button" id="persRestaurarFuentes" class="pers-btn">Restaurar AnimeAV1 y Manhwaweb</button>
       <h3>Acciones rápidas de la cabecera</h3>
@@ -278,6 +279,6 @@
   <button type="button" id="btnAhoraNo">Ahora no</button>
 </div>
 <div id="toast" role="status" aria-live="polite" hidden></div>
-<script src="shell.js?v=180"></script>
+<script src="shell.js?v=190"></script>
 </body>
 </html>

@@ -63,7 +63,6 @@ body.pestanas-abajo #tabs{order:2;padding:0 max(12px,var(--safe-right)) calc(6px
 body.pestanas-abajo #viewport{order:1}
 body.pestanas-abajo #tabs button{border-radius:0 0 10px 10px;padding:12px 4px 10px}
 body.pestanas-abajo #tabInk{bottom:auto;top:0}
-body.pestanas-ocultas #tabs{display:none}
 body.pestanas-ocultas #viewport{padding-top:var(--safe-top)}
 #flotantes{position:fixed;right:max(12px,var(--safe-right));bottom:calc(14px + var(--safe-bottom));z-index:55;display:flex;gap:6px}
 #flotantes[hidden]{display:none}
@@ -222,8 +221,27 @@ body.pestanas-abajo #tabs button{border-radius:12px;padding:10px 4px 12px}
 @media (prefers-reduced-motion:reduce){#personalizacion[open]{animation:none}}
 
 /* --- Indicador inferior transitorio (defecto v1.1.2) --- */
-body.pestanas-indicador #tabs{display:none}
 body.pestanas-indicador #viewport{padding-top:var(--safe-top)}
+/* v1.9.0 accesibilidad: en modo indicador/ocultas las pestañas no se ven,
+   pero siguen existiendo para teclado y lector de pantalla (display:none
+   las borraba de ambos). Al enfocarlas con Tab aparecen como pastilla
+   flotante arriba; con flechas/Home/End se cambia de panel igual que con
+   las pestañas permanentes. */
+body.pestanas-indicador #tabs,body.pestanas-ocultas #tabs{
+  position:fixed;top:calc(8px + var(--safe-top));left:50%;z-index:56;
+  width:min(560px,calc(100vw - 24px));margin:0;
+  transform:translate(-50%,-14px);opacity:0;pointer-events:none;
+  transition:opacity .2s ease,transform .2s ease}
+body.pestanas-indicador #tabs:focus-within,body.pestanas-ocultas #tabs:focus-within{
+  transform:translate(-50%,0);opacity:1;pointer-events:auto}
+@media (prefers-reduced-motion:reduce){
+  body.pestanas-indicador #tabs,body.pestanas-ocultas #tabs{transition:none}}
+/* Contador de novedades de Descubrir (pestaña e indicador) */
+.badge-nuevos{display:inline-flex;align-items:center;justify-content:center;
+  min-width:20px;height:20px;padding:0 6px;margin-left:6px;border-radius:99px;
+  background:var(--grad);color:#fff;font-size:11px;font-weight:750;
+  vertical-align:2px;box-shadow:0 3px 10px color-mix(in srgb,var(--accent-2) 45%,transparent)}
+.badge-nuevos[hidden]{display:none}
 #indicador{
   position:fixed;left:50%;bottom:calc(14px + var(--safe-bottom));z-index:54;
   transform:translate(-50%,16px);opacity:0;pointer-events:none;

@@ -1,5 +1,71 @@
 # Cambios
 
+## 1.9.0 — diciembre de 2026
+
+Descubrir avisa de lo nuevo, lector más accesible y deshacer que
+respeta tu orden. **No hace falta redesplegar el Worker.**
+
+- **Descubrir: «Nuevo desde tu última visita»** por fuente. Lo que
+  entra desde que miraste esa fuente lleva marca «Nuevo» en la
+  tarjeta, contador en el selector de fuentes y badge en la pestaña
+  e indicador de Descubrir. La primera visita de una fuente no marca
+  nada (se siembra como visto) y lo nuevo se da por visto tras unos
+  segundos mirando la fuente o al salir habiéndola visto, no al pasar
+  de refilón. Se puede apagar en ⚙ → Descubrir → «Marcar lo nuevo
+  desde tu última visita»; la preferencia viaja en la exportación de
+  ajustes y el registro de vistos se queda solo en tu dispositivo.
+  Ojo: el badge de fuentes que no has abierto sale de su última
+  caché guardada, sin descargarlas en segundo plano.
+- **Descubrir más listo**: novedades deduplicadas por ficha quedándose
+  el capítulo más reciente, buscador que encuentra también por el
+  nombre que tienes en tu lista y por el slug del enlace, y edad de
+  la caché visible («Actualizado hace X», aviso si pasa de 6 horas).
+  Los errores dicen qué pasó y qué hacer (401/403/404/429/5xx, red,
+  receta sin series, Worker sin redesplegar…).
+- **Añadir con estado y capítulo**: el diálogo de «+» deja elegir
+  lista, estado (Por ver / Viendo / Visto / Sin ver / Dropeado) y
+  capítulo inicial, prerrellenado con el último conocido si eliges
+  Viendo o Visto. El capítulo entra como último visto cuando hay
+  enlace construible; si no, se guarda como número en listas locales
+  y de la nube, y en Sheets avisa de que no se pudo guardar ahí.
+- **Lector modal y accesible**: foco que entra y vuelve a la tarjeta
+  o ficha de origen, fondo inerte, anuncio de «Página X de Y» para
+  lectores de pantalla, barras ocultas no enfocables y Escape que
+  cierra también desde buscar/número de página. Con el lector abierto
+  no se cambia de panel deslizando. Las pestañas de panel se alcanzan
+  con teclado y flechas aunque el indicador sea transitorio.
+- **Error del lector con salida**: reintentar, iniciar sesión en
+  Google si es de sesión/Drive, descargar el original o cerrar.
+  Cerrar o cambiar de volumen aborta la descarga en curso y lo
+  parcial no entra en la caché automática.
+- **Búsqueda en el PDF**: cuenta todas las coincidencias («3
+  coincidencias», luego «1 de 3»), anterior/siguiente con vuelta al
+  principio/final (también F3/Shift+F3) y resaltado sobre la página,
+  con la actual en naranja. Miniaturas navegables con flechas,
+  Inicio/Fin y RePág/AvPág; Enter abre.
+- **Contraste y táctil en Biblioteca**: etiquetas de tipo y chips
+  legibles en tema claro (≥4,5:1) sin tocar el oscuro, y objetivos
+  táctiles de al menos 40 px en pantallas táctiles. Presupuesto de
+  memoria del lector: pliegos, miniaturas, texto extraído y
+  resaltados con límites LRU en píxeles/caracteres.
+- **Deshacer respeta la posición**: eliminar o mover (también mover
+  varias) se deshace devolviendo cada serie a su sitio original, no
+  al final, con pila de hasta 10 acciones. En la nube la posición se
+  restaura en este dispositivo; el orden no viaja entre dispositivos.
+- **Borrar también en Sheets**: eliminar ya se ofrece en listas de
+  hoja de Google, con confirmación y deshacer. Solo se limpian las
+  columnas que gestiona la app (A, C, D, F, J, K, L) tras verificar
+  que la fila es esa serie: no se pisan columnas ajenas ni se mueven
+  las filas de debajo, aunque en la hoja queda esa fila vacía en las
+  columnas de la app. Al dar de alta reutilizando una fila tampoco se
+  escriben ya las columnas ajenas.
+- **Arreglo CSP**: en Descubrir la política de seguridad bloqueaba
+  el estilo de gesto inyectado; esas reglas viven ahora en
+  `descubrir.css` y el swipe de paneles conserva su `touch-action`.
+
+Versión visible 1.9.0, archivos versionados `?v=190` y caché
+`anime-biblioteca-v22`.
+
 ## 1.8.0 — diciembre de 2026
 
 Datos y rendimiento. **No hace falta redesplegar el Worker.**
