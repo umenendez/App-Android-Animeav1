@@ -175,9 +175,9 @@
   const srcDe = (i) => {
     if (i === 1) {
       const q = paramsAnime(params).toString();
-      return 'anime.html?v=175' + (q ? '&' + q : '');
+      return 'anime.html?v=180' + (q ? '&' + q : '');
     }
-    if (i === 2 && params.has('continue') && !params.get('url')) return 'biblioteca.html?v=175&continue=1';
+    if (i === 2 && params.has('continue') && !params.get('url')) return 'biblioteca.html?v=180&continue=1';
     return frames[i].dataset.src;
   };
   function cargarPanel(i, forzar = false) {
@@ -235,8 +235,13 @@
       [vecinoIdentidad(prefs?.orden, actual, -1), vecinoIdentidad(prefs?.orden, actual, 1)]
         .forEach((i) => { if (i !== actual) cargarPanel(i); });
     };
-    if (typeof requestIdleCallback === 'function') requestIdleCallback(hacer, { timeout: 4000 });
-    else setTimeout(hacer, 1800);
+    // v1.8: precargar vecinos disparaba red/sync/parseo compitiendo con
+    // el panel inicial (app lenta al abrir). Se espera a ocioso largo;
+    // deslizar o tocar pestaña carga al momento igualmente.
+    setTimeout(() => {
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(hacer, { timeout: 10000 });
+      else hacer();
+    }, 8000);
   }
 
   // --- Navegación entre paneles ---
@@ -1220,7 +1225,7 @@
       if (document.visibilityState === 'visible') revisarActualizacion();
     });
     addEventListener('load', () => {
-      navigator.serviceWorker.register('./sw.js?v=175').then((reg) => {
+      navigator.serviceWorker.register('./sw.js?v=180').then((reg) => {
         registro = reg;
         if (reg.waiting && navigator.serviceWorker.controller) mostrarAviso();
         reg.addEventListener('updatefound', () => {

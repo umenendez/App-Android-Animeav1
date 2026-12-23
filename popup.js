@@ -1808,10 +1808,11 @@ const observador = new IntersectionObserver(
       if (!e.isIntersecting) return;
       const img = e.target;
       observador.unobserve(img);
+      if (img._cargar) { img._cargar(); return; }
       if (portadaMem.has(img.dataset.src)) asignarSrcPortada(img, img.dataset.src); else cargarPortada(img.dataset.src).then((src) => { asignarSrcPortada(img, src); });
     });
   },
-  { root: listaEl, rootMargin: "300px" }
+  { root: listaEl, rootMargin: "600px" }
 );
 
 
@@ -2937,7 +2938,7 @@ function renderGrupoItem(grupo) {
   const miembroConPortada = miembrosDeGrupo(grupo).find(a => a?.cover);
   const coverGrupo = String(grupo.cover || miembroConPortada?.cover || "").trim();
   const portada = coverGrupo
-    ? crearPortada({ ...grupo, cover: coverGrupo }, "portada portada-grupo", null)
+    ? crearPortada({ ...grupo, cover: coverGrupo }, "portada portada-grupo", observador)
     : el("div", { className: "portada portada-grupo" }, el("div", { className: "sin-portada", textContent: "Grupo" }));
   const score = el("input", { className: "nota", type: "number", inputMode: "decimal", step: "0.1", min: "0.1", max: "10",
     value: textoNotaVisible(grupo), placeholder: "-", title: "Nota propia del grupo" });
@@ -3261,9 +3262,10 @@ function renderInterno() {
   }
   const animarEntrada = !entradaAnimada;
   if (animarEntrada) entradaAnimada = true;
+  const fragmento = document.createDocumentFragment();
   lista.forEach((anime, i) => {
     const card = esGrupo(anime) ? renderGrupoItem(anime) : renderItem(anime);
-    listaEl.append(card);
+    fragmento.append(card);
     if (animarEntrada && i < 18) {
       card.style.setProperty("--entrada-delay", `${i * 28}ms`);
       card.classList.add("card-entrada");
@@ -3275,6 +3277,7 @@ function renderInterno() {
       }, { once: true });
     }
   });
+  listaEl.append(fragmento);
   restaurarVista();
 }
 
@@ -3360,8 +3363,9 @@ function renderItem(anime, cargarPortadaInmediata = false, enGrupo = false) {
     });
     img.referrerPolicy = politicaReferer(portadaSrc);
     portada.append(img);
-    if (portadaMem.has(portadaSrc)) asignarSrcPortada(img, portadaSrc);
-    else if (cargarPortadaInmediata) cargarPortada(portadaSrc).then((src) => { if (src) asignarSrcPortada(img, src); else img.dispatchEvent(new Event("error")); });
+    // v1.8: ni siquiera las portadas en memoria se asignan fuera de
+    // pantalla (antes cada repintado decodificaba cientos de imágenes).
+    if (cargarPortadaInmediata) cargarPortada(portadaSrc).then((src) => { if (src) asignarSrcPortada(img, src); else img.dispatchEvent(new Event("error")); });
     else observador.observe(img);
   } else {
     portada.append(el("div", { className: "sin-portada", textContent: "Sin portada" }));
@@ -5730,27 +5734,10 @@ async function cargarListasPanel() {
       nubeBtn.addEventListener("click", () => subirListaANube(l, nubeBtn));
     }
     const etiquetaNube = l.tipo !== "nube" ? null : el("span", { className: "etiqueta-local", textContent: l.rol === "propietario" ? "Nube" : (l.rol === "lectura" ? "Nube · solo lectura" : "Nube · compartida") });
-    // Vínculo hoja ↔ nube
-    const par = l.vinculo ? listas.find((x) => x.id === l.vinculo.con) : null;
-    let vinculoBtns = [], cajaVinculo = null;
-    if (par) {
-      const sinc = el("button", { className: "btn-mini", type: "button", textContent: "🔗 Sincronizar", title: `Sincronizar ahora con «${par.name}»` });
-      sinc.addEventListener("click", () => sincronizarVinculoManual(l, sinc));
-      const desv = el("button", { className: "btn-mini peligro", type: "button", textContent: "Desvincular", title: `Dejar de sincronizar con «${par.name}»` });
-      desv.addEventListener("click", async () => {
-        if (!confirm(`¿Desvincular «${l.name}» de «${par.name}»?\nLas dos listas se quedan como están, pero dejan de sincronizarse.`)) return;
-        const r = await enviarMensaje({ type: "VINCULO_QUITAR", id: l.id });
-        if (!r?.ok) { toast(mensajeError(r?.error || "error desconocido")); return; }
-        cargarListasPanel();
-      });
-      vinculoBtns = [sinc, desv];
-    } else if (l.tipo === "nube" ? l.rol !== "lectura" : l.tipo !== "local") {
-      const vb = el("button", { className: "btn-mini", type: "button", textContent: "🔗 Vincular…", title: l.tipo === "nube" ? "Vincular con una hoja de Google" : "Vincular con una lista de la nube" });
-      cajaVinculo = el("div", { className: "nube-compartir", hidden: true });
-      vb.addEventListener("click", () => { if (cajaVinculo.hidden) abrirVincular(l, listas, cajaVinculo); else cajaVinculo.hidden = true; });
-      vinculoBtns = [vb];
-    }
-    const etiquetaVinculo = par ? el("span", { className: "etiqueta-local etiqueta-vinculo", textContent: "🔗 " + par.name, title: `Vinculada con «${par.name}»` }) : null;
+    // v1.8: cada lista tiene un solo origen (local, hoja o nube); ya no
+    // se sincronizan entre sí. Convertir = copiar («A la nube» crea una
+    // lista nueva y la original no cambia).
+    const etiquetaOrigen = el("span", { className: "etiqueta-local", textContent: l.tipo === "nube" ? "☁ Nube" : l.tipo === "local" ? "📱 Local" : "📄 Hoja de Google" });
     const fijada = listasFijadas().includes(l.id);
     const fijarBtn = el("button", { className: "btn-mini btn-fijar", type: "button", textContent: fijada ? "📌 Fijada" : "📌 Fijar", title: fijada ? "Quitar de la barra de listas" : "Fijar en la barra de listas (si fijas alguna, solo se muestran las fijadas)", ariaLabel: fijada ? "Quitar acceso directo" : "Fijar acceso directo" });
     fijarBtn.setAttribute("aria-pressed", String(fijada));
@@ -5767,7 +5754,7 @@ async function cargarListasPanel() {
       });
     }
     const menu = el("div", { className: "lista-menu", hidden: !menusListaAbiertos.has(l.id) },
-      subir, bajar, renombrarBtn, fijarBtn, nubeBtn, enlaceBtn, conflictosBtn, ...vinculoBtns, (l.tipo === "local" || l.tipo === "nube" || l.activa) ? exportarBtn : null);
+      subir, bajar, renombrarBtn, fijarBtn, nubeBtn, enlaceBtn, conflictosBtn, (l.tipo === "local" || l.tipo === "nube" || l.activa) ? exportarBtn : null);
     const engranaje = el("button", { className: "icon-btn btn-engranaje", type: "button", title: "Más opciones de la lista", ariaLabel: "Más opciones de la lista" });
     engranaje.innerHTML = SVG_ENGRANAJE;
     engranaje.setAttribute("aria-expanded", String(!menu.hidden));
@@ -5781,9 +5768,8 @@ async function cargarListasPanel() {
         el("div", { className: "lista-info" },
           el("span", { className: "nombre", textContent: l.name }),
           el("div", { className: "lista-etiquetas" },
-            l.tipo === "local" ? el("span", { className: "etiqueta-local", textContent: "Local" }) : null,
+            etiquetaOrigen,
             etiquetaNube,
-            etiquetaVinculo,
             l.corrupto ? el("span", { className: "etiqueta-local", textContent: "⚠ Datos dañados" }) : null,
             l.pendientesNube ? el("span", { className: "etiqueta-local", textContent: `${l.pendientesNube} sin enviar` }) : null,
             l.conflictosNube ? el("span", { className: "etiqueta-local", textContent: `${l.conflictosNube} conflicto(s)` }) : null,
@@ -5791,8 +5777,7 @@ async function cargarListasPanel() {
         el("div", { className: "lista-acciones" }, usarBtn, borrarBtn, engranaje)),
       menu,
       cajaCompartir,
-      cajaEnlace,
-      cajaVinculo));
+      cajaEnlace));
   });
 }
 
@@ -5947,83 +5932,17 @@ $("nubeCrearBtn").addEventListener("click", async () => {
 });
 nubeNombreEl.addEventListener("keydown", (e) => { if (e.key === "Enter") $("nubeCrearBtn").click(); });
 
-// --- Vincular una hoja de Google con una lista de la nube ------------------------------------
-// Las dos listas se mantienen iguales en los dos sentidos. La nube se puede usar en cualquier dispositivo sin
-// iniciar sesión en Google Sheets; la hoja se actualiza cuando un dispositivo con acceso a ella abre cualquiera de las dos.
-function candidatosVinculo(l, listas) {
-  if (l.tipo === "nube") return listas.filter((x) => x.tipo !== "nube" && x.tipo !== "local" && !x.vinculo);
-  return listas.filter((x) => x.tipo === "nube" && x.rol !== "lectura" && !x.vinculo);
-}
-
-function resumenVinculo(r) {
-  if (!r?.ok) return mensajeError(r?.error || "error desconocido");
-  const o = r.omitido;
-  if (o === "sin_sesion_hoja") return "Vinculadas. Para sincronizar hace falta tener sesión de Google Sheets en este dispositivo.";
-  if (o === "sin_nube") return "No se pudo sincronizar la lista de la nube: " + mensajeError(r.error || "NUBE_SIN_CONEXION");
-  if (o === "borrados_masivos") return `Sincronización detenida: iba a borrar ${r.borrados} series de golpe. Revisa que la hoja y la lista estén bien.`;
-  if (o === "duplicados") return `Sincronización detenida: hay series duplicadas (${(r.duplicados || []).map((d) => `«${d.titulos?.[0] || d.clave}» en ${d.lado}`).join(", ")}). Quita los duplicados y vuelve a intentarlo.`;
-  if (o === "base_corrupta") return "Sincronización detenida: el registro del vínculo está dañado (se guardó una copia cruda). No se ha tocado ninguna lista.";
-  if (o === "datos_corruptos") return "Sincronización detenida: los datos locales de la lista de la nube están dañados y en solo lectura.";
-  if (o === "solo_lectura") return "La lista de la nube es de solo lectura.";
-  if (o) return "Nada que sincronizar.";
-  const t = (x) => x.actualizadas + x.anadidas + x.eliminadas;
-  const partes = [];
-  if (t(r.hoja)) partes.push(`hoja: ${t(r.hoja)} cambio${t(r.hoja) === 1 ? "" : "s"}`);
-  if (t(r.nube)) partes.push(`nube: ${t(r.nube)} cambio${t(r.nube) === 1 ? "" : "s"}`);
-  const fallos = r.fallos ? ` ${r.fallos} no se pudo escribir y se reintentará.` : "";
-  if (!partes.length) return r.fallos ? fallos.trim() : "Todo al día: la hoja y la nube ya coinciden.";
-  return "Sincronizadas (" + partes.join(", ") + ")." + fallos;
-}
-
-function abrirVincular(l, listas, caja) {
-  caja.hidden = false;
-  caja.innerHTML = "";
-  const esNube = l.tipo === "nube";
-  const cands = candidatosVinculo(l, listas);
-  caja.append(el("p", { className: "nube-ayuda", textContent: esNube ? "Elige la hoja de Google que quieres mantener sincronizada con esta lista." : "Elige la lista de la nube que quieres mantener sincronizada con esta hoja." }));
-  if (!cands.length) {
-    caja.append(el("div", { className: "estado-txt", textContent: esNube ? "No tienes ninguna hoja de Google guardada sin vincular en este dispositivo. Añádela antes en «Tus listas»." : "No tienes en este dispositivo ninguna lista de la nube (tuya o con permiso de edición) sin vincular." }));
-    return;
-  }
-  const sel = el("select", { ariaLabel: "Lista a vincular" }, ...cands.map((c) => el("option", { value: c.id, textContent: c.name })));
-  const ok = el("button", { className: "btn", type: "button", textContent: "Vincular" });
-  const estado = el("div", { className: "estado-txt" });
-  ok.addEventListener("click", async () => {
-    const otra = cands.find((c) => c.id === sel.value);
-    if (!otra) return;
-    if (!confirm(`Se vincularán «${l.name}» y «${otra.name}».\n\nLas series que falten en una se añadirán a la otra y, desde ahora, los cambios de una llegarán a la otra (si cambias lo mismo en las dos a la vez, gana la hoja). Se sincronizan al abrir cualquiera de las dos en un dispositivo con acceso a la hoja.\n\n¿Vincular?`)) return;
-    ok.disabled = true;
-    estado.textContent = "Vinculando y sincronizando…";
-    const r = await enviarMensaje({ type: "VINCULO_CREAR", hojaId: esNube ? otra.id : l.id, nubeId: esNube ? l.id : otra.id });
-    if (!r?.ok) { ok.disabled = false; estado.textContent = mensajeError(r?.error || "error desconocido"); return; }
-    const s = await enviarMensaje({ type: "VINCULO_SINCRONIZAR", id: l.id, forzar: true, interactivo: true });
-    toast(resumenVinculo(s));
-    cargarListasPanel();
-    if (s?.cambiosActiva) cargar();
-  });
-  caja.append(sel, ok, estado);
-}
-
-async function sincronizarVinculoManual(l, btn) {
-  btn.disabled = true;
-  toast("Sincronizando…");
-  let r = await enviarMensaje({ type: "VINCULO_SINCRONIZAR", id: l.id, forzar: true, interactivo: true });
-  if (r?.ok && r.omitido === "borrados_masivos") {
-    if (confirm(`La sincronización borraría ${r.borrados} series de golpe entre la hoja y la nube.\n\n¿Seguro que esos borrados son correctos y quieres aplicarlos?`)) {
-      r = await enviarMensaje({ type: "VINCULO_SINCRONIZAR", id: l.id, forzar: true, interactivo: true, forzarBorrados: true });
-    }
-  }
-  btn.disabled = false;
-  toast(resumenVinculo(r), 5000);
-  if (r?.ok && r.cambiosActiva) cargar();
-}
-
-// Al abrir una lista vinculada: sincroniza en segundo plano, sin ventanas ni avisos (si no hay sesión de la hoja, no hace nada)
-async function sincronizarVinculoSilencioso() {
-  try {
-    const r = await enviarMensaje({ type: "VINCULO_SINCRONIZAR" });
-    if (r?.ok && r.cambiosActiva) cargar(); // la sincronización siguiente sale como «reciente»: no hay bucle
-  } catch (e) {}
+// v1.8: aviso único tras desvincular automáticamente las listas que
+// estaban sincronizadas Hoja↔Nube. Ninguna copia se ha borrado.
+let avisoIndependientesMostrado = false;
+function avisoListasIndependientes() {
+  if (avisoIndependientesMostrado) return;
+  let nombres = null;
+  try { nombres = JSON.parse(localStorage.getItem("avisoListasIndependientes180") || "null"); } catch (e) {}
+  if (!Array.isArray(nombres) || !nombres.length) return;
+  avisoIndependientesMostrado = true;
+  try { localStorage.removeItem("avisoListasIndependientes180"); } catch (e) {}
+  toast(`Tus listas ${nombres.map((n) => `«${n}»`).join(" y ")} ya no se sincronizan entre hoja y nube: cada una vive solo en su origen y la otra copia sigue intacta donde estaba, como lista separada. Actualiza la app también en tus otros dispositivos para que no vuelvan a sincronizarlas.`, 9000);
 }
 
 async function subirListaANube(l, btn) {
@@ -6036,11 +5955,7 @@ async function subirListaANube(l, btn) {
   toast(r.error
     ? `Copia creada (${r.total} series), pero no se pudo enviar todo: ${mensajeError(r.error)}`
     : `Copia en la nube creada (${r.total} series)`);
-  // Una hoja de Google puede quedar vinculada a su copia: los cambios de una llegan a la otra
-  if (l.tipo !== "local" && !l.vinculo && confirm("¿Dejar la copia vinculada con la hoja?\nAsí los cambios de la hoja llegarán a la nube y los de la nube a la hoja, y en otros dispositivos podrás usar la lista de la nube sin iniciar sesión en Google Sheets.")) {
-    const v = await enviarMensaje({ type: "VINCULO_CREAR", hojaId: l.id, nubeId: r.id });
-    toast(v?.ok ? "Listas vinculadas" : mensajeError(v?.error || "error desconocido"));
-  }
+  // v1.8: la copia es una lista independiente; la original no se toca.
   cargarListasPanel(); cargarNubePanel();
 }
 
@@ -6750,7 +6665,7 @@ async function cargarInterno(opciones = {}) {
   estadoSyncBase = "ok"; pintarEstadoSync();
   if (!mostrarRecuperacion(res.recuperacion || recuperacionConfig)) mostrarSync("");
   if (res.nube?.pendiente) esperarSyncNube(res.nube.id); else avisoNube(res.nube);
-  sincronizarVinculoSilencioso();
+  avisoListasIndependientes();
   const igual = cache && JSON.stringify(cache.lista) === JSON.stringify(res.lista);
   // Si es igual que la caché pintada, se conservan ESOS objetos: las
   // tarjetas visibles tienen closures sobre ellos y sustituir el array

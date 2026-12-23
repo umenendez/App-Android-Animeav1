@@ -1,5 +1,34 @@
 # Cambios
 
+## 1.8.0 — diciembre de 2026
+
+Datos y rendimiento. **No hace falta redesplegar el Worker.**
+
+- **Cada lista tiene un solo origen**: local, hoja de Google o nube.
+  Se abandona la sincronización Hoja↔Nube. Si tenías una lista
+  vinculada, al actualizar quedan las dos listas separadas, cada una
+  con sus datos intactos en su origen; ninguna copia se borra ni se
+  fusiona, y la app lo avisa una vez. Convertir una lista sigue
+  siendo copiarla («A la nube» crea una lista nueva y la original
+  no cambia). Cada lista muestra su origen (📱 Local · 📄 Hoja de
+  Google · ☁ Nube) y desaparecen los botones de vincular/sincronizar.
+- **Tipo y formato por obra**: al añadir desde Descubrir se guardan
+  `tipo`/`format` en listas locales y de la nube (en Sheets manda el
+  género marcador MANGA / MANWHA / NOVELA), y Descubrir los recibe
+  sin adivinar por género o URL.
+- **Rendimiento**: las portadas de Anime ya no se asignan fuera de
+  pantalla aunque estén en memoria (antes cada repintado decodificaba
+  cientos), montaje de la lista con fragmento, precarga de paneles
+  vecinos mucho más tardía (no compite con el arranque), pdf.js solo
+  se carga al abrir el lector, Biblioteca precarga solo las portadas
+  cercanas (6 prioritarias) y no descarta una portada buena por estar
+  sin conexión.
+- **Biblioteca**: la ficha conserva scroll y foco al marcar
+  volúmenes, botón de opciones con zona táctil de 40 px y tarjetas
+  con `content-visibility`.
+Versión visible 1.8.0, archivos versionados `?v=180` y caché
+`anime-biblioteca-v21`.
+
 ## 1.7.5 — diciembre de 2026
 
 Solo textos de Descubrir, sin tocar datos, formatos ni Worker:

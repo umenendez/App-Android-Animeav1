@@ -1,6 +1,18 @@
 // Biblioteca Drive v2 — lector PWA de PDFs desde Google Drive y del dispositivo.
 // Sin build: se sube tal cual a GitHub Pages junto al resto de archivos.
-import * as pdfjsLib from './pdf.min.js?v=175';
+// v1.8: pdf.js (398 KB) solo se descarga/parsea al abrir el lector o
+// generar una portada desde PDF, no al mirar la rejilla.
+let pdfjsLib = null;
+let pdfjsPromesa = null;
+async function cargarPdfjs() {
+  if (pdfjsLib) return pdfjsLib;
+  pdfjsPromesa ??= import('./pdf.min.js?v=180').then((m) => {
+    pdfjsLib = m;
+    pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js?v=180', import.meta.url).href;
+    return m;
+  });
+  return pdfjsPromesa;
+}
 import {
   BIG_PDF_BYTES, backoffDelay, cleanCoverName, cleanPdfName, coverSearchDue,
   dbForSync, diffLocalImport, emptyDb, esc, findOrphans, fmtBytes,
@@ -10,10 +22,9 @@ import {
   pruneTombstones, quotaCheck,
   relinkManifest, sanitizeDb, sanitizeLib, shortcutMatches, spread,
   stampCfg, stampPatch, validateBackup,
-} from './utils.js?v=175';
+} from './utils.js?v=180';
 
 const VERSION = '2.2.0';
-pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('./pdf.worker.min.js?v=175', import.meta.url).href;
 // Recursos de pdf.js que solo hacen falta en algunos PDFs (CJK, fuentes
 // estándar, decodificadores). Si no hay red, pdf.js sigue con lo demás.
 const PDFJS_RES = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/';
@@ -955,7 +966,7 @@ function markDone(s, vid, on, { undoToast = false } = {}) {
 
 // ---------- portadas ----------
 const hue = (s) => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
-const bigThumb = (t) => (t ? t.replace(/=s\d+(-[a-z]+)?$/, '=s400') : '');
+const bigThumb = (t) => (t ? t.replace(/=s\d+(-[a-z]+)?$/, '=s320') : '');
 const brokenThumbs = new Set();
 function coverSrc(s) {
   const m = sm(s.id);
@@ -1007,7 +1018,7 @@ async function preloadCover(url) {
     // Si la tarjeta ya está pintada esperando, se muestra al instante.
     document.querySelectorAll('.cv img:not(.lista)').forEach((el) => {
       if (el.src === url) el.classList.add('lista');
-    });
+    }); // pocas precargadas: escaneo acotado
   } catch { /* rota o sin red: lo gestiona el error de la tarjeta */ }
   coverRelease();
   coverPending.delete(url);
@@ -1121,7 +1132,7 @@ async function volCover(s, vid) {
   const url = URL.createObjectURL(toBlob(blob));
   let pdf = null;
   try {
-    pdf = await pdfjsLib.getDocument(pdfParams({ url })).promise;
+    pdf = await (await cargarPdfjs()).getDocument(pdfParams({ url })).promise;
     const pg = await pdf.getPage(1);
     const vp0 = pg.getViewport({ scale: 1 });
     const k = 400 / vp0.width;
@@ -1253,7 +1264,7 @@ function render() {
       const extra = (m.fav ? '<i class="fv">♥</i>' : '')
         + (s.vols.length > 1 ? `<b class="cnt">${s.vols.length}</b>` : '');
       return `<div class="card" data-card="${esc(s.id)}" data-type="${esc(typeOf(s) || 'Otro')}">
-        <button class="cardMain" data-id="${esc(s.id)}" aria-label="Leer ${esc(s.name)}">${coverHtml(s, extra, i < 24)}<div class="info"><div class="nm">${esc(s.name)}</div>${tagHtml(s)}${resumeSub(s)}<div class="pg"><i style="width:${stat(s).pct}%"></i></div></div></button>
+        <button class="cardMain" data-id="${esc(s.id)}" aria-label="Leer ${esc(s.name)}">${coverHtml(s, extra, i < 6)}<div class="info"><div class="nm">${esc(s.name)}</div>${tagHtml(s)}${resumeSub(s)}<div class="pg"><i style="width:${stat(s).pct}%"></i></div></div></button>
         <button class="inf" data-info="${esc(s.id)}" aria-label="Volúmenes y opciones de ${esc(s.name)}">☰</button>
       </div>`;
     }).join('')}</div>`;
@@ -1263,7 +1274,7 @@ function render() {
   // Precarga de portadas conocidas (caché local + predecodificación) y
   // búsqueda inmediata de las que faltan en las primeras tarjetas; el
   // resto se busca al acercarse a pantalla.
-  preloadCovers([...contShown.map((c) => c.s), ...list]);
+  preloadCovers([...contShown.map((c) => c.s), ...list.slice(0, 18)]); // v1.8: solo visibles/cercanas, no toda la lista
   list.slice(0, 30).forEach((s) => queueCover(s));
   coverObserver?.disconnect();
   coverObserver = new IntersectionObserver((entries) => {
@@ -1279,6 +1290,13 @@ function render() {
 
 // ---------- ficha de obra ----------
 function openSheet(id) {
+  // v1.8: al repintar la misma ficha (marcar volumen, favorito…) no se
+  // pierde el scroll ni el foco: antes volvías arriba del todo.
+  const dlgPrevio = $('#sheetDlg');
+  const mismaFicha = cur === id && dlgPrevio?.open;
+  const scrollPrevio = mismaFicha ? dlgPrevio.scrollTop : 0;
+  const focoPrevio = mismaFicha && dlgPrevio.contains(document.activeElement)
+    ? { a: document.activeElement.dataset?.a, v: document.activeElement.dataset?.v } : null;
   cur = id;
   const s = lib.find((x) => x.id === id);
   if (!s) return;
@@ -1325,7 +1343,16 @@ function openSheet(id) {
     lastFocus = document.activeElement;
     dlg.showModal();
   }
+  if (mismaFicha) {
+    dlg.scrollTop = scrollPrevio;
+    if (focoPrevio?.a) {
+      const destino = dlg.querySelector(`[data-a="${focoPrevio.a}"]${focoPrevio.v ? `[data-v="${CSS.escape(focoPrevio.v)}"]` : ''}`);
+      destino?.focus({ preventScroll: true });
+      dlg.scrollTop = scrollPrevio;
+    }
+  }
 }
+
 function closeSheet() {
   const dlg = $('#sheetDlg');
   if (dlg.open) dlg.close();
@@ -1805,7 +1832,7 @@ async function openReader(vid, opts = {}) {
       }
       try {
         const t = await auth(false);
-        me.pdf = await pdfjsLib.getDocument(pdfParams({
+        me.pdf = await (await cargarPdfjs()).getDocument(pdfParams({
           url: 'https://www.googleapis.com/drive/v3/files/' + vid + '?alt=media',
           httpHeaders: { Authorization: 'Bearer ' + t },
           rangeChunkSize: 1 << 20,
@@ -1821,7 +1848,7 @@ async function openReader(vid, opts = {}) {
       });
       if (R !== me) return;
       me.url = URL.createObjectURL(blob);
-      me.pdf = await pdfjsLib.getDocument(pdfParams({ url: me.url })).promise;
+      me.pdf = await (await cargarPdfjs()).getDocument(pdfParams({ url: me.url })).promise;
       if (R !== me) return;
     }
     const x = vs(vid);
@@ -3242,10 +3269,11 @@ document.addEventListener('error', (e) => {
   const s = lib.find((x) => x.id === img.dataset.coverImg);
   if (!s) return;
   if (sm(s.id).malCover === img.src) {
-    // Portada online que no carga (red o URL caducada): se descarta y
-    // se reintentará más tarde; no se marca como «sin portada» para siempre.
+    // v1.8: sin conexión no se descarta una portada buena ni se repinta
+    // todo; solo con red se da por caducada y se busca alternativa.
+    if (navigator.onLine === false) return;
     setMeta(s.id, { malCover: '', malFailAt: Date.now() });
-    render();
+    queueCover(s);
   } else {
     queueCover(s);
   }

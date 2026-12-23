@@ -131,13 +131,32 @@
     }
     return { ok: true, listas: limpias };
   }
+  // v1.8: se abandona la sincronización Hoja↔Nube. Una lista vinculada ya
+  // eran DOS listas (hoja y nube) enlazadas: la migración solo quita el
+  // enlace. Ambas conservan sus datos tal cual, ninguna copia se borra ni
+  // se fusiona, y cada una vive desde ahora en su único origen. Se deja un
+  // aviso para explicarlo una vez en la interfaz.
+  function migrarVinculos180(listas) {
+    const vinculadas = listas.filter((l) => l && l.vinculo);
+    if (!vinculadas.length) return listas;
+    const nombres = vinculadas.map((l) => l.name || "Mi lista");
+    for (const l of listas) delete l.vinculo;
+    try {
+      // La base vinculoBase2 se conserva: sin vínculo no sincroniza nada
+      // y permite volver atrás con una versión antigua si hiciera falta.
+      localStorage.setItem("avisoListasIndependientes180", JSON.stringify(nombres));
+      localStorage.setItem("listas", JSON.stringify(listas));
+      avisarCambioLocal("listas");
+    } catch (e) { /* si no cabe, se reintenta en la próxima lectura; en memoria ya van sueltas */ }
+    return listas;
+  }
   function estadoListasGuardadas() {
     const crudo = localStorage.getItem("listas");
     if (!crudo) return { listas: [], corrupto: false, crudo: null };
     try {
       const v = validarListasArray(JSON.parse(crudo));
       if (!v.ok) throw new Error(v.error);
-      return { listas: v.listas, corrupto: false, crudo };
+      return { listas: migrarVinculos180(v.listas), corrupto: false, crudo };
     } catch (e) {
       guardarRespaldoCorrupto("listasCorruptas", crudo, (x) => { try { return validarListasArray(JSON.parse(x)).ok; } catch (_) { return false; } });
       return { listas: [], corrupto: true, crudo, error: String(e?.message || e) };
@@ -436,7 +455,7 @@
   let ultimoRefrescoAuto = 0;
   document.addEventListener("pointerdown", () => {
     if (!emailGuardado() || !window.google?.accounts?.oauth2) return;
-    try { const t = JSON.parse(localStorage.getItem("config") || "null")?.tipo; if ((t === "local" || t === "nube") && !activaVinculada()) return; } catch (e) {} // lista local o de la nube: sin Google Sheets (salvo que esté vinculada a una hoja)
+    try { const t = JSON.parse(localStorage.getItem("config") || "null")?.tipo; if (t === "local" || t === "nube") return; } catch (e) {} // lista local o de la nube: sin Google Sheets
     if (accessToken && Date.now() < tokenExpiresAt - 10 * 60 * 1000) return;
     if (tokenEnCurso || Date.now() - ultimoRefrescoAuto < 60000) return;
     ultimoRefrescoAuto = Date.now();
@@ -1216,6 +1235,10 @@
       cover: String(x.cover ?? "").trim(), lastEpisodeUrl: String(x.lastEpisodeUrl ?? "").trim(), group: String(x.group ?? "").trim(), isGroup: !!x.isGroup,
       ...(anilistId ? { anilistId } : {}),
       ...(x.groupId ? { groupId: String(x.groupId) } : {}),
+      // Tipo/formato de la obra (v1.8): Descubrir ya no tiene que adivinarlo
+      // por género o URL. Solo valores conocidos; el resto no se guarda.
+      ...(["ANIME", "MANGA"].includes(String(x.tipo || "").toUpperCase()) ? { tipo: String(x.tipo).toUpperCase() } : {}),
+      ...(["TV", "TV_SHORT", "MOVIE", "OVA", "ONA", "SPECIAL", "MANGA", "NOVEL", "ONE_SHOT"].includes(String(x.format || x.formato || "").toUpperCase()) ? { format: String(x.format || x.formato).toUpperCase() } : {}),
     };
   }
 
@@ -1311,10 +1334,11 @@
         title: a.title, url: a.url || "", status: a.status || "", genre: a.genre || "",
         score: a.score || "", isGroup: a.isGroup === true, group: a.group || "",
         ...(Number.isInteger(a.anilistId) ? { anilistId: a.anilistId } : {}),
+        ...(a.tipo ? { tipo: a.tipo } : {}), ...(a.format ? { format: a.format } : {}),
       }));
       salida.push({
         id: l.id, name: l.name || "Mi lista", tipo: l.tipo || "hoja",
-        activa: !!l.activa, total: limpias.filter((a) => !a.isGroup).length, series: limpias,
+        activa: !!l.activa, origen: l.tipo === "nube" ? "nube" : l.tipo === "local" ? "local" : "hoja", total: limpias.filter((a) => !a.isGroup).length, series: limpias,
         ...(error ? { error: true } : {}),
       });
     }
@@ -2581,7 +2605,7 @@
     return {
       id: sid, titulo: it.title, url: it.url, nota: it.score === "" ? null : Number(it.score), estado: it.status,
       genero: it.genre, portada: it.cover, ultimo_cap_url: it.lastEpisodeUrl,
-      extra: { group: it.group || "", isGroup: !!it.isGroup, ...(anilistId ? { anilistId } : {}), ...(it.groupId ? { groupId: it.groupId } : {}) },
+      extra: { group: it.group || "", isGroup: !!it.isGroup, ...(anilistId ? { anilistId } : {}), ...(it.groupId ? { groupId: it.groupId } : {}), ...(it.tipo ? { tipo: it.tipo } : {}), ...(it.format ? { format: it.format } : {}) },
       actualizado: loc,
     };
   }
@@ -3561,9 +3585,8 @@
       case "NUBE_LISTAR": return {ok:true,listas:await nubeListar()};
       case "NUBE_CREAR": return {ok:true,...await nubeCrearLista(msg.name)};
       case "NUBE_ANADIR": return {ok:true,...await nubeAnadirLista(msg.id)};
-      case "VINCULO_CREAR": return {ok:true,...crearVinculo(msg.hojaId,msg.nubeId)};
-      case "VINCULO_QUITAR": return {ok:true,...quitarVinculo(msg.id)};
-      case "VINCULO_SINCRONIZAR": return {ok:true,...await sincronizarVinculo(msg.id,{forzar:!!msg.forzar,interactivo:!!msg.interactivo,forzarBorrados:!!msg.forzarBorrados})};
+      case "VINCULO_CREAR": case "VINCULO_QUITAR": case "VINCULO_SINCRONIZAR":
+        return { ok: true, omitido: "sin_vinculo" }; // v1.8: cada lista tiene un solo origen
       case "NUBE_SUBIR": return {ok:true,...await nubeSubirCopia(msg.id,msg.name)};
       case "NUBE_MIEMBROS": return {ok:true,miembros:await nubeMiembros(msg.id)};
       case "NUBE_COMPARTIR": return {ok:true,...await nubeCompartir(msg.id,msg.email,msg.rol)};

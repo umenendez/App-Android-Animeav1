@@ -103,7 +103,7 @@ h3{font-size:12px;color:var(--mu);font-weight:600;margin:10px 0 7px}
 .row2 .card{width:var(--cover-w);flex:none}
 
 /* Tarjetas tintadas por tipo, como los estados en AnimeAV1 */
-.card{--st:var(--mu);--tinte:#64748b;position:relative;display:flex;flex-direction:column;min-width:0;
+.card{content-visibility:auto;contain-intrinsic-size:auto 220px;--st:var(--mu);--tinte:#64748b;position:relative;display:flex;flex-direction:column;min-width:0;
   background:color-mix(in srgb,var(--tinte) 12%,var(--pn));
   border:var(--card-border-w) solid color-mix(in srgb,var(--tinte) var(--card-border-mix),var(--ln));
   border-radius:var(--card-radius);box-shadow:var(--card-shadow)}
@@ -118,8 +118,8 @@ h3{font-size:12px;color:var(--mu);font-weight:600;margin:10px 0 7px}
 .cv img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .18s}
 .cv img.lista{opacity:1}
 .fv{position:absolute;z-index:3;top:5px;left:5px;font-style:normal;color:#f87171;text-shadow:0 1px 4px #000;font-size:13px}
-.cnt{position:absolute;z-index:3;top:5px;right:34px;background:rgba(15,20,29,.72);color:#fff;border-radius:6px;font-size:10.5px;font-weight:700;padding:1px 6px}
-.card .inf{position:absolute;z-index:3;top:5px;right:5px;width:24px;height:24px;border-radius:50%;background:rgba(15,20,29,.55);border:2px solid rgba(255,255,255,.85);color:#fff;display:grid;place-items:center;font-style:normal;font-size:12px;line-height:1}
+.cnt{position:absolute;z-index:3;top:10px;right:44px;background:rgba(15,20,29,.72);color:#fff;border-radius:6px;font-size:10.5px;font-weight:700;padding:1px 6px}
+.card .inf{position:absolute;z-index:3;top:2px;right:2px;width:40px;height:40px;border-radius:50%;background:rgba(15,20,29,.55);border:2px solid rgba(255,255,255,.85);color:#fff;display:grid;place-items:center;font-style:normal;font-size:12px;line-height:1}
 .info{display:flex;flex-direction:column;gap:var(--info-gap);padding:var(--card-pad)}
 .nm{font-weight:650;font-size:11px;line-height:1.2;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:26px;overflow-wrap:anywhere}
 .typeTag{align-self:flex-start;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:600;color:var(--st);border:1px solid color-mix(in srgb,var(--st) 45%,var(--ln));background:color-mix(in srgb,var(--st) 12%,var(--pn))}
